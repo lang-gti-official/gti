@@ -27,7 +27,7 @@ namespace {
 // no host addresses, ABI padding, current invocation syntax or cache-owned
 // authority. Limit input-driven allocation as well as encoded size.
 constexpr size_t limit = 64 * 1024 * 1024;
-constexpr std::string_view format = "GTI-STAGED-MIR-9\n";
+constexpr std::string_view format = "GTI-STAGED-MIR-10\n";
 struct BadArchive {};
 enum class Shape {
   Record,
@@ -539,20 +539,24 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
   // table. Every remaining interpreter or verification input is in the wire
   // schema; adding a MIR field breaks this structured binding.
   auto &[foreignStorage, nativeObjectLayout, semanticSnapshot, valid,
-         incompleteBodies, sourceDebugProfile, target, executionProfile,
-         programKind, failureMetadata, embeddingPlan, programInitialization,
+         nativeBorrowProofRequired, stagedForNativeCheck, incompleteBodies,
+         sourceDebugProfile, target, executionProfile, programKind,
+         failureMetadata, embeddingPlan, programInitialization,
          textStaticSymbols, pendingImmutableData, hostedStartupPlan,
          hostedStartupBody, moduleBody, threadLocalStorage, payloadEnums,
-         integralEnums, classes, classesByType, noAmbientStorageImports,
-         checkedPackageDefinitions, omitsApplicationDefinitions,
-         hiddenImplementations, assumedPointerTargets, packageRetentions,
-         packageConstructors, regionRelations, packageDestructors, functions,
-         nativeCallbacks, threadTasks, constructors, destructors, lambdas] =
-      program;
+         integralEnums, classes, classesByType, unionMembers,
+         noAmbientStorageImports, checkedPackageDefinitions,
+         omitsApplicationDefinitions, hiddenImplementations,
+         assumedPointerTargets, packageRetentions, packageConstructors,
+         regionRelations, packageDestructors, functions, nativeCallbacks,
+         threadTasks, constructors, destructors, lambdas] = program;
   static_cast<void>(classesByType);
   // Neither provisional HIR facts nor a body that lacks a part of its source
   // is part of a staged program.
-  if (!pendingImmutableData.empty() || !incompleteBodies.empty())
+  // Native-required programs are not representable by this legacy wire
+  // schema. Never erase the obligation during encode or trusted restoration.
+  if (nativeBorrowProofRequired || stagedForNativeCheck ||
+      !pendingImmutableData.empty() || !incompleteBodies.empty())
     throw BadArchive{};
   // A staged payload must never confer checked package provenance or
   // stand for a partial application.
@@ -568,6 +572,9 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
                  payloadEnums, integralEnums, classes, noAmbientStorageImports,
                  functions, nativeCallbacks, threadTasks, constructors,
                  destructors, lambdas);
+  static_cast<void>(unionMembers);
+  if constexpr (!std::is_const_v<Program>)
+    program.collectUnionMembers();
   archive.relations(regionRelations);
 }
 

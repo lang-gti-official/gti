@@ -1,0 +1,55 @@
+// All that `T` holds outlives the lifetime that these bodies write on it.
+import std.string;
+import std.string_view;
+import std.vector;
+struct View<lifetime a> { int&<a> number; View(int&<a> number) : number(number) {} };
+struct Two<lifetime a, lifetime b> { int&<a> one; int&<b> two; Two(int&<a> one, int&<b> two) : one(one), two(two) {} };
+class Box<T> { public: T item; Box(T item) : item(item) {} };
+enum class Maybe<T> { none, some(T item) };
+T same<T>(T item) { return item; }
+int use<T>(T& item) { return 1; }
+void tag<X>() {}
+class Cell<T, lifetime a> {
+  T<a> item;
+public:
+  Cell(T<a> item) : item(item) { T<a> copy = item; }
+  int look() { T<a>& mine = this.item; T<a> copy = this.item; return use(mine) + use(copy); }
+};
+int every<T, lifetime a>(T<a> item) {
+  T<a> copy = item;
+  T<a>& view = item;
+  auto boxed = Box<T<a>>(item);
+  T again = same<T<a>>(item);
+  auto none = Maybe<T<a>>::none;
+  tag<T<a>>();
+  if (T<a> inner = item; use(inner) > 1) { return 0; }
+  return use(copy) + use(view) + use(boxed) + use(again);
+}
+T back<T, lifetime a>(T<a> item) { T<a> copy = item; return copy; }
+int ordered<T, lifetime a, lifetime b>(T<a> item, int&<b> number) requires outlives<a, b> {
+  T<a> longer = item;
+  T<b> shorter = longer;
+  return use(shorter);
+}
+int list<T, lifetime a>(std::vector<T<a>>& items) requires std::vector_element<T> {
+  mut int count = 0;
+  for (T<a>& item : items) { count += use(item); }
+  return count;
+}
+int required<T, lifetime a>(T item, int&<a> number) requires outlives<T, a> { T<a> copy = item; return use(copy); }
+int global = 7;
+int always<T>(T item) { T<static> copy = item; return use(copy); }
+int main() {
+  int x = 1;
+  int y = 2;
+  std::string text = "text";
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(x));
+  mut int count = every(x) + every(View<_>(x)) + every(Two<_, _>(x, y)) + every(text.view());
+  count += every(Box<View<_>>(View<_>(x)));
+  count += back(View<_>(x)).number + ordered(View<_>(x), y) + list(views);
+  count += always(3) + always(View<_>(global));
+  count += required(View<_>(x), x);
+  Cell<View<_>, _> cell = Cell<View<_>, _>(View<_>(x));
+  return count + cell.look() - 28;
+}

@@ -1,0 +1,1 @@
+int main(){mut int owner=7;int& view=owner;mut int i=0;while(i<2){owner=8;i=i+1;}return view-7;}

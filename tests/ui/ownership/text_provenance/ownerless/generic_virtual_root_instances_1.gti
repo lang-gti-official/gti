@@ -10,7 +10,7 @@ public:
 class Literal : public Picker<std::string_view> {
 public:
   Literal() : Picker<std::string_view>() {}
-  std::string_view pick(std::string_view a) override { return "literal"; }
+  std::string_view<static> pick(std::string_view a) override { return "literal"; }
 };
 class Same<T> : public Picker<T> {
 public:

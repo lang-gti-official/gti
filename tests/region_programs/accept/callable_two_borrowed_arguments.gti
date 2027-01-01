@@ -1,0 +1,12 @@
+// Two arguments that borrow; the result lives as long as both.
+//! native
+import std.functional;
+class B<lifetime a> { public: int&<a> n; B(int&<a> n) : n(n) {} };
+B<a> pick<lifetime a>(B<a> x, B<a> y) { return y; }
+int main() {
+  int one = 1;
+  mut std::function<B<_>(B<_>, B<_>)> f{pick};
+  mut B<_> k = B<_>(one);
+  int t = 7; k = f(B<_>(one), B<_>(t));
+  return k.n - 7;
+}

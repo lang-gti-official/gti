@@ -1,0 +1,1 @@
+Carry opt-in native-region proofs through optimization and lowered-program admission. Replay rewrite claims independently of validation settings and caller hints, and freeze final relation rows before later reporting. Legacy checks and the default checker remain unchanged.

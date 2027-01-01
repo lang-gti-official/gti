@@ -88,6 +88,16 @@ using InferredRelations = std::vector<std::pair<std::size_t, std::size_t>>;
 
 // A declaration's signature with a number for each lifetime, for one instance.
 // Number 0 is `static`; number n is position n - 1.
+// The reason for a type that still has a type parameter.
+inline constexpr std::string_view openType =
+    "a type the compiler did not make concrete";
+// The reason for a closure that the program names and doesn't have.
+inline constexpr std::string_view undefinedClosure =
+    "a closure without its definition";
+// Whether an open type is only that: it names type parameters of a declaration,
+// and nothing in it is unknown.
+[[nodiscard]] bool isOpenType(const SemanticType &type);
+
 struct SignatureShape {
   std::optional<Typed> receiver;
   std::vector<Typed> parameters;
@@ -119,6 +129,14 @@ struct SignatureShape {
   // Receiver occurrences bound inside its callable type that also reach
   // material formal arguments. Diagnostic provenance only, before numbering.
   std::vector<std::size_t> invocationSlots;
+  // Receiver slots that only the signature of a callable names, where a
+  // parameter has the lifetime that a call chooses for it.
+  std::vector<std::size_t> chosenSlots;
+  // What an argument of such a call or of a virtual one owes the lifetime that
+  // the type of the callable or object names there: the longer and the shorter
+  // one. An argument that gives a borrow has the longer one, one that takes a
+  // borrow the shorter. An override may rely on it.
+  std::vector<std::pair<Region, Region>> askedOfCall;
 
   // LC-7: the lifetimes that an input brings, rather than only the result.
   std::vector<bool> input;
@@ -181,6 +199,9 @@ struct SignatureShape {
     return needs;
   }
 };
+// How a message calls a lifetime of a signature, by its position there.
+[[nodiscard]] std::string lifetimeName(const SignatureShape &signature,
+                                       std::size_t position);
 
 // What one compiler operation does with the borrows of its inputs, for one set
 // of concrete types (LC-3). Number n is the n-th slot of the parameters, in
@@ -192,6 +213,8 @@ struct IntrinsicShape {
   std::optional<SignatureShape> signature;
   std::vector<std::pair<Region, Region>> relations;
   std::vector<std::pair<Region, Region>> callableIdentities;
+  // What enters a place, and that place.
+  std::vector<std::pair<Typed, Typed>> moves;
   // The object made from the inputs that follow the first `firstArgument`.
   std::optional<Typed> construction;
   std::size_t firstArgument = 0;
@@ -208,8 +231,8 @@ public:
 
   using BodyKey = std::pair<MirBodyKind, std::size_t>;
   using ClassQueries = std::map<BodyKey, RegionClassQueries>;
-  TypeTable(const HirProgram &source, const MirProgram &program,
-            RegionSchemeProvider &schemes, bool trackClasses = false);
+  TypeTable(const MirProgram &program, RegionSchemeProvider &schemes,
+            bool trackClasses = false);
 
   // Only enabled when comparing build records. The consumer is selected
   // for each generation and override check, including repeated rounds.
@@ -217,10 +240,25 @@ public:
   [[nodiscard]] ClassQueries classQueries() const;
 
   void setReport(Report value) { report = std::move(value); }
+  // Whether this is the program of a constant. See `Generator::onlyNames`.
+  bool staged = false;
+
+  // Declaration facts are cached independently of each body's access modes.
+  [[nodiscard]] const std::optional<RegionStorageDeclaration> &
+  globalStorage(SymbolId, const HirProgram &);
+  [[nodiscard]] std::optional<RegionGlobalProjection>
+  globalProjection(const Projection &);
 
   [[nodiscard]] const RegionScheme *scheme(SchemeOwner::Kind kind,
                                            std::size_t id);
   [[nodiscard]] const TypeLayout &layout(const SemanticType &type);
+  // Whether `type` is what reflection gives for its arguments, which has no
+  // value of them.
+  [[nodiscard]] bool describes(const SemanticType &type) {
+    const RegionScheme *scheme =
+        type.kind == SemanticType::Class ? declaration(type) : nullptr;
+    return scheme && scheme->describesType;
+  }
   [[nodiscard]] std::size_t slots(const SemanticType &type) {
     return layout(type).count;
   }
@@ -310,8 +348,65 @@ public:
   // From now on the signatures inside type arguments of this body are for any
   // lifetime: it calls one with what its caller can't name.
   void bindCallables(MirBodyKind kind, std::size_t instance);
+  void unbindCallables(MirBodyKind kind, std::size_t instance);
+  // Bodies that ask something of the callables in their type arguments, and
+  // were also judged and accepted with those for any lifetime.
+  void setAlsoForAny(const BodyKey &body, bool any) {
+    if (any)
+      forAny.insert(body);
+    else
+      forAny.erase(body);
+  }
+  [[nodiscard]] bool alsoForAny(const BodyKey &body) const {
+    return forAny.contains(body);
+  }
   [[nodiscard]] bool bindsCallables(MirBodyKind kind,
                                     std::size_t instance) const;
+  // What a virtual method or a destructor asks of the callables inside its
+  // object. Its own signature takes them for any lifetime, and neither a call
+  // through a base nor the end of an object can check that. So whoever makes
+  // the object does. The slots are the object's.
+  struct CreationNeeds {
+    // Must be for any lifetime.
+    std::set<std::size_t> any;
+    // The second is `staticSlotPosition` for `static`.
+    std::set<std::pair<std::size_t, std::size_t>> outlives;
+
+    friend bool operator==(const CreationNeeds &,
+                           const CreationNeeds &) = default;
+  };
+  void setCreationNeeds(const BodyKey &body, CreationNeeds needs) {
+    if (const auto owner = ownerOf(body))
+      creationNeeds[*owner].insert_or_assign(body, std::move(needs));
+  }
+  // The needs of the virtual methods and the destructor that this class itself
+  // has.
+  void
+  eachCreationNeeds(HirClassInstanceId object,
+                    const std::function<void(const CreationNeeds &)> &visit);
+  // An object that a value of some type is, holds or leads to, of a class that
+  // has a virtual method or a destructor. Behind a pointer it can also be of a
+  // derived class: what that class needs was asked where the object was
+  // converted.
+  struct NamedObject {
+    HirClassInstanceId id = 0;
+    std::vector<Region> regions;
+
+    friend bool operator==(const NamedObject &, const NamedObject &) = default;
+  };
+  // With slot numbers, counted from 1, for regions.
+  [[nodiscard]] const std::vector<NamedObject> &
+  namedObjects(const SemanticType &type);
+  // Judge this one of them, or no one, as if its object had the lifetimes
+  // that it was made with.
+  void setAsCreated(std::optional<BodyKey> body) {
+    asCreated = std::move(body);
+  }
+  // The class of a method or of a destructor.
+  [[nodiscard]] std::optional<HirClassInstanceId>
+  ownerOf(const BodyKey &method) const;
+  // Whether a call through a base can run this body.
+  [[nodiscard]] bool dispatches(MirBodyKind kind, std::size_t instance) const;
 
   // That of a closure's call, with the closure as its receiver.
   [[nodiscard]] const SignatureShape *
@@ -325,11 +420,21 @@ public:
   // if nothing were written in it. Each lifetime has a number of its own, and
   // `declared` is what the signature says about them.
   [[nodiscard]] const SignatureShape *callable(const SemanticType &signature);
+  // The same where nothing but the written signature says what is called, as
+  // for a C function: an unwritten result then depends on the arguments.
+  [[nodiscard]] const SignatureShape *
+  writtenCallable(const SemanticType &signature);
 
   // LC-3: a type written in a body with this signature, for its instance. Its
-  // own lifetimes have numbers beyond the signature's.
-  [[nodiscard]] std::optional<Typed> written(const SignatureShape &body,
-                                             const RegionType &type);
+  // own lifetimes have numbers beyond the signature's. `local` is the type of
+  // the variable that it is written for.
+  [[nodiscard]] std::optional<Typed>
+  written(const SignatureShape &body, const RegionType &type,
+          const SemanticType *local = nullptr);
+  // What written bounds ask of that instance: one lifetime outlives another.
+  [[nodiscard]] std::vector<std::pair<Region, Region>>
+  writtenBounds(const SignatureShape &body,
+                const std::vector<SchemeOutlives> &bounds);
 
   [[nodiscard]] Typed argument(const Typed &value, std::size_t index);
   [[nodiscard]] Typed referent(const Typed &reference) {
@@ -349,6 +454,11 @@ public:
   [[nodiscard]] std::size_t captures(const SemanticType &closure) const;
   [[nodiscard]] Typed capture(const Typed &closure, std::size_t index);
 
+  // Whether two closures hold the same variables in the same way.
+  [[nodiscard]] bool sameCaptures(const SemanticType &one,
+                                  const SemanticType &other) const;
+  // Whether it is `std::task<T>`.
+  [[nodiscard]] bool isTask(const SemanticType &type) const;
   // The slots a value's destruction may observe (LC-8).
   [[nodiscard]] const std::vector<bool> &observed(const SemanticType &type);
   // The parts of a value whose own destructor may write through references
@@ -358,6 +468,10 @@ public:
   [[nodiscard]] bool destroys(const SemanticType &type) {
     return !writingParts(type).empty();
   }
+  // Reports a value whose cleanup in MIR runs a destructor of the program's
+  // that `destroys` does not know of. MIR has it from the classes as they are
+  // built, not from the lifetimes that a declaration states.
+  void checkDestruction(const MirDropType &dropped);
 
 private:
   struct TypeHash {
@@ -368,11 +482,14 @@ private:
 
   using Members = std::vector<std::pair<SchemeMember, Typed>>;
 
-  const HirProgram &source;
   const MirProgram &program;
   RegionSchemeProvider &schemes;
   const bool trackClasses;
   Report report;
+  std::map<SymbolId, std::optional<RegionStorageDeclaration>> globalStorages;
+  std::map<SymbolId, std::optional<std::string>> globalMembers;
+  std::optional<PersistentInstanceIdentities> storageInstances;
+
   ByType<TypeLayout> layouts;
   // Members with slot numbers, counted from 1, for regions.
   ByType<Members> memberShapes;
@@ -399,18 +516,36 @@ private:
                  Lookup &result, const std::function<void(Region)> &mark);
   void findFixedBelow(const Typed &value, std::vector<Typed> &met,
                       Lookup &result, const std::function<void(Region)> &mark);
+  ByType<std::vector<NamedObject>> named;
+  ByType<std::set<std::string>> namedFailures;
+  std::optional<std::set<HirClassInstanceId>> demanding;
+  struct NamedSearch {
+    std::vector<NamedObject> found;
+    ByType<std::set<std::vector<Region>>> seen;
+    std::size_t objects = 0;
+    // The declarations of the classes around the part that is looked at.
+    std::map<std::size_t, std::size_t> around;
+  };
+  void findNamed(const Typed &value, NamedSearch &search);
   ByType<std::vector<bool>> observations;
   ByType<std::vector<std::vector<Projection>>> writers;
+  std::map<std::pair<std::vector<HirDestructorInstanceId>, bool>, bool>
+      cleanups;
   std::unordered_map<SymbolId, std::pair<std::size_t, std::size_t>> payloads;
   std::set<BodyKey> binding;
   // Also by whether the body is in `binding`.
   std::map<std::pair<BodyKey, bool>, std::optional<SignatureShape>> signatures;
+  std::map<HirClassInstanceId, std::map<BodyKey, CreationNeeds>> creationNeeds;
+  std::optional<BodyKey> asCreated;
+  std::set<BodyKey> forAny;
   ByType<std::optional<SignatureShape>> callables;
   ByType<std::set<std::string>> callableFailures;
+  ByType<std::optional<SignatureShape>> writtenCallables;
+  ByType<std::set<std::string>> writtenCallableFailures;
   // Why a cached signature or member list is not supported.
   std::map<std::pair<BodyKey, bool>, std::set<std::string>> signatureFailures;
   [[nodiscard]] std::optional<SignatureShape>
-  makeCallable(const SemanticType &signature);
+  makeCallable(const SemanticType &signature, bool written);
   // By the parameters' types, then the result's, as one pack.
   std::map<IntrinsicKind, ByType<IntrinsicShape>> intrinsics;
   ByType<std::set<std::string>> typeFailures;
@@ -456,7 +591,8 @@ private:
   makeSignature(const RegionScheme &scheme, const SemanticType *object,
                 const std::vector<SemanticType> &typeArguments,
                 const std::vector<SemanticType> &parameters,
-                const SemanticType *result, bool binds = false);
+                const SemanticType *result, bool binds = false,
+                bool dispatched = false);
   [[nodiscard]] IntrinsicShape
   makeIntrinsic(IntrinsicKind kind, const std::vector<SemanticType> &parameters,
                 const SemanticType &result);
@@ -475,7 +611,8 @@ private:
   struct Observation {
     std::function<void(Region)> mark;
     std::vector<std::tuple<SemanticType, std::vector<Region>, bool>> met;
-    std::size_t depth = 0;
+    // How often each declaration is around the part that is looked at.
+    std::map<std::size_t, std::size_t> around;
     bool tooDeep = false;
   };
   [[nodiscard]] bool open(const SemanticType &type) const;
@@ -484,9 +621,20 @@ private:
   // Whether destroying the value runs a destructor of the program's.
   bool runsDestructor(const Typed &value, std::vector<SemanticType> &met,
                       std::size_t depth);
+  // For a destructor written `[[unsafe_drop_unobserved]]`: what it may destroy
+  // beside the members, and whether that runs a destructor of the program's.
+  struct Unseen {
+    Typed object;
+    // It is of exactly this type, not of a class derived from it.
+    bool exact = false;
+  };
+  std::vector<Unseen> destroyedUnseen(const Typed &value);
+  bool destroysUnseen(const Typed &value, std::vector<SemanticType> &met,
+                      std::size_t depth);
   void findWriters(const Typed &value, std::vector<Projection> &path,
                    std::vector<std::size_t> &classes,
                    std::vector<std::vector<Projection>> &found);
+  [[nodiscard]] bool cleanupRuns(const MirDropType &dropped);
 };
 
 // All of a signature that relations between its positions depend on, as text.

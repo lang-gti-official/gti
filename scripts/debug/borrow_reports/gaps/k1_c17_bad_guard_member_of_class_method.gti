@@ -1,0 +1,5 @@
+// RFC 0021: A method returns the `mut` reference of a guard for longer than it may use the object.
+class Guard<lifetime a> { public: mut int&<a> owner; Guard(mut int&<a> v) : owner(v) {} ~Guard() { this.owner = 0; } };
+class Box<lifetime a> { public: mut Guard<a> g; Box(mut int&<a> v) : g(Guard<a>(v)) {} mut int&<a> take() mut { return this.g.owner; } };
+mut int&<a> f<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Box<a> b = Box<a>(s); return b.take(); }
+int main() { mut int x = 1; mut int y = 2; mut int& r = f(x, y); r = 5; return 0; }

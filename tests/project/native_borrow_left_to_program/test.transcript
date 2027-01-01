@@ -1,0 +1,2 @@
+// A library may leave a conflict with unknown code to the program that uses it.
+$ python3 check.py "$GTI"

@@ -1,0 +1,8 @@
+// Native caller-text retention: independently reviewed indirect store.
+import std.functional;
+import std.string;
+class Named { public: mut std::string_view name;
+ Named(std::string& owner): name(owner.view()) {}
+ uint64_t size(){return this.name.size();}
+};
+void set(mut Named& n,std::string& x){n.name=x.view();} int run(std::function_ptr<void(mut Named&,std::string&)> f){std::string a{"aaa"};mut std::string b{"bbbb"};mut Named n{a};f(n,b);b.clear();return int(n.size());} int main(){return run(std::function_ptr<void(mut Named&,std::string&)>(set));}

@@ -1,0 +1,7 @@
+// A task given a text literal borrows nothing for it.
+//! native
+import std.async;
+import std.string;
+async int32_t length(std::string_view text) { await std::async::yield_now(); return int32_t(text.size()); }
+std::task<int32_t, a> relay<lifetime a>(std::string_view<a> text, int32_t&<a> n) { return length(text); }
+int main() { int32_t n = 1; return std::async::run(relay("abc", n)) - 3; }

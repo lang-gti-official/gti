@@ -23,10 +23,10 @@ public:
   }
 };
 
-class Forwards : public Sink {
+class Forwards<lifetime a> : public Sink {
 public:
-  mut std::vector<std::string_view> before{};
-  mut std::vector<std::string_view> after{};
+  mut std::vector<std::string_view<a>> before{};
+  mut std::vector<std::string_view<a>> after{};
   mut uint64_t copied = 0;
   Forwards() = default;
   void add(std::string_view text) mut override {

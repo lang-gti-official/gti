@@ -1,0 +1,15 @@
+// A class can use one that is declared later.
+class Buffer {
+  mut int number = 4;
+public:
+  Buffer() {}
+  mut int& write() mut { return this.number; }
+  MutableCursor begin_mut() mut { return MutableCursor(this); }
+};
+class MutableCursor {
+  mut Buffer& source;
+public:
+  MutableCursor(mut Buffer& source) : source(source) {}
+  mut int& write() mut { return this.source.write(); }
+};
+int main() { mut Buffer b{}; mut auto c = b.begin_mut(); c.write() = 3; return b.write() - 3; }

@@ -1,0 +1,11 @@
+// The object's function keeps text forever, and the method hands it the caller's.
+//! go: a callable for one lifetime where each call chooses
+import std.functional;
+import std.string;
+import std.string_view;
+class T3 { public: T3() {} virtual int invoke(std::string_view t) { return 0; } };
+class M3<std::copy_constructible F> : public T3 { F f; public: M3(F f) : T3(), f(f) {} int invoke(std::string_view t) override { return this.f(t); } };
+int k(std::string_view<static> t) { return 1; }
+using L = std::function_ptr<int(std::string_view<static>)>;
+int go() { M3<L> m = M3<L>(L(k)); std::string s{"not static at all, and it is long"}; return m.invoke(s.view()); }
+int main() { return go(); }

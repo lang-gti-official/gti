@@ -1,0 +1,26 @@
+// The concept of `any_of` is asked in the generic body, where the closure has no
+// definition yet. The query function that answers it only names its type.
+//! native
+import std.algorithm;
+import std.vector;
+constexpr bool asks<F, T>() {
+  return requires(mut F& f, T& x) {
+    { f(x) } -> bool;
+  };
+}
+concept fits<F, T> = asks<F, T>();
+int use<T, F>(T& x, F f) requires fits<F, T> { return f(x) ? 1 : 0; }
+int own<T>() {
+  int n = 1;
+  return use(n, [](int& x) -> bool { return x == 1; });
+}
+int library<T>() {
+  mut std::vector<int> v{};
+  v.push_back(1);
+  int k = 1;
+  if (!std::any_of(v, [&k](int& x) -> bool { return x == k; }))
+    return 2;
+  return int(std::count_if(v, [](int& x) -> bool { return x == 1; }));
+}
+
+int main() { return own<int>() - library<bool>(); }

@@ -1,4 +1,5 @@
 #include "abi.h"
+#include "../mir_verification_queries.h"
 #include "native_c_abi.h"
 #include "parameter_packs.h"
 
@@ -73,9 +74,7 @@ Abi::virtualRoot(HirFunctionInstanceId rootId,
         target.parameterTypes != root->parameterTypes ||
         target.receiverMutability != root->receiverMutability ||
         target.overloadedOperator != root->overloadedOperator ||
-        target.returnBorrowOrigin != root->returnBorrowOrigin ||
-        target.returnBorrowParameter != root->returnBorrowParameter ||
-        target.returnBorrowAccess != root->returnBorrowAccess ||
+        !mir_detail::overrideKeepsRootBorrow(target, *root) ||
         target.definitionKind != MirDefinitionKind::Source ||
         target.tracksCaller)
       throw BackendUnsupportedError(

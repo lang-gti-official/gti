@@ -1,0 +1,8 @@
+// RFC 0021: A list keeps text of a loop's locals.
+//@ check-fail
+import std.string;
+import std.string_view;
+import std.vector;
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+bool yes() { return true; }
+int main() { mut std::vector<std::string_view> all{}; for (mut int i = 0; i < 2; ++i) { std::string local = long_text(); all.push_back(local.view()); } return int(all[0u64].size()); }  //~ ERROR GTI-S2017

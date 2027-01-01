@@ -86,6 +86,10 @@ struct EngineOptions {
   std::filesystem::path lsp;  // gti_lsp executable (LSP tests)
   std::filesystem::path workDirectory;
   bool isolate = false;
+  // `--preamble`: every in-process case analyses the standard library itself
+  // (Never) or takes an analysed one, also if no other case needs it (Always).
+  enum class Preamble : std::uint8_t { Shared, Never, Always };
+  Preamble preamble = Preamble::Shared;
   // `--package`: build each single-file run test as a precompiled library
   // holding all of it but `main`, and a client holding `main`, with `gti
   // build`, and hold the client to the test's run expectations.

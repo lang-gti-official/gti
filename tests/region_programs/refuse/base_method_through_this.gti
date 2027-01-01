@@ -1,0 +1,6 @@
+// A base is part of its object: also inside a method.
+//! D::bad: a mutable borrow
+import std.vector;
+class B { public: mut std::vector<int> v{}; mut int n = 1; B() { this.v.push_back(1); } void growB() mut { this.v.reserve(4096u64); this.v[0u64] = 9; } void bump() mut { this.n = this.n + 1; } };
+class D : public B { public: D() : B() {} int bad() mut { int& r = this.v[0u64]; this.growB(); return r - 1; } };
+int main() { mut D d{}; return d.bad(); }

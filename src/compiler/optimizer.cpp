@@ -1,5 +1,7 @@
 #include "gti/optimizer.h"
+#include "gti/native_region_proof.h"
 #include "gti/support.h"
+#include "mir_native_verification.h"
 
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
@@ -1107,7 +1109,7 @@ public:
           continue;
         }
         MirBody replay = *body;
-        if (rewriteMirUnreachableBlock(replay, index + 1)) {
+        if (rewriteMirUnreachableBlock(replay, index + 1, &context.program)) {
           // A block may already be inert. Include derived facts and debug
           // metadata in the comparison because the rewrite also repairs them.
           if (replay == *body) {
@@ -1334,14 +1336,37 @@ struct SafetyCensus {
 } // namespace
 
 OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
-  OptimizedProgram result{.sourceMir = std::move(request.mir)};
+  OptimizedProgram result;
+  if (request.mir.requiresNativeBorrowProof() && !request.nativeProof) {
+    result.report.inputVerification.errors.push_back(
+        {.message = "optimizer input requires native borrow proof authority"});
+    return result;
+  }
+  if (request.nativeProof) {
+    // IDs, hashes, validity bits and reports are not source correspondence.
+    // The request's mutable graph must be the exact compatibility copy of
+    // the privately issued immutable source before any optimization runs.
+    if (request.mir != request.nativeProof->sourceMir()) {
+      result.report.inputVerification.errors.push_back(
+          {.message = "native proof does not match optimizer source MIR"});
+      return result;
+    }
+    result.sourceMir_ = request.nativeProof->source_;
+    result.nativeProof_ = std::move(request.nativeProof);
+    result.mir = std::move(request.mir);
+  } else {
+    result = OptimizedProgram(std::move(request.mir));
+  }
+  const auto nativeContext = result.nativeProof_
+                                 ? result.nativeProof_->verificationContext()
+                                 : nullptr;
   result.report.verificationEnabled = request.options.verifyMir;
 
   // Vocabulary admission is unconditional. Disabling expensive verification
   // must never let an unknown terminator masquerade as a CFG exit.
   for (const MirBodyAddress address :
-       enumerateMirBodyAddresses(result.sourceMir)) {
-    const MirBody *body = findMirBody(result.sourceMir, address);
+       enumerateMirBodyAddresses(result.sourceMir())) {
+    const MirBody *body = findMirBody(result.sourceMir(), address);
     if (body == nullptr) {
       result.report.inputVerification.errors.push_back(
           {.bodyKind = address.kind,
@@ -1358,12 +1383,16 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
   if (request.options.verifyMir && result.report.inputVerification.valid()) {
     const PhaseTimeScope timeScope("mir-verify-input");
     result.report.inputVerification =
-        request.level == OptimizationLevel::O0
-            ? verifyMirProgram(result.sourceMir)
-            : mir_detail::verifyMirOptimizationInput(result.sourceMir);
+        nativeContext
+            ? mir_detail::verifyMirProgramWithVerifiedBodies(
+                  result.sourceMir(), nullptr, nullptr, nativeContext.get())
+        : request.level == OptimizationLevel::O0
+            ? verifyMirProgram(result.sourceMir())
+            : mir_detail::verifyMirOptimizationInput(result.sourceMir());
   }
 
-  result.mir = result.sourceMir;
+  if (!result.nativeProof_)
+    result.mir = result.sourceMir();
   if (!result.report.inputVerification.valid())
     return result;
 
@@ -1376,9 +1405,10 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
       compatibility = &localCompatibility;
     }
     MirBodyAnalysisManager analyses;
+    analyses.nativeVerification = nativeContext.get();
     analyses.verifyEdits = request.options.verifyMir;
     if (request.options.verifyMir)
-      analyses.verifiedInput = &result.sourceMir;
+      analyses.verifiedInput = &result.sourceMir();
     MirPassContext context{
         .hir = request.hir, .program = result.mir, .target = request.target};
     const auto execute = [&](MirPass &pass) {
@@ -1460,7 +1490,7 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
             result.report.transformations.end(), mirTransformRecordLess);
 
   const SafetyCensus sourceChecks =
-      countSafetyOperations(result.sourceMir, false);
+      countSafetyOperations(result.sourceMir(), false);
   const SafetyCensus emittedChecks = countSafetyOperations(result.mir, true);
   result.report.safety.sourceOperations = sourceChecks.total;
   result.report.safety.emittedOperations = emittedChecks.total;
@@ -1485,8 +1515,8 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
     const PhaseTimeScope timeScope("mir-verify-output-coherence");
     result.report.outputVerification =
         mir_detail::verifyVerifiedMirOptimizationCoherence(
-            result.sourceMir, result.mir, result.report.transformations, true,
-            false);
+            result.sourceMir(), result.mir, result.report.transformations, true,
+            false, nativeContext.get());
   }
   return result;
 }

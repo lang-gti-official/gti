@@ -1,0 +1,31 @@
+// #1422: Two functions that call each other make the call.
+import std.string;
+import std.vector;
+class Guard<lifetime a> {
+  std::string&<a> value;
+public:
+  Guard(std::string&<a> value) : value(value) {}
+  ~Guard() { int n = int(this.value.size()); }
+};
+interface Bin { int flush() mut; };
+class Sink<lifetime a, lifetime b> : public Bin {
+  mut std::vector<Guard<a>>&<b> out;
+  std::string&<a> s;
+public:
+  Sink(mut std::vector<Guard<a>>&<b> out, std::string&<a> s) : out(out), s(s) {}
+  int flush() mut override { this.out.push_back(Guard<a>(this.s)); return 0; }
+};
+int other(mut Bin& y, int n);
+int mutual(mut Bin& y, int n) { if (n == 0) { return y.flush(); } return other(y, n - 1); }
+int other(mut Bin& y, int n) { return mutual(y, n); }
+int main() {
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element"));
+  mut std::vector<Guard<_>> out{};
+  {
+    mut Sink<_, _> b{out, xs[0u64]};
+    int d = mutual(b, 2);
+  }
+  xs.clear();
+  return 0;
+}

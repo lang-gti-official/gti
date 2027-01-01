@@ -1,0 +1,13 @@
+// The specialization inherits from the generic class again, so one object would
+// contain that class twice.
+namespace demo {
+class Low<uint64_t N> { public: Low() {} int id() { return int(N); } };
+class High<uint64_t N> : public Low<N> { public: int j = 2; High() : Low<N>() {} };
+}
+class demo::Low<3> : public demo::High<2> { public: int m = 5; Low() : demo::High<2>() {} };
+int look(demo::High<3>* p) { unsafe { return p->j; } }  //~ ERROR GTI-S2040 more than once
+int main() {
+  demo::Low<3> fine{};
+  demo::High<3> d{};  //~ ERROR GTI-S2040 more than once
+  return fine.id();
+}

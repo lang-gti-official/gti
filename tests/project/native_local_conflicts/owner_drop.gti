@@ -1,0 +1,2 @@
+int& expired(int& source){int owner=source;int& view=owner;return view;}
+int main(){int source=7;int& view=expired(source);return view-7;}

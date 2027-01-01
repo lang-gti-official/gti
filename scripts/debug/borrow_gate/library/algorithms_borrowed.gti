@@ -1,0 +1,2173 @@
+// Uses of `algorithms`, with a borrowed number as the element.
+import std.algorithm;
+import std.vector;
+import std.iterator;
+import std.numeric;
+
+/// A number that is borrowed. It compares and hashes like a number.
+class Num<lifetime a> {
+public:
+  int&<a> of;
+  Num(int&<a> of) : of(of) {}
+  bool operator==(Num<_>& other) { return this.of == other.of; }
+  bool operator!=(Num<_>& other) { return this.of != other.of; }
+  bool operator<(Num<_>& other) { return this.of < other.of; }
+  bool operator<=(Num<_>& other) { return this.of <= other.of; }
+  bool operator>(Num<_>& other) { return this.of > other.of; }
+  bool operator>=(Num<_>& other) { return this.of >= other.of; }
+  uint64_t hash() { return uint64_t(this.of); }
+};
+
+int worth(int value) { return value; }
+int worth(Num<_>& value) { return value.of; }
+
+int use_1() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  n += worth(std::min(v1, v2)) + worth(std::max(v1, v2)) + worth(std::clamp(v1, v2, v3));;
+  return n;
+}
+
+int use_2() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_3() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_4() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_5() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_6() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_7() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_8() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_9() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_10() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_11() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_12() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_13() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::find(v.begin(), v.end(), v2) != v.end()) { n += 1; };
+  return n;
+}
+
+int use_14() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  n += int(std::count(v.begin(), v.end(), v2));;
+  return n;
+}
+
+int use_15() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_16() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  n += int(std::count(v, v2));;
+  return n;
+}
+
+int use_17() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_18() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  [[discard]] std::for_each(v.begin(), v.end(), [](Num<_>& x) -> void {});;
+  return n;
+}
+
+int use_19() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  [[discard]] std::for_each(v, [](Num<_>& x) -> void {});;
+  return n;
+}
+
+int use_20() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  int n4 = 4;
+  Num<_> v4{n4};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_21() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_22() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_23() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_24() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_25() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::binary_search(v.begin(), v.end(), v2)) { n += 1; };
+  return n;
+}
+
+int use_26() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_27() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::contains(v.begin(), v.end(), v2)) { n += 1; };
+  return n;
+}
+
+int use_28() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::contains(v, v2)) { n += 1; };
+  return n;
+}
+
+int use_29() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::equal(v.begin(), v.end(), w.begin(), w.end())) { n += 1; };
+  return n;
+}
+
+int use_30() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::starts_with(v.begin(), v.end(), w.begin(), w.end())) { n += 1; };
+  return n;
+}
+
+int use_31() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::lexicographical_compare(v.begin(), v.end(), w.begin(), w.end())) { n += 1; };
+  return n;
+}
+
+int use_32() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::search(v.begin(), v.end(), w.begin(), w.end()) != v.end()) { n += 1; };
+  return n;
+}
+
+int use_33() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::find_first_of(v.begin(), v.end(), w.begin(), w.end()) != v.end()) { n += 1; };
+  return n;
+}
+
+int use_34() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::adjacent_find(v.begin(), v.end()) != v.end()) { n += 1; };
+  return n;
+}
+
+int use_35() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_36() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::lower_bound(v.begin(), v.end(), v2) != v.end()) { n += 1; };
+  return n;
+}
+
+int use_37() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::upper_bound(v.begin(), v.end(), v2) != v.end()) { n += 1; };
+  return n;
+}
+
+int use_38() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::lower_bound(v.begin(), v.end(), v2, [](Num<_>& a, Num<_>& b) -> bool { return a < b; }) != v.end()) { n += 1; };
+  return n;
+}
+
+int use_39() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::upper_bound(v.begin(), v.end(), v2, [](Num<_>& a, Num<_>& b) -> bool { return a < b; }) != v.end()) { n += 1; };
+  return n;
+}
+
+int use_40() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::min_element(v.begin(), v.end()) != v.end()) { n += 1; };
+  return n;
+}
+
+int use_41() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::max_element(v.begin(), v.end()) != v.end()) { n += 1; };
+  return n;
+}
+
+int use_42() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::is_sorted_until(v.begin(), v.end()) != v.end()) { n += 1; };
+  return n;
+}
+
+int use_43() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_44() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  if (std::max_element(v.begin(), v.end(), [](Num<_>& a, Num<_>& b) -> bool { return a < b; }) != v.end()) { n += 1; };
+  return n;
+}
+
+int use_45() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_46() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  int n5 = 5;
+  Num<_> v5{n5};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_47() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  int n5 = 5;
+  Num<_> v5{n5};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_48() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  int n5 = 5;
+  Num<_> v5{n5};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_49() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  int n5 = 5;
+  Num<_> v5{n5};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_50() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  [[discard]] std::copy(v.begin(), v.end(), out.begin_mut());;
+  return n;
+}
+
+int use_51() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_52() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_53() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  int n5 = 5;
+  Num<_> v5{n5};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_54() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  int n5 = 5;
+  Num<_> v5{n5};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_55() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_56() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_57() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_58() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  [[discard]] std::remove(v, v2);;
+  return n;
+}
+
+int use_59() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  { mut auto at = v.begin(); std::advance(at, int64_t(1)); };
+  return n;
+}
+
+int use_60() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  { mut auto at = v.begin(); std::advance(at, uint64_t(1)); };
+  return n;
+}
+
+int use_61() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  n += int(std::distance(v.begin(), v.end()));;
+  return n;
+}
+
+int use_62() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  { auto at = std::next(v.begin()); n += worth(*at); };
+  return n;
+}
+
+int use_63() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  { auto at = std::next(v.begin(), int64_t(1)); n += worth(*at); };
+  return n;
+}
+
+int use_64() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  { auto at = std::next(v.begin(), uint64_t(1)); n += worth(*at); };
+  return n;
+}
+
+int use_65() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  { auto at = std::prev(v.end_iterator()); n += worth(*at); };
+  return n;
+}
+
+int use_66() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_67() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  { auto at = std::prev(v.end_iterator(), uint64_t(1)); n += worth(*at); };
+  return n;
+}
+
+int use_68() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_69() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_70() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_71() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_72() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_73() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+  n += int(std::lerp(1.0, 3.0, 0.5));;
+  return n;
+}
+
+int use_74() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  int n4 = 4;
+  Num<_> v4{n4};
+  int n6 = 6;
+  Num<_> v6{n6};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_75() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_76() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> v{};
+  v.push_back(v3);
+  v.push_back(v1);
+  v.push_back(v2);
+  v.push_back(v2);
+  mut std::vector<Num<_>> w{};
+  w.push_back(v1);
+  w.push_back(v2);
+  mut std::vector<Num<_>> out{};
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  out.push_back(v1);
+  mut int n = 0;
+
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_1();
+  sum += use_2();
+  sum += use_3();
+  sum += use_4();
+  sum += use_5();
+  sum += use_6();
+  sum += use_7();
+  sum += use_8();
+  sum += use_9();
+  sum += use_10();
+  sum += use_11();
+  sum += use_12();
+  sum += use_13();
+  sum += use_14();
+  sum += use_15();
+  sum += use_16();
+  sum += use_17();
+  sum += use_18();
+  sum += use_19();
+  sum += use_20();
+  sum += use_21();
+  sum += use_22();
+  sum += use_23();
+  sum += use_24();
+  sum += use_25();
+  sum += use_26();
+  sum += use_27();
+  sum += use_28();
+  sum += use_29();
+  sum += use_30();
+  sum += use_31();
+  sum += use_32();
+  sum += use_33();
+  sum += use_34();
+  sum += use_35();
+  sum += use_36();
+  sum += use_37();
+  sum += use_38();
+  sum += use_39();
+  sum += use_40();
+  sum += use_41();
+  sum += use_42();
+  sum += use_43();
+  sum += use_44();
+  sum += use_45();
+  sum += use_46();
+  sum += use_47();
+  sum += use_48();
+  sum += use_49();
+  sum += use_50();
+  sum += use_51();
+  sum += use_52();
+  sum += use_53();
+  sum += use_54();
+  sum += use_55();
+  sum += use_56();
+  sum += use_57();
+  sum += use_58();
+  sum += use_59();
+  sum += use_60();
+  sum += use_61();
+  sum += use_62();
+  sum += use_63();
+  sum += use_64();
+  sum += use_65();
+  sum += use_66();
+  sum += use_67();
+  sum += use_68();
+  sum += use_69();
+  sum += use_70();
+  sum += use_71();
+  sum += use_72();
+  sum += use_73();
+  sum += use_74();
+  sum += use_75();
+  sum += use_76();
+  return sum >= 0 ? 0 : 1;
+}

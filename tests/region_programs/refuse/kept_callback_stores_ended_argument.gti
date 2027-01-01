@@ -1,0 +1,14 @@
+// The same through an object that keeps the callback.
+//! main: a callable for one lifetime where each call chooses
+import std.functional;
+import std.vector;
+struct View { int& value; View(int& value) : value(value) {} };
+using Callback = std::function_ref<void(mut std::vector<std::vector<View>>&, std::vector<View>)>;
+struct Keep { Callback f; Keep(Callback f) : f(f) {} void go(mut std::vector<std::vector<View>>& out, std::vector<View> in) { this.f(out, std::move(in)); } };
+int main() {
+  auto store = [](mut std::vector<std::vector<View>>& out, std::vector<View> input) -> void { out.push_back(std::move(input)); };
+  Keep keep{Callback(store)};
+  mut std::vector<std::vector<View>> out{};
+  { int x = 3; mut std::vector<View> in{}; in.push_back(View(x)); keep.go(out, std::move(in)); }
+  return out[0u64][0u64].value;
+}

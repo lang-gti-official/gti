@@ -1,0 +1,7 @@
+// A base is part of its object: its field is moved while it is borrowed.
+//! main: a move
+import std.vector;
+import std.utility;
+class B { public: mut std::vector<int> v{}; mut int n = 1; B() { this.v.push_back(1); } void growB() mut { this.v.reserve(4096u64); this.v[0u64] = 9; } void bump() mut { this.n = this.n + 1; } };
+class D : public B { public: mut int own = 0; D() : B() {} };
+int main() { mut D d{}; B& b = d; int& r = b.v[0u64]; { std::vector<int> t = std::move(d.v); } return r - 1; }

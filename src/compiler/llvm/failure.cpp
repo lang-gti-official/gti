@@ -48,7 +48,7 @@ llvm::GlobalVariable *artifactTable(Session &session, const FailureTable &table,
         outcomes);
     auto *text = llvm::ConstantStruct::get(
         session.abi().textView(),
-        {bytes(site.logicalSource), u64(site.logicalSource.size())});
+        {bytes(site.printedSource()), u64(site.printedSource().size())});
     sites.push_back(llvm::ConstantStruct::get(
         session.abi().failureSite(),
         {text, u64(site.line), u64(site.start), u64(site.end),
@@ -97,6 +97,7 @@ Failures::Failures(Session &session) : session(session) {
     artifact->setDSOLocal(true);
   }
   artifact_ = artifact;
+  session.observeFailureArtifact(*artifact);
   containment_ = !session.program().mir().threadTaskAdapters().empty();
   // An edit shares the base's functions, so their rules for a failed cleanup.
   if (const auto *edit = session.options().replacement) {
@@ -300,6 +301,7 @@ llvm::Function *Failures::originator() {
   ir.CreateStore(
       origin, ir.CreateStructGEP(session.abi().failureChannel(), channel, 1));
   ir.CreateRetVoid();
+  session.observeFailureOriginator(*function);
   return function;
 }
 
@@ -337,6 +339,7 @@ void Failures::originate(llvm::IRBuilder<> &ir, llvm::Value *channel,
       {channel, ir.getInt16(static_cast<unsigned>(outcome.code)),
        ir.getInt16(static_cast<unsigned>(outcome.detail)), siteValue, origin});
   call->setDoesNotThrow();
+  session.observeFailureOriginatorCall(*call);
   if (message) {
     ir.CreateCall(declareRuntimeService(session, RuntimeService::CapturePanic),
                   {record(ir, channel), ir.CreateExtractValue(message, 0),

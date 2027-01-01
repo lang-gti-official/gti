@@ -1,0 +1,11 @@
+// The same as in a global, for a static field.
+//! module: the end of its value
+import std.string;
+import std.string_view;
+struct Settings {
+  std::string_view name;
+  Settings(std::string_view name) : name(name) {}
+  static Settings of(std::string_view name) { return Settings(name); }
+};
+struct Holder { static Settings kept = Settings::of(std::string("some text that is long").view()); };
+int main() { return int(Holder::kept.name.size()) - 22; }

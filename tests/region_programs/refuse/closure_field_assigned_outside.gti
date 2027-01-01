@@ -1,0 +1,25 @@
+// The captured field may not change under the closure.
+//! overlapping borrow may still be live
+//! native
+class Box<lifetime a> {
+public:
+  int&<a> v;
+  Box(int&<a> v) : v(v) {}
+};
+class Keep<lifetime a> {
+public:
+  mut Box<a> box;
+  mut int k;
+  Keep(Box<a> box) : box(box), k(1) {}
+};
+int read(Box<_>& box) { return box.v; }
+Box<a>&<b> same<lifetime a, lifetime b>(Box<a>&<b> box) { return box; }
+void set<lifetime a>(mut Box<a>& box, Box<a> other) { box = other; }
+int main() {
+  mut int number = 7;
+  mut Keep<_> keep{Box<_>(number)};
+  int o = 3;
+  auto call = [&keep]() -> int { return read(keep.box); };
+  keep.box = Box<_>(o);
+  return call() - 7;
+}

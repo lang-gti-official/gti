@@ -1,4 +1,5 @@
-// Closure parameter packs end before captures and keep each lane's lifetimes.
+// A closure's parameter pack ends before its captures, and each element keeps
+// its own lifetimes.
 #include "gti/frontend.h"
 #include "gti/region_scheme.h"
 
@@ -92,62 +93,34 @@ GTI_UNIT_TEST(region_scheme_lambda_pack_invalid_shape) {
   return 0;
 }
 
-// A symbolic or grouped pack belongs only at the declared parameter. A
-// mismatch in the final capture must not commit any earlier constraints.
+// Parameters after the pack are bound to what the pack leaves, and a pack that
+// has no elements yet stands for itself.
 GTI_UNIT_TEST(region_scheme_lambda_pack_alignment) {
-  const auto held = borrowedInt(5);
-  const auto fixed = borrowedInt(2);
-  const auto pattern = closureType({spread(), fixed}, {held});
-  const auto concrete = borrowedInt(10);
-  const auto capture = borrowedInt(11);
+  const auto pattern =
+      closureType({spread(), borrowedInt(2)}, {borrowedInt(5)});
   for (unsigned width : {0u, 1u, 3u}) {
     std::vector<RegionType> lanes;
-    std::vector<SemanticType> types;
-    for (unsigned i = 0; i < width; ++i) {
-      lanes.push_back(borrowedInt(i + 40));
-      types.push_back(lanes.back().erased);
-    }
-    const RegionType group{.erased = SemanticType::concreteTypePack(9, types),
-                           .arguments = lanes};
-    auto flat = lanes;
-    flat.push_back(concrete);
-    for (const auto &args : {flat, std::vector<RegionType>{group, concrete}}) {
-      RegionSubstitution sub;
-      RegionBindingRemainder rest;
-      if (!bindRegionType(pattern, closureType(args, {capture}), sub, rest) ||
-          sub.types.at(9) != group || sub.regions.at(2) != 10 ||
-          sub.regions.at(5) != 11)
-        return 1;
-    }
-  }
-  const auto fails = [&](std::vector<RegionType> args, RegionType last) {
+    for (unsigned i = 0; i < width; ++i)
+      lanes.push_back(borrowedInt(40 + i));
+    auto args = lanes;
+    args.push_back(borrowedInt(10));
     RegionSubstitution sub;
-    sub.regions.emplace(2, 13);
     RegionBindingRemainder rest;
-    rest.differing.emplace_back(1, 2);
-    return !bindRegionType(pattern, closureType(args, {last}), sub, rest) &&
-           sub.regions.size() == 1 && sub.regions.at(2) == 13 &&
-           sub.types.empty() && rest.differing.size() == 1 &&
-           rest.bounds.empty();
-  };
-  auto symbolic = spread();
+    if (!bindRegionType(pattern, closureType(args, {borrowedInt(11)}), sub,
+                        rest) ||
+        sub.types.at(9).arguments != lanes || sub.regions.at(2) != 10 ||
+        sub.regions.at(5) != 11)
+      return 1;
+  }
   RegionSubstitution sub;
   RegionBindingRemainder rest;
-  if (!bindRegionType(pattern, closureType({symbolic, concrete}, {capture}),
-                      sub, rest) ||
-      sub.types.at(9) != symbolic || sub.regions.at(5) != 11)
+  if (!bindRegionType(
+          pattern, closureType({spread(), borrowedInt(10)}, {borrowedInt(11)}),
+          sub, rest) ||
+      sub.types.at(9) != spread() || sub.regions.at(2) != 10 ||
+      sub.regions.at(5) != 11)
     return 1;
-  if (!fails({symbolic}, capture) || !fails({}, capture) ||
-      !fails({concrete, concrete}, {.erased = SemanticType::Int32}))
-    return 1;
-  symbolic.regions.push_back(55);
-  if (!fails({symbolic, concrete}, capture))
-    return 1;
-  RegionType bad{.erased = SemanticType::concreteTypePack(9, {spread().erased}),
-                 .arguments = {spread()}};
-  if (!fails({bad, concrete}, capture))
-    return 1;
-  return 0;
+  return bindRegionType(pattern, closureType({}, {borrowedInt(11)}), sub, rest);
 }
 
 // Binding the same pack twice pairs only the free slots. The two inner

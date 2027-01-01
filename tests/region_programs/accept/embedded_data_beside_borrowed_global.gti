@@ -1,0 +1,5 @@
+// Reading embedded data touches no global.
+import std.span;
+mut int changes = 0;
+int count() { auto bytes = embed_bytes("hello.bin"); mut int n = 0; for (auto b : bytes) { n = n + 1; } return n; }
+int main() { int& seen = changes; int n = count(); return seen + n - 6; }

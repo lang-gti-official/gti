@@ -1,0 +1,27 @@
+// The base keeps the object borrowed whose reference it stores.
+//! overlapping borrow may still be live
+//! native
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Base<lifetime a, lifetime b> {
+public:
+  View<b>&<a> view;
+  mut int ran;
+  Base(View<b>&<a> view) : view(view), ran(5) {
+    ran += 2;
+  }
+};
+class Own<lifetime a, lifetime b> : public Base<a, b> {
+public:
+  Own(View<b>&<a> x) : Base<a, b>(x) {}
+};
+int main() {
+  int o = 1;
+  int p = 5;
+  mut View<_> w{o};
+  Own<_, _> d{w};
+  w = View<_>(p);
+  return d.view.value - 1;
+}

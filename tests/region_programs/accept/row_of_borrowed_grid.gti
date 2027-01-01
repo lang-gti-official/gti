@@ -1,0 +1,11 @@
+// A row is borrowed through a reference to the grid and filled.
+void fill<T, uint64_t N>(mut T[N]& values, T value) {
+  for (mut uint64_t i = 0; i < values.size(); ++i) { values[i] = value; }
+}
+int main() {
+  mut int grid[2][3] = {{1, 2, 3}, {4, 5, 6}};
+  mut int[2][3]& matrix = grid;
+  mut int[3]& row = matrix[1];
+  fill(row, 5);
+  return grid[1][2] - 5;
+}

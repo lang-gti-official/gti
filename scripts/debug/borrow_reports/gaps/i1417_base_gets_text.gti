@@ -1,0 +1,12 @@
+// #1417: A constructor passes a borrow of its parameter to the base in an object. The owner changes before the base is read.
+import std.string;
+import std.string_view;
+struct View<lifetime a> { std::string_view<a> value; View(std::string_view<a> value) : value(value) {} };
+class Base<lifetime a> { public: View<a> item; Base(View<a> item) : item(item) {} };
+class Under<lifetime a> : public Base<a> { public: Under(std::string& x) : Base<a>(View<a>(x.view())) {} };
+int main() {
+  mut std::string o = std::string("a text long enough for the heap, yes");
+  Under<_> d{o};
+  o = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  return d.item.value.size() == 36u64 ? 0 : 1;
+}

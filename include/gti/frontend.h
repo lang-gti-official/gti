@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/application_functions.h"
+#include "gti/borrow_check_options.h"
 #include "gti/compile_limits.h"
 #include "gti/configuration_flags.h"
 #include "gti/diagnostic.h"
@@ -33,7 +34,14 @@
 #include <vector>
 
 namespace lang {
+class NativeConstantCoverage;
+namespace mir_detail {
+class NativeBorrowVerification;
+}
 
+struct RegionCheckReport;
+struct RegionCheckObservation;
+class NativeRegionProof;
 class RegionSchemeProvider;
 class SemanticVisitor;
 class VerifiedMacroUnit;
@@ -110,6 +118,24 @@ struct FrontendOptions {
   // only the inspection needs are lowered apart, and no key of a cache that
   // outlives the process knows about it.
   bool inspectionOnly = true;
+  // Which checker decides about borrows. A client may ask for more than the
+  // environment does; `Frontend` only settles what one choice implies.
+  BorrowCheckOptions borrowCheck = BorrowCheckOptions::fromEnvironment();
+  // Retain a fresh final executable judgment for future native admission.
+  // Diagnostic-only clients leave this off. Observer callbacks make proof
+  // issuance unavailable; they still run. It never disables legacy rules.
+  bool retainNativeProof = false;
+  // Owned diagnostic output of native checking; no callback receives the
+  // semantic provider, and this observation never grants authority.
+  struct RegionObservationOptions {
+    bool enabled = false;
+    bool retainMir = false;
+    bool digests = false;
+  } regionObservation;
+
+  [[nodiscard]] bool needsRegionFacts() const {
+    return borrowCheck.needsProof() || inspectMir;
+  }
   // For the same inspection only: an error for which this is true does not end
   // the analysis and is not in its result, which therefore says nothing about
   // the program. The errors that the RFC 0021 check replaces hide what it says
@@ -286,6 +312,9 @@ struct FrontendResult {
   HirProgram hir;
   FailureMetadata failureMetadata;
   MirProgram mir;
+  // Only judgments matched in the latest full comparison pass. Imported or
+  // retained MIR rows cannot certify the source unit's complete inventory.
+  std::optional<PackageRelations> regionLinkJudgments;
   SourceGraph sourceGraph;
   SourceManager sources;
   std::vector<Diagnostic> diagnostics;
@@ -301,6 +330,11 @@ struct FrontendResult {
   // Without FrontendOptions::inspectionOnly: why `inspectMir` did not see the
   // constructors that nothing calls. Empty when it saw them or there are none.
   std::string inspectionGap;
+  // A library producer can publish rows only after the driver's final
+  // warning policy. Retain the successful judgment until then.
+  std::shared_ptr<const RegionCheckReport> qualifiedRegions;
+  std::shared_ptr<const RegionCheckObservation> regionObservation;
+
   // The MIR borrow checker rejected the program. Its diagnostics are
   // source-language (Semantics-phase) errors, so semanticValid is false too;
   // this records that the rejection came from MIR rather than semantics.
@@ -348,12 +382,19 @@ struct FrontendResult {
   // FrontendOptions::deferPreambleBuild.
   std::shared_ptr<SemanticPreambleBuild> deferredPreambleBuild;
 
+  [[nodiscard]] std::shared_ptr<const NativeRegionProof>
+  nativeRegionProof() const {
+    return nativeRegionProof_;
+  }
+
   [[nodiscard]] bool canGenerateCode() const {
     return sourceValid && syntaxValid && semanticValid && hirValid &&
-           failureMetadataValid && mirValid;
+           failureMetadataValid && mirValid &&
+           (!mir.requiresNativeBorrowProof() || nativeRegionProof_);
   }
 
 private:
+  std::shared_ptr<const NativeRegionProof> nativeRegionProof_;
   struct LookupCandidate {
     Token token;
     bool uniqueSpelling;
@@ -475,6 +516,12 @@ private:
                  HirLoweringResult &hir, SemanticVisitor &semantics,
                  LoweringReuse *reuse,
                  std::unordered_set<const FunctionDecl *> &retrySources) const;
+
+  void
+  retainNativeRegionProof(const std::filesystem::path &entryPath,
+                          FrontendResult &result, SemanticVisitor &semantic,
+                          const mir_detail::NativeBorrowVerification *native,
+                          const NativeConstantCoverage *constantCoverage) const;
 
   FrontendOptions options;
 };

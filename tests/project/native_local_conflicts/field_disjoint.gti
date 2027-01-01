@@ -1,0 +1,1 @@
+class Pair{public:Pair()=default;mut int first=7;mut int second=8;};int main(){mut Pair p{};int& v=p.first;p.second=9;return v-7;}

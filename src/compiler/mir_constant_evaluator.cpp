@@ -9,12 +9,14 @@
 #include "gti/staged_dependency_cache.h"
 #include "gti/support.h"
 #include "mir_body_verification_key.h"
+#include "mir_native_verification.h"
 #include "mir_staged_program_codec.h"
 #include "mir_verification_queries.h"
 #include "mir_verification_session.h"
 #include "mir_verification_support.h"
 #include "procedural_services.h"
 #include "staged_mir_program.h"
+#include "staged_region_check.h"
 #include "verified_macro_unit.h"
 
 #include <algorithm>
@@ -109,6 +111,8 @@ constexpr const char *kStructureNestingDetail =
 
 class Evaluation {
 public:
+  bool outsideStorage = false;
+
   Evaluation(const MirProgram &program, MirConstantLimits limits)
       : program(program), limits(limits) {}
 
@@ -223,6 +227,14 @@ public:
   MirConstantEvaluation
   runChecked(MirBodyAddress root, std::span<const ConstantValue> arguments,
              const std::optional<ConstantValue> &receiver) {
+    // Only a staged program and a macro unit made from one say that the
+    // lifetime check accepted this MIR. MIR by itself does not.
+    if (program.requiresNativeBorrowProof() && !verified)
+      return {.failure = ConstantEvaluationFailure::UnsupportedExpression,
+              .function = root.kind == MirBodyKind::Function ? root.owner : 0,
+              .body = root,
+              .detail =
+                  "Constant execution requires native borrow proof authority"};
     if (!verified) {
       const auto verification = verifyMirProgram(program);
       if (!verification.valid()) {
@@ -701,6 +713,13 @@ private:
             .detail = std::move(detail)};
   }
 
+  MirConstantEvaluation stopAt(const Frame &frame,
+                               const MirConstructorInstance &callee) const {
+    auto failed = fail(frame, ConstantEvaluationFailure::RuntimeOnlyCall);
+    failed.runtimeConstructor = callee.id;
+    return failed;
+  }
+
   // Locating an operand charges the path it follows through loans and
   // references. A resource limit reached there, such as the step limit,
   // reports as itself wherever the operation reports `otherwise` for an
@@ -1177,8 +1196,10 @@ private:
         owner = &program.module();
       // Storage without an initializer body in this program stays outside
       // the profile, as before, rather than becoming an authoritative error.
-      if (!owner)
+      if (!owner) {
+        outsideStorage = true;
         return {.failure = ConstantEvaluationFailure::UnsupportedExpression};
+      }
       if (std::find(initializedStorageBodies.begin(),
                     initializedStorageBodies.end(),
                     owner) != initializedStorageBodies.end())
@@ -2928,6 +2949,9 @@ private:
                       authority != AccessMode::Mutable))
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         location.access = loan->access;
+        if (auto refused = admitLoan(frame, *loan);
+            refused.failure != ConstantEvaluationFailure::None)
+          return refused;
         const auto published = publishStoredField(frame, *loan, location);
         if (published.failure != ConstantEvaluationFailure::None)
           return fail(frame, published.failure);
@@ -3124,6 +3148,8 @@ private:
           program.findConstructorInstance(*instruction.constructorTarget);
       if (!callee || callee->parameterTypes.size() != arguments.size())
         return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+      if (procedural::runtimeOnly(*callee))
+        return stopAt(frame, *callee);
       std::vector<std::optional<Location>> origins(arguments.size());
       for (std::size_t index = 0; index < arguments.size(); ++index) {
         const auto &type = callee->parameterTypes[index];
@@ -3542,6 +3568,8 @@ private:
           if (!callee ||
               callee->parameterTypes.size() + inputStart != arguments.size())
             return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+          if (procedural::runtimeOnly(*callee))
+            return stopAt(frame, *callee);
           std::vector<ConstantValue> inputs(arguments.begin() + inputStart,
                                             arguments.end());
           std::vector<std::optional<Location>> origins(inputs.size());
@@ -3785,6 +3813,9 @@ private:
           reference->access != AccessMode::Mutable)
         return fail(frame, ConstantEvaluationFailure::InvalidOperands);
       reference->access = loan->access;
+      if (auto refused = admitLoan(frame, *loan);
+          refused.failure != ConstantEvaluationFailure::None)
+        return refused;
       frame.loans[*instruction.loan] =
           Loan{std::move(*reference), !loan->twoPhase};
     }
@@ -3960,6 +3991,21 @@ private:
     return {};
   }
 
+  MirConstantEvaluation admitLoan(Frame &frame, const MirLoan &loan) const {
+    const auto *source = frame.body.findPlace(loan.source);
+    // A loan's stored dependencies and alternative owners are verified
+    // provenance: execution designates exactly the place its Borrow or
+    // entry binding selected, and a stored-reference field designates its
+    // referent (formReference). A dependency retained until cleanup
+    // belongs to a carrier whose destructor still uses it, which stays
+    // outside this profile.
+    if (loan.lifecycleBound || source == nullptr || !supportedPlace(*source))
+      return fail(frame, ConstantEvaluationFailure::UnsupportedType,
+                  "Constant MIR only admits checked loans to supported "
+                  "values, without cleanup-bound reference carriers.");
+    return {};
+  }
+
   MirConstantEvaluation
   executeBody(const MirBody &body, MirBodyAddress address,
               const SemanticType &returnType,
@@ -4013,28 +4059,24 @@ private:
       failure.entered = false;
       return failure;
     }
+    // A program that was judged as a whole can have objects that no constant
+    // supports, on a path that this evaluation doesn't take. There, `destroy`
+    // and `admitLoan` ask when the object or the loan comes up.
+    // A macro asks beforehand, as its compiled form does.
+    const bool eager = procedural || !program.isStagedForNativeCheck();
     for (const auto &obligation : body.dropObligations) {
       frame.liveDrops[obligation.id] = obligation.initiallyActive;
-      if (!storageType(obligation.dropType.type)) {
+      if ((eager || obligation.initiallyActive) &&
+          !storageType(obligation.dropType.type)) {
         return fail(frame, ConstantEvaluationFailure::UnsupportedType,
                     "Constant MIR cannot execute this cleanup type.");
       }
     }
-    for (const auto &loan : body.loans) {
-      const auto *source = body.findPlace(loan.source);
-      // A loan's stored dependencies and alternative owners are verified
-      // provenance: execution designates exactly the place its Borrow or
-      // entry binding selected, and a stored-reference field designates its
-      // referent (formReference). A dependency retained until cleanup
-      // belongs to a carrier whose destructor still uses it, which stays
-      // outside this profile.
-      if (loan.lifecycleBound || source == nullptr ||
-          !supportedPlace(*source)) {
-        return fail(frame, ConstantEvaluationFailure::UnsupportedType,
-                    "Constant MIR only admits checked loans to supported "
-                    "values, without cleanup-bound reference carriers.");
-      }
-    }
+    if (eager)
+      for (const auto &loan : body.loans)
+        if (auto refused = admitLoan(frame, loan);
+            refused.failure != ConstantEvaluationFailure::None)
+          return refused;
     // Refuse optimizer-dependent eligibility, including rewrites in untaken
     // branches. Semantic staging must supply the canonical unoptimized body.
     for (const auto &block : body.blocks) {
@@ -4150,6 +4192,9 @@ private:
             "Entry loan requests mutable access to a read-only origin.");
       if (!carrierProvenance)
         location.access = loan.access;
+      if (auto refused = admitLoan(frame, loan);
+          refused.failure != ConstantEvaluationFailure::None)
+        return refused;
       const auto published = publishStoredField(frame, loan, location);
       if (published.failure != ConstantEvaluationFailure::None)
         return fail(frame, published.failure);
@@ -4857,10 +4902,33 @@ StagedMirProgram::lower(const HirProgram &source,
   if (reuse)
     lowerer.functionJobs = reuse->bodyJobs;
   auto result = lowerer.lowerForDiagnostics(source, metadata);
-  if (!result.valid()) {
+  if (!result.valid() || result.program.requiresNativeBorrowProof()) {
     errors = std::move(result.errors);
+    if (result.program.requiresNativeBorrowProof())
+      errors.push_back(
+          {.message = "staging requires native borrow proof authority"});
     return nullptr;
   }
+  return std::unique_ptr<StagedMirProgram>(
+      new StagedMirProgram(std::move(result.program)));
+}
+
+std::unique_ptr<StagedMirProgram>
+StagedMirProgram::lowerNative(const StagedMirInput &input) {
+  const mir_detail::NativeBorrowVerification native;
+  MirLowerer lowerer;
+  lowerer.nativeVerification = &native;
+  lowerer.recordScopeEnds = true;
+  lowerer.stages = true;
+  if (input.reuse)
+    lowerer.functionJobs = input.reuse->bodyJobs;
+  auto result = lowerer.lowerForDiagnostics(input.hir, input.metadata);
+  if (!result.valid()) {
+    input.errors = std::move(result.errors);
+    return nullptr;
+  }
+  if (!input.regions->accepts(input.hir, result.program))
+    return nullptr;
   return std::unique_ptr<StagedMirProgram>(
       new StagedMirProgram(std::move(result.program)));
 }
@@ -4904,7 +4972,9 @@ static void checkTrustedStoredConstant(const MirProgram &program,
 std::unique_ptr<StagedMirProgram>
 StagedMirProgram::prepare(const StagedMirInput &input, std::string *reference) {
   const auto &[hir, metadata, graph, model, errors, session, stored,
-               canRetryPending] = input;
+               canRetryPending, regions] = input;
+  if (regions)
+    return lowerNative(input);
   if (!stored || !session)
     return lower(hir, metadata, session, errors);
   auto &cache = *stored;
@@ -5031,7 +5101,10 @@ MirConstantEvaluation StagedMirProgram::evaluate(
     MirBodyAddress root, std::span<const ConstantValue> arguments,
     MirConstantLimits limits, const std::optional<ConstantValue> &receiver,
     std::size_t *headroom) const {
-  return Evaluation(*this, limits, headroom).run(root, arguments, receiver);
+  Evaluation evaluation(*this, limits, headroom);
+  auto result = evaluation.run(root, arguments, receiver);
+  result.outsideStorage = evaluation.outsideStorage;
+  return result;
 }
 
 MirConstantEvaluation

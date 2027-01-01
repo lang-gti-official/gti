@@ -1,0 +1,12 @@
+// The call of a consuming method destroys what is left of an object that owns a
+// task.
+//! native
+import std.async;
+async int one(int v) { await std::async::yield_now(); return v; }
+class Job {
+public:
+  mut std::task<int> work;
+  Job(std::task<int> work) : work(std::move(work)) {}
+  int finish() && { return std::async::run(std::move(this.work)); }
+};
+int main() { Job job{one(1)}; return std::move(job).finish() - 1; }

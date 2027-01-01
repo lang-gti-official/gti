@@ -157,6 +157,8 @@ struct SchemeRegionInfo {
 // names it applies to every slot of the substituted type.
 struct SchemeTypeParameter {
   GenericParameterId id = 0;
+  // `Args...`: it takes all the arguments that are left.
+  bool pack = false;
   RegionVariance variance = RegionVariance::Unused;
   // In a class or enum scheme: some member can keep a value of this type, so
   // its slots stay the same for the object's life. When false, as for the
@@ -246,6 +248,9 @@ struct RegionScheme {
   std::optional<RegionType> receiver;
   std::vector<RegionType> parameters;
   std::optional<RegionType> result;
+  // The lifetime of an async lambda's task. Its body never names it, so only
+  // `declared` says that the task holds what the call was given.
+  std::optional<SchemeRegion> task;
 
   // Classes and enums. A lambda lists its captures as fields.
   std::vector<SchemeMember> members;
@@ -255,6 +260,10 @@ struct RegionScheme {
   // them, except where the type itself may not change: behind `mut` and in a
   // signature. Its own lifetimes still allow no change.
   bool storesNothing = false;
+  // What reflection gives for a type, a member of it or a list of them, such as
+  // `std::meta::method<T, 0>`. It names its type arguments and has no value of
+  // them, so they can be types that nothing made concrete.
+  bool describesType = false;
 
   // Variables. Every region of the type is `static`.
   std::optional<RegionType> variable;
@@ -318,6 +327,14 @@ struct RegionTypes {
   std::optional<std::string> incomplete;
 };
 
+// The type that a body writes for a local, if it names a lifetime.
+struct WrittenLocal {
+  std::optional<RegionType> type;
+  // `T<a>` says that all of `T` outlives `a`. The body has to show that.
+  std::vector<SchemeOutlives> bounds;
+  std::optional<std::string> incomplete;
+};
+
 // What an expression in a body writes about lifetimes.
 struct WrittenRegions {
   // The class it constructs, the target of a cast, or the type before `::`.
@@ -328,9 +345,14 @@ struct WrittenRegions {
   // The type arguments and the lifetime arguments of a call, in order.
   std::vector<RegionType> arguments;
   std::vector<SchemeRegion> lifetimes;
+  // The type arguments that the call leaves to their defaults, by position,
+  // where the default names a lifetime. They count as written.
+  std::vector<std::pair<std::size_t, RegionType>> defaults;
   // A bare type parameter can carry slots even when no lifetime was
   // written. Its identity is evidence only at a matching concrete call.
   std::vector<std::pair<std::size_t, GenericParameterId>> forwarded;
+  // As for a local.
+  std::vector<SchemeOutlives> bounds;
   std::optional<std::string> incomplete;
 };
 
@@ -347,9 +369,31 @@ struct GenericBody {
   std::vector<const void *> sources;
 };
 
+// Semantic classification of a real storage declaration. An empty identity
+// prevents persistence; it does not turn a mutable or thread-local object into
+// immutable process storage. Concrete generic-static owner identity is added
+// by the MIR inventory, separately from this declaration's identity.
+struct RegionStorageDeclaration {
+  std::string identity;
+  bool mutableStorage = false;
+  bool threadLocal = false;
+  // Native declarations are not owned process roots; calls into C may access
+  // them independently of the GTI callback family.
+  bool foreignStorage = false;
+};
+
 class RegionSchemeProvider {
 public:
   virtual ~RegionSchemeProvider() = default;
+
+  [[nodiscard]] virtual std::optional<RegionStorageDeclaration>
+  storageDeclaration(SymbolId) const {
+    return std::nullopt;
+  }
+  [[nodiscard]] virtual std::optional<std::string>
+  storageMemberIdentity(SymbolId) const {
+    return std::nullopt;
+  }
 
   // All in the program's own sources, in no order.
   [[nodiscard]] virtual std::vector<GenericBody> genericBodies() const {
@@ -379,6 +423,11 @@ public:
   // was not written.
   [[nodiscard]] virtual RegionTypes
   freshRegionType(const SemanticType &type, const RegionSource &fresh) = 0;
+  // The same for the type of an instance, which no longer has the lifetimes
+  // that were written. A callable's result that no parameter lends is `static`
+  // in a signature by itself, and here it can have any lifetime.
+  [[nodiscard]] virtual RegionTypes
+  instanceRegionType(const SemanticType &type, const RegionSource &fresh) = 0;
 
   // The scheme of a lambda type. It is the lambda's own scheme except in
   // generic code where a capture's or the result's type is known only for one
@@ -398,7 +447,7 @@ public:
   // Both read the syntax they are given.
   //
   // The type written for a local. A parameter's is in its scheme.
-  [[nodiscard]] virtual RegionTypes
+  [[nodiscard]] virtual WrittenLocal
   writtenLocalType(const SchemeOwner &body, const VariableDecl &local,
                    const RegionSource &fresh) = 0;
   // What a call, a construction, a cast or a qualified name writes itself,
@@ -406,6 +455,13 @@ public:
   [[nodiscard]] virtual WrittenRegions
   writtenRegions(const SchemeOwner &body, const Expr &expression,
                  const RegionSource &fresh) = 0;
+  // The default of each type parameter of a function, as its own declaration
+  // writes it, in order and as for a local. Empty where there is none, and no
+  // answer where nobody can say what the declaration writes.
+  [[nodiscard]] virtual std::optional<std::vector<std::optional<WrittenLocal>>>
+  typeDefaults(const SchemeOwner &, const RegionSource &) {
+    return std::nullopt;
+  }
 
   // The functions that declare a compiler intrinsic. Several can declare one
   // operation for different types.

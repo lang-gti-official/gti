@@ -1,0 +1,20 @@
+// RFC 0021 LC-10: A function that keeps its argument has a closure, so its body may not be judged. The caller gives it a number that dies before the view.
+//@ check-fail
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+};
+void put(mut V<_>& to, V<_> from) {
+  auto add = [&from](int n) { return from.n + n; };
+  if (add(1) > 0) { to = from; }
+}
+int main() {
+  int x = 0;
+  mut V<_> held{x};
+  {
+    int y = 0;
+    put(held, V<_>(y));
+  }
+  return held.n;  //~ ERROR GTI-S2017
+}

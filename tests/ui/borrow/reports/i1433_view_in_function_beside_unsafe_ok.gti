@@ -1,0 +1,20 @@
+// #1433: The owner outlives the view.
+//@ check-pass
+import std.string;
+import std.string_view;
+import std.vector;
+extern "C" { void free(void* p); }
+class View<lifetime a> {
+public:
+  std::string_view<a> text;
+  View(std::string_view<a> text) : text(text) { unsafe { free(nullptr); } }
+};
+View<a> same<lifetime a>(View<a> view) { return view; }
+int main() {
+  std::string owner{"a heap allocated owner of the text"};
+  mut std::vector<View<_>> out{};
+  {
+    out.push_back(same(View<_>(owner.view())));
+  }
+  return out[0u64].text == "a heap allocated owner of the text" ? 0 : 1;
+}

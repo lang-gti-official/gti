@@ -1,0 +1,23 @@
+// A default that makes its own object again has no end, so `go` cannot be lowered.
+// The constant is then not judged, and it isn't interpreted from its source
+// either.
+//! The constexpr call depth exceeded
+//! native
+struct Endless {
+  int m;
+  int n = visit({.m = 1});
+};
+constexpr int visit(Endless e) { return 0; }
+constexpr int go(bool now) {
+  mut int q = 1;
+  int& r = q;
+  if (now) {
+    q = 2;
+    return r;
+  }
+  Endless e = {.m = 1};
+  return e.n;
+}
+static_assert(go(true) == 2);
+
+int main() { return 0; }

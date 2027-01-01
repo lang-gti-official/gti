@@ -221,6 +221,8 @@ struct TestFile {
   // `//@ raw-pointer-audit:`, in that order. A worker keeps one server per
   // distinct list.
   std::vector<std::string> serverArguments;
+  // `//@ env: NAME=VALUE` of a transcript, for its own server.
+  std::vector<std::pair<std::string, std::string>> serverEnvironment;
   // `//@ format-options: tabSize=4 insertSpaces=true`: the FormattingOptions
   // of `formatting` requests (default tabSize=2 insertSpaces=true); values
   // are integers, true/false or strings.

@@ -1,0 +1,20 @@
+// A macro block in an argument cannot move the owner that the method's temporary borrows.
+//@ check-fail
+import std.memory;
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  ~View() {}
+  int both(int n) { return n + this.value; }
+};
+#macro int same(int n) {
+  int kept = n;
+  return kept;
+}
+int take(std::unique_ptr<int> owner) { return 1; }
+int main() {
+  mut std::unique_ptr<int> owner = std::make_unique<int>(4);
+  return View<_>(*owner).both(same!(take(std::move(owner))));  //~ ERROR GTI-S2017 A later call operand mutates storage borrowed by an earlier operand
+}

@@ -1,0 +1,1 @@
+Add private, opt-in native-checker proof issuance from the final frontend lowering transaction and exact optimizer source adoption. Share immutable MIR ownership and preserve existing borrow checks; this does not change the default checker or backend admission.

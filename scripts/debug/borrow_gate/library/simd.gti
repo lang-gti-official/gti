@@ -1,0 +1,96 @@
+// Uses of `simd`: every function calls another part of the library.
+import std.simd;
+import std.array;
+
+int use_2() {
+  mut std::simd<float, 4> c{1.0};
+  mut int n = 0;
+  n += int(c.at(0));
+  return n;
+}
+
+int use_3() {
+  mut std::simd<float, 4> c{1.0};
+  mut int n = 0;
+  c.at(0) = 4.0;
+  return n;
+}
+
+int use_4() {
+  mut std::simd<float, 4> c{1.0};
+  mut int n = 0;
+  c.set(0, 4.0);
+  return n;
+}
+
+int use_6() {
+  mut std::simd<float, 4> c{1.0};
+  mut int n = 0;
+  { auto m = c.less(c); auto k = c.equal(c); auto l = c.not_equal(c); auto o = c.greater(c); auto p = c.less_equal(c); auto q = c.greater_equal(c); };
+  return n;
+}
+
+int use_7() {
+  mut std::simd<float, 4> c{1.0};
+  mut int n = 0;
+  { auto m = c.equal(c); auto d = c.select(m, c); };
+  return n;
+}
+
+int use_9() {
+  mut std::simd<float, 4> c{1.0};
+  mut int n = 0;
+  { auto m = c.equal(c); if (m.all_of() || m.any_of() || m.none_of()) { n += int(m.count()); } };
+  return n;
+}
+
+int use_11() {
+  mut std::simd<float, 4> c{1.0};
+  mut int n = 0;
+  { auto m = c.equal(c); auto o = m.inverted(); };
+  return n;
+}
+
+int use_12() {
+  mut std::simd<float, 4> c{1.0};
+  mut int n = 0;
+  { mut auto m = c.equal(c); m.set(0, false); n += m.at(0) ? 1 : 0; n += int(m.size()); };
+  return n;
+}
+
+int use_18() {
+  mut std::simd<float, 4> c{1.0};
+  mut int n = 0;
+  { std::simd<float, 4> d{}; };
+  return n;
+}
+
+int use_19() {
+  mut std::simd<float, 4> c{1.0};
+  mut int n = 0;
+  { std::simd_mask<4> d{}; };
+  return n;
+}
+
+int use_23() {
+  mut std::simd<float, 4> c{1.0};
+  mut int n = 0;
+  n += int(c[0]);
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_2();
+  sum += use_3();
+  sum += use_4();
+  sum += use_6();
+  sum += use_7();
+  sum += use_9();
+  sum += use_11();
+  sum += use_12();
+  sum += use_18();
+  sum += use_19();
+  sum += use_23();
+  return sum >= 0 ? 0 : 1;
+}

@@ -204,7 +204,7 @@ public:
   // request-level record that the frontend's net examines. Every need is
   // recorded, repeats included.
   void need(const FunctionDecl &declaration) {
-    ++needsRecorded;
+    everNeeded.push_back(&declaration);
     if (!openAttempts.empty())
       openAttempts.back()->needs.push_back(&declaration);
     else
@@ -228,6 +228,8 @@ public:
     std::vector<std::function<void()>> writes;
     // Bodies a reader requested without needing them (see noteRequested).
     std::vector<const FunctionDecl *> requested;
+    // What the attempt has to say if it stands, clean or not (see keep).
+    std::vector<std::function<void()>> kept;
   };
   // A closed attempt that stands (clean, or kept with its needs passed on)
   // carries its requests to the enclosing attempt or the request; a
@@ -238,6 +240,17 @@ public:
       noteRequested(*body);
     for (const FunctionDecl *body : attempt.requested)
       noteRequested(*body);
+    for (const auto &record : attempt.kept)
+      keep(record);
+  }
+  // A record that must not get lost while its attempt stands. Unlike a cache
+  // write (see write) it is also made if a body was missing. Only an attempt
+  // that is repeated drops it, and the repeat makes it again.
+  void keep(std::function<void()> record) {
+    if (openAttempts.empty())
+      record();
+    else
+      openAttempts.back()->kept.push_back(std::move(record));
   }
   // A write to a cache that outlives the current attempt: journaled in the
   // innermost open attempt, or performed now when none is open.
@@ -263,7 +276,14 @@ public:
   // Every need ever recorded in this context, monotonically. A computation
   // during which it changed depended on an unavailable body, wherever the
   // need was recorded.
-  [[nodiscard]] std::uint64_t needSerial() const { return needsRecorded; }
+  [[nodiscard]] std::uint64_t needSerial() const { return everNeeded.size(); }
+  // The bodies that were needed since then, met later or not, without repeats.
+  [[nodiscard]] std::vector<const FunctionDecl *>
+  neededSince(std::uint64_t serial) const {
+    return inResolutionOrder(
+        {everNeeded.begin() + static_cast<std::ptrdiff_t>(serial),
+         everNeeded.end()});
+  }
   // Whether a reader asked for the body before reading its facts (a need, or
   // a request whose facts reach the reader by another route); the
   // validation check in checkBodyFactRead reads this.
@@ -348,7 +368,7 @@ private:
   std::vector<AttemptNeeds *> openAttempts;
   std::size_t resolvingAttempts = 0;
   std::size_t unfinished = 0;
-  std::uint64_t needsRecorded = 0;
+  std::vector<const FunctionDecl *> everNeeded;
   std::unordered_set<const FunctionDecl *> requestedBodies;
   std::size_t nextOrder = 0;
   std::uint64_t currentRevision = 0;

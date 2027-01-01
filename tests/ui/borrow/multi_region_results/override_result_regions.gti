@@ -36,8 +36,8 @@ public:
 class Doubled : public Factory {
 public:
   Doubled() = default;
-  Pair<b, b>
-  make<lifetime a, lifetime b>(int&<a> x, int&<b> y) override {  //~ ERROR GTI-S2042
+  Pair<b, b>  //~ ERROR GTI-S2042
+  make<lifetime a, lifetime b>(int&<a> x, int&<b> y) override {
     return Pair<b, b>(y, y);
   }
 };

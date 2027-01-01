@@ -31,17 +31,17 @@ public:
   Pattern(int divisor) : marker(7 / divisor) { std::println("pattern"); } // producer-failure
   ~Pattern() { std::println(this.marker); }
 };
-class Result {
-  std::string_view text;
+class Result<lifetime s> {
+  std::string_view<s> text;
 public:
-  Result(std::string_view text) : text(text) {}
+  Result(std::string_view<s> text) : text(text) {}
   std::string_view view() { return this.text; }
 };
 int later(int divisor) { return 0 / divisor; } // later-failure
-Result match(std::string_view text, Pattern& pattern, int unused, int divisor) {
+Result<s> match<lifetime s>(std::string_view<s> text, Pattern& pattern, int unused, int divisor) {
   std::println("match");
   int checked = 1 / divisor; // body-failure
-  return Result(text);
+  return Result<s>(text);
 }
 int main(int argc, std::vector<std::string> argv) {
   std::string owner{"hello"};

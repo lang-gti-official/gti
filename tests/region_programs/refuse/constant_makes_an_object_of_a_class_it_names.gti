@@ -1,0 +1,25 @@
+// The object in the branch that is not taken does not keep the rest of the body
+// from being judged.
+//! Cannot assign to storage while an overlapping borrow
+//! native
+struct Shape {
+  int n;
+  Shape(int n) : n(n) {}
+};
+struct Square : public Shape {
+  Square(int n) : Shape(n) {}
+  static constexpr int sides() { return 4; }
+};
+constexpr int go(bool now) {
+  mut int q = Square::sides();
+  int& r = q;
+  if (now) {
+    q = 2;
+    return r;
+  }
+  Square square = Square(4);
+  return square.n;
+}
+static_assert(go(true) == 2);
+
+int main() { return 0; }

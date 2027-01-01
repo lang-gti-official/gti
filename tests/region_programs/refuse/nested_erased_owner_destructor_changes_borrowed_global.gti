@@ -1,0 +1,16 @@
+// The destructor that changes the borrowed global is behind two interfaces.
+//! main: a called body's access to global storage
+import std.memory;
+mut int made = 0;
+class Loud { public: Loud() {} ~Loud() { made = made + 1; } };
+interface Base { int id(); };
+interface Part { int id(); };
+class Inner : public Part { Loud loud; public: Inner() : loud(Loud()) {} int id() override { return 1; } };
+class Holder : public Base { std::unique_ptr<Part> inner; public: Holder() : inner(std::upcast_unique<Part, Inner>(std::make_unique<Inner>())) {} int id() override { return 2; } };
+void drop(std::unique_ptr<Base> value) {}
+int main() {
+    mut std::unique_ptr<Base> p = std::upcast_unique<Base, Holder>(std::make_unique<Holder>());
+    int& seen = made;
+    drop(std::move(p));
+    return seen;
+}

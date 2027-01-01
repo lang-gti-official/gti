@@ -748,6 +748,14 @@ SemanticModel::unsafeOperation(const Expr &expression) const {
                          : base->unsafeOperation(expression);
 }
 
+[[nodiscard]] bool
+SemanticModel::vouchedForeignCall(const Expr &expression) const {
+  const auto found = vouchedForeignCalls.find(&expression);
+  if (found != vouchedForeignCalls.end())
+    return found->second;
+  return base && base->vouchedForeignCall(expression);
+}
+
 [[nodiscard]] const DefinedFailureOperation *
 SemanticModel::findDefinedFailure(const Expr &expression) const {
   const auto found = definedFailures.find(&expression);
@@ -2442,6 +2450,7 @@ void SemanticModel::clear() {
   immediateInvocations.clear();
   immediateVoidCompletions.clear();
   unsafeOperations.clear();
+  vouchedForeignCalls.clear();
   rawReferenceAssertions.clear();
   definedFailures.clear();
   callerLocations.clear();
@@ -3077,6 +3086,11 @@ void SemanticModel::recordConstant(const Expr &expression,
 void SemanticModel::recordUnsafeOperation(const Expr &expression,
                                           UnsafeOperationKind operation) {
   unsafeOperations.insert_or_assign(&expression, operation);
+}
+
+void SemanticModel::recordVouchedForeignCall(const Expr &expression,
+                                             bool vouched) {
+  vouchedForeignCalls.insert_or_assign(&expression, vouched);
 }
 
 void SemanticModel::recordPlace(const Expr &expression, PlaceKey place) {

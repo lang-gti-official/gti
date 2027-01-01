@@ -1,0 +1,8 @@
+// RFC 0021: The view is made after the owner was moved and got another value.
+//@ check-pass
+import std.string;
+import std.string_view;
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+std::string other_text() { return std::string("another text, which is longer than the first one was, so new storage"); }
+bool yes() { return true; }
+int main() { mut std::string s = long_text(); std::string t = std::move(s); s = other_text(); std::string_view v = s.view(); return int(v.size()) - 68 + int(t.size()) - 36; }

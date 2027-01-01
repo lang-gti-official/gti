@@ -1,0 +1,26 @@
+// The payload is still borrowed when the constant replaces the value.
+//! Cannot assign to storage while an overlapping borrow
+//! native
+import std.vector;
+
+enum class E { many(std::vector<int> v), none };
+constexpr std::vector<int> one() {
+  mut std::vector<int> v{};
+  v.push_back(1);
+  return v;
+}
+constexpr int read() {
+  mut E e = E::many(one());
+  switch (e) {
+  case E::many(auto& v): {
+    e = E::none;
+    return v[0u64];
+  }
+  case E::none:
+    return 0;
+  }
+  return 0;
+}
+static_assert(read() == 1);
+
+int main() { return 0; }

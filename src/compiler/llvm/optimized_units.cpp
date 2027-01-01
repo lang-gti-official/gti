@@ -442,9 +442,9 @@ OptimizedUnits::OptimizedUnits(llvm::Module &module, unsigned units,
   }
 }
 
-std::unique_ptr<llvm::Module> OptimizedUnits::load(llvm::StringRef bitcode,
-                                                   llvm::LLVMContext &context,
-                                                   unsigned unit) const {
+std::unique_ptr<llvm::Module> OptimizedUnits::load(
+    llvm::StringRef bitcode, llvm::LLVMContext &context, unsigned unit,
+    llvm::function_ref<void(llvm::Module &)> observeLoaded) const {
   auto loaded = llvm::getLazyBitcodeModule(
       llvm::MemoryBufferRef(bitcode, "unit"), context);
   if (!loaded)
@@ -480,6 +480,10 @@ std::unique_ptr<llvm::Module> OptimizedUnits::load(llvm::StringRef bitcode,
   }
   if (auto error = part.materializeAll())
     throw std::runtime_error(llvm::toString(std::move(error)));
+  // Observe the exact selected definitions before private copies are renamed.
+  // Later imports/replacements are not granted these identities implicitly.
+  if (observeLoaded)
+    observeLoaded(part);
   if (const auto &own = contents_[unit]; !own.sites.empty()) {
     auto *artifact = part.getNamedGlobal(own.artifact);
     for (auto *value : order)

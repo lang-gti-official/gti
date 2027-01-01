@@ -1,0 +1,1 @@
+Name the source of a run-time failure the same way in every build. A failure inside another package prints that package's own path, such as `src/lib.gti:7`, also where the program compiles the package's code itself.

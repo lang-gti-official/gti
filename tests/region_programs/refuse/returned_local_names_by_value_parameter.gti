@@ -1,0 +1,16 @@
+// The object names a parameter of its own body, not what the result lives on.
+//! does not outlive the function
+//! native
+class Look<lifetime a> {
+public:
+  int&<a> n;
+  Look(int&<a> n) : n(n) {}
+};
+int& pick(Look<_> look, int z) {
+  int& kept = Look<_>(z).n;
+  return kept;
+}
+int main() {
+  int one = 1;
+  return pick(Look<_>(one), 3) - 3;
+}

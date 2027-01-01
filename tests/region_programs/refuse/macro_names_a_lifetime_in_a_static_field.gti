@@ -1,0 +1,11 @@
+// The same as in the initializer of a global, for a static field.
+//! the end of its storage
+class View<lifetime a> { public: int&<a> number; View(int&<a> number) : number(number) {} };
+using Always = View<static>;
+#macro int look(int x) {
+  int own = x;
+  Always view = View<_>(own);
+  return view.number;
+}
+class Holder { public: static int first = look!(3); Holder() {} };
+int main() { return Holder::first - 3; }

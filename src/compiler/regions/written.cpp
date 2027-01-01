@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <functional>
 #include <map>
+#include <numeric>
 #include <set>
+#include <span>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -66,9 +68,11 @@ bool isBuiltIn(TokenKind kind) {
   case TokenKind::NULLPTR_TYPE:
   case TokenKind::VOID:
   case TokenKind::AUTO:
-  // The bytes of a file, which are constants of the program.
-  case TokenKind::EMBED_BYTES:
     return true;
+  // Lowering puts a call of the array's `as_span` in the place of this one, so
+  // no body that is searched has it.
+  case TokenKind::EMBED_BYTES:
+    return false;
   default:
     return false;
   }
@@ -100,9 +104,40 @@ struct WrittenTypes::Names {
   // something of them. A case of an enum needs only what the enum's type says,
   // and lifetimes written before its `::` are judged like any others.
   NameSet withLifetimes;
+  // The functions that bring something by a default type argument.
+  NameSet functions;
   const TargetInfo &target;
   // Functions of a conformance use its parameters.
   std::unordered_map<const FunctionDecl *, const ConformanceDecl *> blocks;
+  // A call runs a default argument, but the names in it are those around the
+  // declaration that has it.
+  std::unordered_map<const Expr *, Scope> defaultArguments;
+  void addDefaults(const auto &declaration, Scope scope) {
+    // A lifetime written there is not judged.
+    scope.add(withoutLifetimeParameters(declaration.genericParameters()));
+    for (const auto &parameter : declaration.parameters())
+      if (parameter.defaultArgument && parameter.defaultArgument->expression)
+        defaultArguments.try_emplace(
+            parameter.defaultArgument->expression.get(), scope);
+  }
+  // `{.x = 1}` runs the initializers of the fields that it leaves out, in a
+  // body that knows no name of the class. The scope of a class never has its
+  // lifetimes, so one that is written there is not judged.
+  std::unordered_map<const Expr *, Scope> fieldDefaults;
+  void addDefault(const VariableDecl &field, const Scope &scope) {
+    if (!field.isStatic() && field.initializer())
+      fieldDefaults.try_emplace(field.initializer().get(), scope);
+  }
+  // The names around a default that something of another declaration runs.
+  const Scope *aroundDefault(const Expr *value, const Scope &running) const {
+    if (const auto written = defaultArguments.find(value);
+        written != defaultArguments.end())
+      return &written->second;
+    const auto field = fieldDefaults.find(value);
+    return field == fieldDefaults.end() || field->second.owner == running.owner
+               ? nullptr
+               : &field->second;
+  }
 
   explicit Names(const TargetInfo &target) : target(target) {}
 
@@ -192,6 +227,7 @@ struct Entry {
   Brings brings = Brings::Unknown;
   // The class that an alias belongs to.
   const ClassDecl *owner = nullptr;
+  bool function = false;
 };
 
 // What a class or a conformance declares, inside `mut` groups and in every
@@ -215,7 +251,8 @@ void forEachMember(const StmtList &members,
 } // namespace
 
 WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
-                           const HirBody &module, const TargetInfo &target) {
+                           const HirProgram &program,
+                           const TargetInfo &target) {
   auto table = std::make_unique<Names>(target);
   std::vector<Entry> entries;
   const auto addValue = [&](const Token &name) {
@@ -272,6 +309,7 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
     } else if (const auto *type = stmtAs<ClassDecl>(declaration)) {
       Scope scope;
       scope.add(*type);
+      scope.owner = type;
       std::vector<const std::vector<GenericParameter> *> parameters{
           &type->genericParameters()};
       forEachMember(type->members(), [&](const Stmt &member) {
@@ -279,11 +317,17 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
           addAlias(*alias, scope, type->lifetimeParameters());
           entries.back().owner = type;
         }
-        if (const auto *made = stmtAs<ConstructorDecl>(&member))
+        if (const auto *made = stmtAs<ConstructorDecl>(&member)) {
           parameters.push_back(&made->genericParameters());
-        if (const auto *field = stmtAs<VariableDecl>(&member))
+          table->addDefaults(*made, scope);
+        }
+        if (const auto *method = stmtAs<FunctionDecl>(&member))
+          table->addDefaults(*method, scope);
+        if (const auto *field = stmtAs<VariableDecl>(&member)) {
+          table->addDefault(*field, scope);
           if (field->isStatic())
             addValue(field->name());
+        }
       });
       addLifetimes(type->name(), type->lifetimeParameters());
       addGeneric(type->name(), std::move(parameters), scope);
@@ -293,6 +337,7 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
         addValue(one.name);
     } else if (const auto *function = stmtAs<FunctionDecl>(declaration)) {
       addGeneric(function->name(), {&function->genericParameters()}, {});
+      entries.back().function = true;
     } else if (const auto *concepts = stmtAs<ConceptDecl>(declaration)) {
       addLifetimes(concepts->name(), concepts->lifetimeParameters());
       addGeneric(concepts->name(), {&concepts->genericParameters()}, {});
@@ -312,13 +357,17 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
         if (const auto *function = stmtAs<FunctionDecl>(&member)) {
           table->blocks.emplace(function, block);
           addGeneric(function->name(), {&function->genericParameters()}, scope);
+          entries.back().function = true;
         }
       });
     }
   }
-  for (const HirBinding &binding : module.bindings)
+  for (const HirBinding &binding : program.module().bindings)
     if (binding.variable)
       addValue(binding.variable->name());
+  for (const HirThreadLocalStorage &storage : program.threadLocalStorage())
+    if (storage.source)
+      addValue(storage.source->name());
 
   // What depends on itself stays unknown, except that a name says nothing
   // about itself: `using size = internal::size` is about the others.
@@ -349,12 +398,19 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
     }
   }
   for (const Entry &entry : entries)
+    if (entry.function && entry.brings != Brings::Nothing)
+      table->functions.insert(entry.name);
+  for (const Entry &entry : entries)
     if (entry.owner) {
       Brings &brings = table->own[entry.owner]
                            .emplace(entry.name, Brings::Nothing)
                            .first->second;
       brings = std::min(brings, entry.brings);
     }
+  // Methods have the scope of their class by now.
+  for (const Stmt *declaration : declarations)
+    if (const auto *function = stmtAs<FunctionDecl>(declaration))
+      table->addDefaults(*function, {});
   names = std::move(table);
 }
 
@@ -373,9 +429,26 @@ public:
       values.insert(name.lexeme);
       variables.insert(&name);
     };
+    // Whatever the name of a number's type is here, it has no lifetime. An
+    // initializer outside of a function has no scheme that says so for a
+    // macro's type parameter.
+    const auto number = [&](const TypeRef &type) {
+      if (type.arguments.empty() && type.lifetimeArguments.empty() &&
+          !type.qualifiedOwner) {
+        numbers.insert(&type);
+        for (const Token &segment : type.name.segments)
+          variables.insert(&segment);
+      }
+    };
     for (const HirBinding &binding : body.bindings) {
-      if (binding.variable)
+      if (binding.variable) {
         bind(binding.variable->name());
+        // A type's argument can be a constant of the body.
+        if (binding.variable->isConstexpr())
+          scope.patterns.insert(binding.variable->name().lexeme);
+        if (isPassiveScalarValueType(binding.info.type))
+          number(binding.variable->type());
+      }
       if (binding.parameter)
         bind(binding.parameter->name);
       if (binding.payloadPattern)
@@ -388,12 +461,39 @@ public:
         bound.insert(binding.info.symbol);
     for (const HirValue &value : body.values)
       if (value.source) {
+        lowered.insert(value.source);
         if (const auto *name = exprAs<Variable>(value.source);
             name && bound.contains(value.symbol))
           variables.insert(&name->name());
+        // The same for `T(1)`.
+        if (const auto *call = exprAs<Call>(value.source);
+            call &&
+            value.intrinsic == IntrinsicKind::NumericTypeParameterConversion)
+          if (const auto *name = exprAs<Variable>(call->callee().get())) {
+            variables.insert(&name->name());
+            numbers.insert(name);
+          }
       }
+    // The program has nothing of a branch that `if constexpr` did not select.
+    std::unordered_set<const Stmt *> selected;
+    for (const HirStatement &statement : body.statements)
+      if (statement.source)
+        selected.insert(statement.source);
+    for (const HirStatement &statement : body.statements)
+      if (const auto *branches = stmtAs<IfStmt>(statement.source);
+          branches && branches->isConstexpr() &&
+          statement.kind == HirStatementKind::CompileTimeBranch)
+        for (const StmtPtr &branch :
+             {branches->thenBranch(), branches->elseBranch()})
+          if ((stmtAs<BlockStmt>(branch.get()) ||
+               stmtAs<IfStmt>(branch.get())) &&
+              !selected.contains(branch.get()))
+            discarded.insert(branch.get());
+    options.discarded = [this](const Stmt &branch) {
+      return discarded.contains(&branch);
+    };
     options.type = [this](const TypeRef &type) {
-      if (!this->judged.contains(&type))
+      if (!this->judged.contains(&type) && !numbers.contains(&type))
         note(this->names.harm(type, scope));
     };
     options.token = [this](const Token &token) {
@@ -406,6 +506,12 @@ public:
     };
     options.expression = [this](const Expr &expression) -> ExprPtr {
       seen.insert(&expression);
+      // A question about types. The compiler answers it; the program runs
+      // nothing of it and keeps no value, and the code that depends on the
+      // answer is judged by itself.
+      if (exprAs<MemberRequirement>(&expression) ||
+          exprAs<ConceptTest>(&expression) || exprAs<LayoutQuery>(&expression))
+        return std::make_unique<LiteralExpr>(Literal(false));
       // Only a variable can be assigned or have a field.
       const auto used = [&](const ExprPtr &object) {
         if (const auto *name = exprAs<Variable>(object.get()))
@@ -413,10 +519,25 @@ public:
       };
       if (const auto *assigned = exprAs<Assign>(&expression))
         variables.insert(&assigned->path().last());
-      if (const auto *field = exprAs<Get>(&expression))
+      // What stands after `.` or `->` is a member of a value, never a type.
+      // Only a function can have defaults there.
+      if (const auto *call = exprAs<Call>(&expression))
+        if (const auto *member = exprAs<Get>(call->callee().get());
+            member && this->names.functions.contains(member->name().lexeme))
+          called.insert(member);
+      if (const auto *field = exprAs<Get>(&expression)) {
         used(field->object());
-      if (const auto *field = exprAs<Set>(&expression))
+        if (!called.contains(field))
+          variables.insert(&field->name());
+      }
+      if (const auto *field = exprAs<Set>(&expression)) {
         used(field->object());
+        variables.insert(&field->name());
+      }
+      // The initializer of a field that writes none has the field's name here.
+      if (const auto *braces = exprAs<DirectInitializer>(&expression))
+        for (const Token *brace : {&braces->brace(), &braces->closingBrace()})
+          variables.insert(brace);
       const auto *name = exprAs<QualifiedName>(&expression);
       if (name && !this->judged.contains(name)) {
         note(this->names.harm(name->name(), scope,
@@ -424,15 +545,20 @@ public:
         const std::vector<Token> &path = name->name().segments;
         for (std::size_t i = 0; i + 1 < path.size(); ++i)
           if (this->names.withLifetimes.contains(path[i].lexeme))
-            note("a member of " + path[i].lexeme + ", which has lifetimes");
+            members.emplace_back(name, path[i].lexeme);
       }
       if (const auto *call = exprAs<Call>(&expression))
         // As a token, a name is caught only when it is known to be harmful by
         // itself. An alias that names a lifetime of its own class and a callee
-        // that nothing declares are caught only here.
+        // that nothing declares are caught only here. The latter is harmless
+        // where this body doesn't run it, as in a branch that was discarded,
+        // and where the scheme could read it, as a macro's type parameter.
         if (const auto *name = exprAs<Variable>(call->callee().get());
-            name && !this->judged.contains(name) &&
-            !values.contains(name->name().lexeme))
+            name && !this->judged.contains(name) && !numbers.contains(name) &&
+            !values.contains(name->name().lexeme) &&
+            (this->names.find(name->name().lexeme, true, scope) ||
+             (lowered.contains(&expression) &&
+              !this->judged.contains(&expression))))
           note(this->names.harm(NamePath({name->name()}), scope, false));
       return nullptr;
     };
@@ -458,12 +584,19 @@ public:
     const AstCloneResult copy = cloneStmt(statement, 0, options);
     if (!copy.statement)
       note("a body whose written lifetimes are not known");
+    std::unordered_set<const Expr *> constant;
     for (const auto &[original, unused] : copy.statements) {
       seenStatements.insert(original);
+      if (const auto *branches = stmtAs<IfStmt>(original);
+          branches && branches->isConstexpr())
+        addConstant(branches->condition(), constant);
+      if (const auto *assertion = stmtAs<StaticAssertDecl>(original))
+        addConstant(assertion->condition(), constant);
       // The start repeats the first name of the expression, which is judged.
       if (const auto *run = stmtAs<ExpressionStmt>(original))
         variables.insert(&run->expressionStart());
     }
+    noteMembers(constant);
     noteSuspects();
   }
   void visit(const ExprPtr &expression) {
@@ -473,22 +606,49 @@ public:
   void visit(const Expr &expression) {
     if (!cloneExpr(expression, 0, options))
       note("a body whose written lifetimes are not known");
+    noteMembers({});
     noteSuspects();
   }
   // What the body runs and its source does not show.
-  void visitRest(const HirBody &body, bool statements) {
-    if (statements)
-      for (const HirStatement &statement : body.statements)
-        if (statement.source && !seenStatements.contains(statement.source))
-          visit(*statement.source);
+  void visitRest(const HirBody &body) {
+    visitValues(body, [](const HirStatement &) { return true; });
+  }
+  // Of the statements beside an initializer, only those of its macros belong to
+  // it. The others are declarations, which are judged by themselves.
+  void visitInitializers(const HirBody &body, bool macrosToo) {
+    std::vector<HirValueId> macros;
     for (const HirValue &value : body.values)
-      if (value.source && !seen.contains(value.source))
-        visit(*value.source);
+      if (macrosToo && value.kind == HirValueKind::ScopedResult)
+        macros.push_back(value.id);
+    const HirInitializerReachability run =
+        hirInitializerReachability(body, macros);
+    if (!run.complete)
+      note("a macro whose statements are not known");
+    visitValues(body, [&](const HirStatement &statement) {
+      return run.statements.contains(statement.id);
+    });
   }
 
   std::optional<std::string> result() const { return found; }
 
 private:
+  template <typename Runs> void visitValues(const HirBody &body, Runs runs) {
+    for (const HirValue &value : body.values)
+      if (const Scope *written = names.aroundDefault(value.source, scope);
+          written && !seen.contains(value.source)) {
+        const Scope around = std::exchange(scope, *written);
+        visit(*value.source);
+        scope = around;
+      }
+    for (const HirStatement &statement : body.statements)
+      if (statement.source && !seenStatements.contains(statement.source) &&
+          runs(statement))
+        visit(*statement.source);
+    for (const HirValue &value : body.values)
+      if (value.source && !seen.contains(value.source))
+        visit(*value.source);
+  }
+
   // Names that are types with a lifetime somewhere, and may be variables here.
   std::vector<const Token *> suspects;
   void noteSuspects() {
@@ -496,6 +656,33 @@ private:
       if (!variables.contains(name))
         note("a name in the body that can bring a lifetime: " + name->lexeme);
     suspects.clear();
+  }
+
+  // Where a member of a class with lifetimes is named, whose need nobody has
+  // compared with what the class is given.
+  std::vector<std::pair<const Expr *, std::string>> members;
+  void noteMembers(const std::unordered_set<const Expr *> &constant) {
+    for (const auto &[name, owner] : members)
+      if (!constant.contains(name))
+        note("a member of " + owner + ", which has lifetimes");
+    members.clear();
+  }
+  // The names in a condition that the compiler answers. What such a call runs
+  // is judged before it runs, and the call has only constants. So each lifetime
+  // can be `static`, which every need allows; one that is written is noted by
+  // itself. A closure in it has a body of its own.
+  static void addConstant(const ExprPtr &condition,
+                          std::unordered_set<const Expr *> &constant) {
+    std::unordered_set<const Expr *> named;
+    AstCloneOptions options;
+    options.expression = [&named](const Expr &expression) -> ExprPtr {
+      if (exprAs<Lambda>(&expression))
+        return std::make_unique<LiteralExpr>(Literal(false));
+      named.insert(&expression);
+      return nullptr;
+    };
+    if (cloneExpr(*condition, 0, options))
+      constant.merge(named);
   }
 
   void note(std::optional<std::string> reason) {
@@ -508,6 +695,13 @@ private:
   Scope scope;
   NameSet values;
   std::unordered_set<const Token *> variables;
+  // The members that a call names and that a function with defaults can be.
+  std::unordered_set<const Expr *> called;
+  // Where the body names the type of a number.
+  std::unordered_set<const void *> numbers;
+  // What this body runs, and what it leaves out.
+  std::unordered_set<const Expr *> lowered;
+  std::unordered_set<const Stmt *> discarded;
   AstCloneOptions options;
   std::unordered_set<const Expr *> seen;
   std::unordered_set<const Stmt *> seenStatements;
@@ -524,7 +718,7 @@ std::optional<std::string> WrittenTypes::reason(const FunctionDecl *source,
     if (source->body())
       search.visit(*source->body());
   }
-  search.visitRest(body, true);
+  search.visitRest(body);
   return search.result();
 }
 
@@ -541,7 +735,7 @@ std::optional<std::string> WrittenTypes::reason(const ConstructorDecl *source,
     if (source->body())
       search.visit(*source->body());
   }
-  search.visitRest(body, true);
+  search.visitRest(body);
   return search.result();
 }
 
@@ -552,16 +746,18 @@ std::optional<std::string> WrittenTypes::reason(const DestructorDecl *source,
   Search search(*names, owner, body, judged);
   if (source && source->body())
     search.visit(*source->body());
-  search.visitRest(body, true);
+  search.visitRest(body);
   return search.result();
 }
 
 std::optional<std::string>
-WrittenTypes::initializerReason(const ClassDecl *owner,
-                                const HirBody &body) const {
-  const Judged nothing;
-  Search search(*names, owner, body, nothing);
-  search.visitRest(body, false);
+WrittenTypes::initializerReason(const ClassDecl *owner, bool fields,
+                                const HirBody &body,
+                                const Judged &judged) const {
+  Search search(*names, owner, body, judged);
+  // The constructors have the initializers of the fields too, with what a macro
+  // writes there, and know the lifetimes of the class.
+  search.visitInitializers(body, !fields);
   return search.result();
 }
 
@@ -578,15 +774,42 @@ void addType(const TypeRef &type, std::unordered_set<const void *> &judged) {
     addType(*type.qualifiedOwner, judged);
 }
 
-// Whether a call decides every type parameter that has a default, by a written
-// argument or by an operand whose parameter is just that type.
-bool leavesDefaults(const FunctionDecl &callee, const Call &call) {
-  const auto parameters = withoutLifetimeParameters(callee.genericParameters());
+// Whether a type names a type parameter anywhere.
+bool mentions(const TypeRef &type, const std::string &name) {
+  const auto inside = [&](const TypeRef &part) { return mentions(part, name); };
+  return std::ranges::any_of(
+             type.name.segments,
+             [&](const Token &segment) { return segment.lexeme == name; }) ||
+         std::ranges::any_of(type.arguments, inside) ||
+         (type.qualifiedOwner && inside(*type.qualifiedOwner));
+}
+
+// Whether a type or a lifetime names one of a declaration's own parameters.
+bool namesParameter(const RegionType &type);
+
+bool bringsLifetime(const std::optional<WrittenLocal> &written) {
+  return written &&
+         (written->incomplete || written->type || !written->bounds.empty());
+}
+
+// The defaults with a lifetime that a call relies on. A written argument
+// decides a type parameter, and so does an operand whose parameter is just that
+// type. No answer where that or a default is not known.
+std::optional<std::vector<std::pair<std::size_t, RegionType>>>
+reliedDefaults(const HirFunctionInstance &callee, const Call &call,
+               RegionSchemeProvider &schemes, const RegionSource &fresh) {
+  auto defaults = schemes.typeDefaults(
+      {SchemeOwner::Kind::Function, callee.declaration}, fresh);
+  if (!defaults)
+    return std::nullopt;
+  const auto parameters =
+      withoutLifetimeParameters(callee.source->genericParameters());
+  std::vector<std::pair<std::size_t, RegionType>> result;
   const auto decided = [&](const Token &name) {
-    for (std::size_t i = 0;
-         i < std::min(callee.parameters().size(), call.arguments().size());
+    for (std::size_t i = 0; i < std::min(callee.source->parameters().size(),
+                                         call.arguments().size());
          ++i) {
-      const Parameter &parameter = callee.parameters()[i];
+      const Parameter &parameter = callee.source->parameters()[i];
       const TypeRef &type = parameter.type;
       if (!parameter.pack && type.name.segments.size() == 1 &&
           type.name.last().lexeme == name.lexeme && !type.qualifiedOwner &&
@@ -596,61 +819,175 @@ bool leavesDefaults(const FunctionDecl &callee, const Call &call) {
     }
     return false;
   };
-  bool defaults = false;
-  for (std::size_t i = 0; i < parameters.size(); ++i) {
-    if (parameters[i].pack)
-      return false;
-    if (!parameters[i].defaultType)
+  // An operand can decide it through a larger type, too.
+  const auto inOperand = [&](const Token &name) {
+    for (std::size_t i = 0; i < callee.source->parameters().size(); ++i) {
+      const Parameter &parameter = callee.source->parameters()[i];
+      if ((parameter.pack || i < call.arguments().size()) &&
+          mentions(parameter.type, name.lexeme))
+        return true;
+    }
+    return false;
+  };
+  // Then the position of an argument is not that of its parameter.
+  const bool shifted =
+      std::ranges::any_of(parameters, [](const GenericParameter &parameter) {
+        return parameter.pack || parameter.valueType;
+      });
+  for (std::size_t i = 0; i < defaults->size(); ++i) {
+    std::optional<WrittenLocal> &one = (*defaults)[i];
+    // Without a lifetime it brings nothing, whether the call relies on it.
+    if (!bringsLifetime(one))
       continue;
-    defaults = true;
-    if (i >= call.typeArguments().size() && !decided(parameters[i].name))
-      return false;
+    if (shifted || parameters.size() != defaults->size())
+      return std::nullopt;
+    if (i < call.typeArguments().size() || decided(parameters[i].name))
+      continue;
+    if (one->incomplete || !one->type || !one->bounds.empty() ||
+        namesParameter(*one->type) || inOperand(parameters[i].name))
+      return std::nullopt;
+    result.emplace_back(i, std::move(*one->type));
   }
-  // Without one, this is not the declaration that has them.
-  return defaults;
+  return result;
 }
 
-bool ownsLifetimes(const RegionScheme &closure) {
-  const std::function<bool(const RegionType &)> own =
-      [&](const RegionType &type) {
-        return std::ranges::all_of(type.regions,
-                                   [&](SchemeRegion region) {
-                                     return region < closure.regions.size() &&
-                                            closure.regions[region].kind !=
-                                                SchemeRegionKind::Declared;
-                                   }) &&
-               std::ranges::all_of(type.arguments, own);
-      };
-  return !closure.incomplete && std::ranges::all_of(closure.parameters, own) &&
-         (!closure.result || own(*closure.result));
+// The parts of a body whose text stands somewhere else.
+struct Elsewhere {
+  // A default argument belongs to the declaration that the call selects.
+  std::unordered_map<HirValueId, SchemeOwner> values;
+  std::unordered_map<HirBindingId, SchemeOwner> bindings;
+  // The initializer of a `thread_local`, which is a body of its own.
+  std::unordered_set<HirValueId> ownValues;
+  std::unordered_set<HirBindingId> ownBindings;
+  // What the function runs besides.
+  std::unordered_set<const void *> run;
+  bool leavesOut(const HirValue &value) const {
+    return ownValues.contains(value.id) && !run.contains(value.source);
+  }
+  bool leavesOut(const HirBinding &binding) const {
+    return ownBindings.contains(binding.id) && !run.contains(binding.variable);
+  }
+};
+
+Elsewhere writtenElsewhere(const HirBody &body, const HirProgram &hir) {
+  std::vector<std::vector<HirValueId>> roots;
+  std::vector<SchemeOwner> owners;
+  const auto add = [&](const HirConstructorInstance *callee,
+                       std::span<const HirValueId> arguments) {
+    if (!callee || arguments.empty())
+      return;
+    roots.emplace_back(arguments.begin(), arguments.end());
+    owners.push_back({SchemeOwner::Kind::Constructor, callee->declaration});
+  };
+  // The elements that empty braces make. They only have default arguments, and
+  // the HIR does not mark those.
+  std::unordered_set<HirValueId> elements;
+  for (const HirValue &value : body.values)
+    if (const auto *braces = exprAs<ArrayInitializer>(value.source);
+        value.kind == HirValueKind::ArrayInitializer &&
+        (!value.source || (braces && braces->elements().empty())))
+      elements.insert(value.operands.begin(), value.operands.end());
+  for (const HirValue &value : body.values) {
+    if (value.constructorTarget)
+      add(hir.findConstructorInstance(*value.constructorTarget),
+          elements.contains(value.id) ? value.operands
+                                      : value.defaultArguments);
+    else if (value.functionTarget && !value.defaultArguments.empty())
+      if (const auto *callee =
+              hir.findFunctionInstance(*value.functionTarget)) {
+        roots.push_back(value.defaultArguments);
+        owners.push_back({SchemeOwner::Kind::Function, callee->declaration});
+      }
+  }
+  for (const HirConstructorInstance &constructor : hir.constructorInstances())
+    if (&constructor.body == &body)
+      for (const HirConstructorInitializer &initializer :
+           constructor.initializers)
+        if (initializer.constructorTarget)
+          add(hir.findConstructorInstance(*initializer.constructorTarget),
+              std::span(initializer.arguments)
+                  .subspan(std::min(initializer.explicitArgumentCount,
+                                    initializer.arguments.size())));
+  Elsewhere result;
+  std::vector<HirInitializerReachability> parts =
+      hirInitializerReachabilityBatch(body, roots);
+  // One default argument can call something with another one, which is the
+  // smaller part and belongs to that callee.
+  std::vector<std::size_t> order(parts.size());
+  std::iota(order.begin(), order.end(), std::size_t{0});
+  std::ranges::stable_sort(
+      order, {}, [&](std::size_t i) { return parts[i].values.size(); });
+  for (const std::size_t i : order) {
+    for (const HirValueId value : parts[i].values)
+      result.values.try_emplace(value, owners[i]);
+    for (const HirBindingId binding : parts[i].bindings)
+      result.bindings.try_emplace(binding, owners[i]);
+  }
+  std::vector<HirValueId> own;
+  for (const HirStatement &statement : body.statements)
+    if (const auto *variable = stmtAs<VariableDecl>(statement.source);
+        variable && variable->isThreadLocal() &&
+        statement.kind == HirStatementKind::Variable && statement.value)
+      own.push_back(*statement.value);
+  if (!own.empty()) {
+    HirInitializerReachability part = hirInitializerReachability(body, own);
+    // The function can run the same default argument itself.
+    for (const HirValue &value : body.values)
+      if (!part.values.contains(value.id))
+        result.run.insert(value.source);
+    for (const HirBinding &binding : body.bindings)
+      if (!part.bindings.contains(binding.id))
+        result.run.insert(binding.variable);
+    result.ownValues = std::move(part.values);
+    result.ownBindings = std::move(part.bindings);
+  }
+  return result;
+}
+
+bool isParameter(SchemeRegion region) {
+  return region != staticSchemeRegion && region < firstUnwritten;
+}
+bool namesParameter(const RegionType &type) {
+  return type.erased.kind == SemanticType::TypeParameter ||
+         std::ranges::any_of(type.regions, isParameter) ||
+         std::ranges::any_of(type.arguments, namesParameter);
 }
 
 } // namespace
 
 BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
                       const HirProgram &hir, RegionSchemeProvider &schemes,
-                      const HirLambda *closure) {
+                      const HirLambda *closure, SchemeRegion *next) {
+  SchemeRegion own = firstUnwritten;
+  SchemeRegion &numbers = next ? *next : own;
   BodyWrites found;
   // What a closure's own signature writes is in its scheme. A lifetime of the
-  // function or class around it is not the closure's, and nothing says yet
-  // that each call means the same one.
+  // function or class around it stands for any lifetime there: the body has to
+  // hold for each, so every call can mean another one.
   if (closure && closure->source &&
-      ownsLifetimes(schemes.lambdaScheme(closure->type))) {
+      !schemes.lambdaScheme(closure->type).incomplete) {
     for (const Parameter &parameter : closure->source->parameters())
       addType(parameter.type, found.judged);
     addType(closure->source->returnType(), found.judged);
   }
-  SchemeRegion next = SchemeRegion{1} << 28;
-  const RegionSource fresh = [&next] { return next++; };
+  const RegionSource fresh = [&numbers] { return numbers++; };
+  const Elsewhere elsewhere = writtenElsewhere(body, hir);
   for (const HirBinding &binding : body.bindings) {
-    if (!binding.variable)
+    // The variables of an initializer are the fields, which the class
+    // describes.
+    if (!binding.variable || owner.kind == SchemeOwner::Kind::Class)
       continue;
-    RegionTypes type =
-        schemes.writtenLocalType(owner, *binding.variable, fresh);
-    if (type.incomplete)
+    const auto place = elsewhere.bindings.find(binding.id);
+    const bool called = place != elsewhere.bindings.end();
+    WrittenLocal type = schemes.writtenLocalType(called ? place->second : owner,
+                                                 *binding.variable, fresh);
+    // The parameters of a callee mean nothing in this body.
+    if (type.incomplete ||
+        (called &&
+         ((type.type && namesParameter(*type.type)) || !type.bounds.empty())))
       continue;
-    if (!type.types.empty())
-      found.locals.emplace(binding.variable, std::move(type.types.front()));
+    if (type.type && !elsewhere.leavesOut(binding))
+      found.locals.emplace(binding.variable, std::move(type));
     addType(binding.variable->type(), found.judged);
   }
   // A `for` over a range states the type of its variable a second time.
@@ -659,17 +996,139 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
       if (const auto *element = stmtAs<VariableDecl>(loop->elementBinding());
           element && found.judged.contains(&element->type()))
         addType(loop->bindingType(), found.judged);
-  // A variable of this body is no type of its name.
+  // The type before the `::` of a case only says which case it is. The names
+  // in the pattern get their types from the value that is matched.
+  for (const HirStatement &statement : body.statements)
+    if (const auto *match = stmtAs<SwitchStmt>(statement.source))
+      for (const SwitchArm &arm : match->arms())
+        for (const SwitchLabel &label : arm.labels) {
+          const auto *call = exprAs<Call>(label.value.get());
+          const auto *path = exprAs<QualifiedName>(call ? call->callee().get()
+                                                        : label.value.get());
+          if (!path)
+            continue;
+          if (path->ownerType())
+            addType(*path->ownerType(), found.judged);
+          for (const Token &segment : path->name().segments)
+            found.judged.insert(&segment);
+          found.judged.insert(path);
+        }
+  // A variable of this body is no type of its name. A body around it searches
+  // its text, too, and knows only its own variables.
   std::unordered_set<SymbolId> bound;
-  for (const HirBinding &binding : body.bindings)
+  for (const HirBinding &binding : body.bindings) {
     if (binding.info.symbol != 0)
       bound.insert(binding.info.symbol);
+    if (binding.variable)
+      found.judged.insert(&binding.variable->name());
+    if (binding.parameter)
+      found.judged.insert(&binding.parameter->name);
+    if (binding.payloadPattern)
+      found.judged.insert(&*binding.payloadPattern);
+  }
+  if (closure && closure->source) {
+    for (const LambdaCaptureInfo &capture : closure->captures)
+      if (capture.bindingSymbol != 0)
+        bound.insert(capture.bindingSymbol);
+    for (const LambdaCapture &capture : closure->source->captures())
+      found.judged.insert(&capture.name);
+  }
   for (const HirValue &value : body.values)
     if (const auto *name = exprAs<Variable>(value.source);
         name && bound.contains(value.symbol)) {
       found.judged.insert(name);
       found.judged.insert(&name->name());
     }
+  // A field that is called without `this.` is no declaration's name, either.
+  // Its type is the class's to describe.
+  const auto isValue = [&](const Expr *callee) {
+    return std::ranges::any_of(body.values, [&](const HirValue &value) {
+      return value.source == callee && value.symbol != 0 &&
+             (value.kind == HirValueKind::Variable ||
+              value.kind == HirValueKind::MemberAccess) &&
+             value.info.category == ValueCategory::Place;
+    });
+  };
+  // A field or a variable that the body reads or writes is no type of its name.
+  for (const HirValue &value : body.values)
+    if (const auto *name = exprAs<Variable>(value.source);
+        name && value.symbol != 0 &&
+        value.info.category == ValueCategory::Place &&
+        (value.kind == HirValueKind::Variable ||
+         value.kind == HirValueKind::MemberAccess)) {
+      found.judged.insert(name);
+      found.judged.insert(&name->name());
+    }
+  // An operation of the compiler has no callee here. Each function that
+  // declares it has to be without a lifetime in its defaults. Nothing declares
+  // the members of a text view or an array.
+  const auto ownMember = [&](const HirValue &value, const Call &call) {
+    const auto *member = exprAs<Get>(call.callee().get());
+    const auto first = [&](const HirValue &of) {
+      return of.operands.empty() ? nullptr
+                                 : body.findValue(of.operands.front());
+    };
+    const HirValue *object = member ? first(value) : nullptr;
+    if (object && object->source == member)
+      object = first(*object);
+    return object && (object->info.type.kind == SemanticType::StringView ||
+                      object->info.type.kind == SemanticType::Array);
+  };
+  std::unordered_map<IntrinsicKind, bool> operations;
+  const auto plain = [&](IntrinsicKind kind) {
+    if (kind == IntrinsicKind::None)
+      return false;
+    const auto [known, first] = operations.emplace(kind, false);
+    if (first) {
+      const auto declared = schemes.intrinsicDeclarations(kind);
+      known->second =
+          std::ranges::all_of(declared, [&](const SchemeOwner &one) {
+            const auto defaults = schemes.typeDefaults(one, fresh);
+            return defaults && std::ranges::none_of(*defaults, bringsLifetime);
+          });
+    }
+    return known->second;
+  };
+  std::unordered_map<const Expr *, IntrinsicKind> operation;
+  const auto undeclared = [&](IntrinsicKind kind) {
+    return schemes.intrinsicDeclarations(kind).empty();
+  };
+  // The function that a call runs, if it is the same one each time that the
+  // body has the call. Only that declaration's defaults matter, whatever else
+  // has its name.
+  std::unordered_map<const Expr *, const HirFunctionInstance *> resolved;
+  for (const HirValue &value : body.values) {
+    const auto *call = exprAs<Call>(value.source);
+    if (!call || (!value.functionTarget && value.kind != HirValueKind::Call))
+      continue;
+    // None where one of them has a callee.
+    const IntrinsicKind kind =
+        value.functionTarget ||
+                (undeclared(value.intrinsic) && !ownMember(value, *call))
+            ? IntrinsicKind::None
+            : value.intrinsic;
+    if (const auto [known, first] = operation.emplace(value.source, kind);
+        !first && known->second != kind)
+      known->second = IntrinsicKind::None;
+    const Expr *named = call->callee().get();
+    const auto *alone = exprAs<Variable>(named);
+    const auto *member = exprAs<Get>(named);
+    const auto *path = exprAs<QualifiedName>(named);
+    const Token *name = alone    ? &alone->name()
+                        : member ? &member->name()
+                        : path   ? &path->name().last()
+                                 : nullptr;
+    const HirFunctionInstance *callee =
+        value.functionTarget ? hir.findFunctionInstance(*value.functionTarget)
+                             : nullptr;
+    if (!callee || !callee->source || !name ||
+        callee->source->name().lexeme != name->lexeme)
+      callee = nullptr;
+    const auto [known, first] = resolved.emplace(value.source, callee);
+    if (!first && (!callee || !known->second ||
+                   known->second->declaration != callee->declaration))
+      known->second = nullptr;
+  }
   // The name of a call's callee is a part of the call.
   std::unordered_set<const Expr *> callees;
   for (const HirValue &value : body.values)
@@ -683,36 +1142,51 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
     if ((!call && !cast && !path) || callees.contains(value.source) ||
         !asked.insert(value.source).second)
       continue;
-    WrittenRegions written =
-        schemes.writtenRegions(owner, *value.source, fresh);
-    if (written.incomplete) {
+    const auto place = elsewhere.values.find(value.id);
+    const bool called = place != elsewhere.values.end();
+    WrittenRegions written = schemes.writtenRegions(
+        called ? place->second : owner, *value.source, fresh);
+    if (written.incomplete ||
+        (called && ((written.type && namesParameter(*written.type)) ||
+                    std::ranges::any_of(written.arguments, namesParameter) ||
+                    std::ranges::any_of(written.lifetimes, isParameter) ||
+                    !written.forwarded.empty() || !written.bounds.empty()))) {
       found.unknown.insert(value.source);
       continue;
     }
     if (call && value.functionTarget && !written.forwarded.empty())
       found.forwarded.emplace(value.source, std::move(written.forwarded));
-    if (written.type || !written.arguments.empty() ||
-        !written.lifetimes.empty())
+    // The function is asked for the default type arguments that the call relies
+    // on. Its own name stays in question where that has no answer.
+    const auto target = resolved.find(value.source);
+    auto relied = call && target != resolved.end() && target->second
+                      ? reliedDefaults(*target->second, *call, schemes, fresh)
+                      : std::nullopt;
+    const auto runs = operation.find(value.source);
+    if (!relied && call && runs != operation.end() && plain(runs->second))
+      relied.emplace();
+    if (relied)
+      written.defaults = std::move(*relied);
+    if ((written.type || !written.arguments.empty() ||
+         !written.lifetimes.empty() || !written.defaults.empty()) &&
+        !elsewhere.leavesOut(value))
       found.expressions.emplace(value.source, std::move(written));
     if (cast)
       addType(cast->targetType(), found.judged);
     const auto *name = call ? exprAs<Variable>(call->callee().get()) : nullptr;
     if (call) {
+      found.judged.insert(value.source);
       for (const auto *arguments :
            {&call->typeArguments(), &call->lifetimeArguments()})
         for (const TypeRef &argument : *arguments)
           addType(argument, found.judged);
       path = exprAs<QualifiedName>(call->callee().get());
     }
-    // Nobody describes what the default type arguments of a function write.
-    // Its own name stays in question for those that the call relies on.
-    const HirFunctionInstance *callee =
-        call && value.functionTarget
-            ? hir.findFunctionInstance(*value.functionTarget)
-            : nullptr;
     const bool function =
-        call && !value.constructorTarget && !value.enumVariant &&
-        !(callee && callee->source && leavesDefaults(*callee->source, *call));
+        call && !value.constructorTarget && !value.enumVariant && !relied;
+    if (relied)
+      if (const auto *member = exprAs<Get>(call->callee().get()))
+        found.judged.insert(&member->name());
     if (path) {
       if (path->ownerType())
         addType(*path->ownerType(), found.judged);
@@ -721,7 +1195,7 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
         found.judged.insert(&segments[i]);
       found.judged.insert(path);
     }
-    if (name && !function) {
+    if (name && (!function || (!value.functionTarget && isValue(name)))) {
       found.judged.insert(&name->name());
       found.judged.insert(name);
     }

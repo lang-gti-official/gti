@@ -1,0 +1,9 @@
+// RFC 0021: The destructors of the temporaries only read.
+import std.vector;
+bool yes() { return true; }
+class View<lifetime a> { int&<a> value; public: View(int&<a> value) : value(value) {} int get() { return this.value; } };
+class Reads<lifetime a> { public: int&<a> owner; Reads(int&<a> v) : owner(v) {} ~Reads() { int n = this.owner; } };
+std::vector<View<a>> list_of<lifetime a>(int&<a> x) { mut std::vector<View<a>> list{}; list.push_back(View<a>(x)); return list; }
+std::vector<View<a>> wrap<lifetime a>(std::vector<View<a>> l) { return l; }
+std::vector<View<a>> f<lifetime a>(mut int&<a> x, int&<a> y) { return yes() ? list_of(Reads<a>(y).owner) : wrap(list_of(Reads<a>(y).owner)); }
+int main() { mut int x = 1; int y = 2; return f(x, y)[0u64].get() - 2; }

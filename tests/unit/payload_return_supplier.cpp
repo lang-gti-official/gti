@@ -1,9 +1,13 @@
 // A returned address must select the field authorized for this exact variant.
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
 
 GTI_UNIT_TEST(payload_return_supplier) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
+
   using namespace lang;
   const auto frontend = Frontend().analyze("payload.gti", R"(
 class Item<lifetime a, lifetime b> {
@@ -21,7 +25,7 @@ int&<b> read<lifetime k, lifetime a, lifetime b>(Choice<a,b>&<k> value) {
 }
 int main() { return 0; }
 )");
-  if (!frontend.canGenerateCode() || !verifyMirProgram(frontend.mir).valid())
+  if (!frontend.canGenerateCode() || !gti_test::verifyMir(frontend.mir).valid())
     return 1;
 
   auto changed = frontend.mir;
@@ -47,7 +51,7 @@ int main() { return 0; }
       continue;
     // The representation and owner stay the same. Only the lifetime differs.
     fields[0]->field = fields[1]->field;
-    const auto proof = verifyMirProgram(changed);
+    const auto proof = gti_test::verifyMir(changed);
     for (const auto &error : proof.errors)
       if (error.message ==
           "returned payload member has no matching region supplier")

@@ -1,0 +1,7 @@
+// A base is part of its object: also if it is generic.
+//! main: a mutable borrow
+import std.vector;
+void grow(mut std::vector<int>& v) { v.reserve(4096u64); v[0u64] = 9; }
+class G<std::vector_element T> { public: mut std::vector<T> g{}; G() = default; };
+class E<std::vector_element T> : public G<T> { public: E() : G<T>() {} };
+int main() { mut E<int> e{}; e.g.push_back(1); int& r = e.g[0u64]; mut G<int>& b = e; grow(b.g); return r - 1; }

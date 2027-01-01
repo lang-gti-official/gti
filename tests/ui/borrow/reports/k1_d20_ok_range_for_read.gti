@@ -1,0 +1,4 @@
+// RFC 0021: A range-for only reads a list.
+//@ check-pass
+import std.vector;
+int main() { mut std::vector<int> items{}; items.push_back(1); mut int n = 0; for (int& e : items) { n = n + e; } return n - 1; }

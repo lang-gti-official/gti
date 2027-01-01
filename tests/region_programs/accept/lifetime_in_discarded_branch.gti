@@ -1,0 +1,4 @@
+// A lifetime written in a branch that `if constexpr` leaves out is not judged.
+import std.string;
+int f<T>(T t) { if constexpr (sizeof(T) > 4) { std::string_view<static> s = "x"; return 1; } else { return 2; } }
+int main() { return f(1) - 2 + f(1i64) - 1; }

@@ -1,0 +1,79 @@
+// Uses of `durations`: every function calls another part of the library.
+import std.chrono;
+import std.format;
+import std.string;
+
+int use_1() {
+  mut int n = 0;
+  { auto d = std::chrono::seconds(3); auto e = d.add(d); auto f = d.sub(d); auto g = d.try_add(d); auto h = d.try_sub(d); auto i = d.checked_add(d); auto j = d.checked_sub(d); n += int(d.count() + d.tick_nanoseconds()); };
+  return n;
+}
+
+int use_2() {
+  mut int n = 0;
+  { auto d = std::chrono::seconds(3); n += int(d.unit_symbol().size()); };
+  return n;
+}
+
+int use_3() {
+  mut int n = 0;
+  { auto d = std::chrono::seconds(3); auto e = d.cast<std::chrono::milliseconds>(); auto f = d.try_cast<std::chrono::milliseconds>(); };
+  return n;
+}
+
+int use_4() {
+  mut int n = 0;
+  if (std::chrono::seconds(3) == std::chrono::seconds(4)) { n += 1; };
+  return n;
+}
+
+int use_5() {
+  mut int n = 0;
+  if (std::chrono::seconds(3) != std::chrono::seconds(4)) { n += 1; };
+  return n;
+}
+
+int use_6() {
+  mut int n = 0;
+  if (std::chrono::seconds(3) < std::chrono::seconds(4)) { n += 1; };
+  return n;
+}
+
+int use_7() {
+  mut int n = 0;
+  if (std::chrono::seconds(3) <= std::chrono::seconds(4)) { n += 1; };
+  return n;
+}
+
+int use_8() {
+  mut int n = 0;
+  if (std::chrono::seconds(3) > std::chrono::seconds(4)) { n += 1; };
+  return n;
+}
+
+int use_9() {
+  mut int n = 0;
+  if (std::chrono::seconds(3) >= std::chrono::seconds(4)) { n += 1; };
+  return n;
+}
+
+int use_10() {
+  mut int n = 0;
+  { auto s = std::format("{}", std::chrono::seconds(3)); };
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_1();
+  sum += use_2();
+  sum += use_3();
+  sum += use_4();
+  sum += use_5();
+  sum += use_6();
+  sum += use_7();
+  sum += use_8();
+  sum += use_9();
+  sum += use_10();
+  return sum >= 0 ? 0 : 1;
+}

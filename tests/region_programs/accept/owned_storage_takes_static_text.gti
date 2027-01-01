@@ -1,0 +1,38 @@
+// The owner hands the object out with the lifetime that it came with.
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+void keep(std::string_view<static> text) { slot = text; }
+struct Taker<lifetime a> {
+  std::function_ptr<void(std::string_view<a>)> f;
+  Taker(std::function_ptr<void(std::string_view<a>)> f) : f(f) {}
+  void run(std::string_view<a> text) { this.f(text); }
+};
+Taker<static> make() {
+  std::function_ptr<void(std::string_view<static>)> p{keep};
+  return Taker<static>(p);
+}
+class Own<lifetime a> {
+  mut std::uninitialized<Taker<a>> raw{};
+public:
+  Own() {}
+  void put<lifetime b>(Taker<b> taker) mut requires outlives<a, b> && outlives<b, a> {
+    unsafe {
+      std::initialize_owned_at(
+          std::typed_address<Taker<b>>(std::erase_address(this.raw.data())),
+          this, taker);
+    }
+  }
+  mut Taker<a>&<this> get() mut {
+    unsafe { return std::borrow_owned_mut_at(this.raw.data(), this); }
+  }
+};
+int main() {
+  std::string local{"a text that is long enough to live on the heap"};
+  mut Own<_> own = Own<_>();
+  own.put(make());
+  own.get().run("text");
+  return 0;
+}

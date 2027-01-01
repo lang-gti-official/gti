@@ -1,0 +1,14 @@
+// A library makes an object that takes `static` text and hides it behind its
+// base. A client in another package casts it back, itself or through a generic
+// function of the library, and can give it only `static` text.
+env GTI_NATIVE_BORROW_CHECK=1
+$ cd client
+$ gti run --progress=never
+$ cp ../variants/local.gti src/main.gti
+$ gti build --progress=never
+? 65
+stderr: main.gti:7:15: error[GTI-S2045]
+$ cp ../variants/local_through_library.gti src/main.gti
+$ gti build --progress=never
+? 65
+stderr: main.gti:7:15: error[GTI-S2045]

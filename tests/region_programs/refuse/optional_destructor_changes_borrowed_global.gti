@@ -1,0 +1,8 @@
+// `reset` runs a destructor that changes a borrowed global.
+//! main: a called body's access to global storage
+import std.optional;
+import std.string;
+import std.io;
+mut std::string text = std::string("a name long enough to live on the heap");
+class C { public: C() = default; ~C() { text = std::string("x"); } };
+int main() { mut std::optional<C> o{C()}; std::string_view v = text.view(); o.reset(); std::println(v); return 0; }

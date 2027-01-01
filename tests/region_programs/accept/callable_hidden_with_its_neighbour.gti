@@ -1,0 +1,15 @@
+// Both callables are for any lifetime, so the one that moved is too.
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+using A = std::function_ptr<int(std::string_view)>;
+using L = std::function_ptr<int(std::string_view<static>)>;
+int any(std::string_view t) { return 1; }
+mut std::vector<std::string_view<static>> kept{};
+int keep(std::string_view<static> t) { kept.push_back(t); return 1; }
+class T { mut int* tag = nullptr; public: T() {} virtual int call() { return 0; } };
+class M<std::copy_constructible F, std::copy_constructible G> : public T { public: mut F f; mut G g; M(F f, G g) : T(), f(f), g(g) {} int call() override { int a = this.f("a"); int b = this.g("b"); return a + b; } };
+int put<F>(mut F& to, F from) requires std::copy_constructible<F> { std::shared_ptr<T> t = std::upcast_shared<T, M<F, F>>(std::make_shared<M<F, F>>(to, from)); to = from; return 1; }
+int main() { mut A a{any}; int r = put(a, A(any)); std::string s{"not static at all, and it is long"}; return a(s.view()) - 1; }

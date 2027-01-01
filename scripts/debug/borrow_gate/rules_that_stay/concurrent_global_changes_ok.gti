@@ -1,0 +1,7 @@
+//@ execution-profile: concurrent
+thread_local mut int count = 0;
+
+int main() {
+  count += 1;
+  return count - 1;
+}

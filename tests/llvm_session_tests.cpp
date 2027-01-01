@@ -10,6 +10,7 @@
 #include "gti/runtime_execution.h"
 #include "gti/runtime_failure.h"
 #include "lowered_program_test_support.h"
+#include "verified_mir_test_access.h"
 
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DiagnosticInfo.h>
@@ -1206,7 +1207,12 @@ void testConcretePackAliases() {
     }
   } cleanup{root};
   for (const bool projected : {false, true}) {
-    auto frontend = Frontend().analyze("pack-aliases.gti", R"(
+    // The proof of the lifetime check covers only the MIR that it judged. This
+    // test changes the MIR by hand, so it asks for no proof.
+    FrontendOptions options;
+    options.borrowCheck.enforce = false;
+    options.borrowCheck.require = false;
+    auto frontend = Frontend(options).analyze("pack-aliases.gti", R"(
 struct Pair {
   int left;
   int right;
@@ -1267,7 +1273,7 @@ int main() { Pair value = create<Pair>(20, 22); return value.sum() == 42 ? 0 : 1
       }
     }
     expect(duplicated, "fixture retains a concrete pack root/element");
-    const auto checked = verifyMirProgram(frontend.mir);
+    const auto checked = gti_test::verifyMir(frontend.mir);
     for (const auto &error : checked.errors)
       std::cerr << error.message << '\n';
     expect(checked.valid(), "compatible duplicate pack views are verified MIR");
@@ -1595,7 +1601,7 @@ export int run() {
          "trusted scalar-owner payload fixture produces authoritative MIR");
   if (!frontend.canGenerateCode())
     return;
-  const auto checked = verifyMirProgram(frontend.mir);
+  const auto checked = gti_test::verifyMir(frontend.mir);
   expect(checked.valid(), "scalar-owner payload MIR verifies without mutation");
   std::vector<LoweredProgramIssue> issues;
   const auto program = verifiedLoweredProgram(

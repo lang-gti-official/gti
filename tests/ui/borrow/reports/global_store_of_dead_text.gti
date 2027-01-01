@@ -1,0 +1,13 @@
+// RFC 0021: A parameter is kept in a global, and the caller passes text of a local.
+//@ check-fail
+import std.string;
+import std.string_view;
+mut std::string_view kept = "none";
+void store(std::string_view text) { kept = text; }
+int main() {
+  {
+    std::string s = "a string on the heap that is long enough";
+    store(s.view());  //~ ERROR GTI-S2045
+  }
+  return kept.size() == 9u64 ? 0 : 1;
+}

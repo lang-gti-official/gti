@@ -1,0 +1,12 @@
+// RFC 0021: The same with an owner that lives longer.
+//@ check-pass
+import std.string;
+import std.string_view;
+void put(mut std::string_view& to, std::string_view* item) { unsafe { to = *item; } }
+int main() {
+  std::string s = "a string on the heap that is long enough";
+  mut std::string_view out = "n";
+  mut std::string_view v = s.view();
+  unsafe { put(out, &v); }  //~ WARN GTI-S2100
+  return out[0u64] == 'a' ? 0 : 1;
+}

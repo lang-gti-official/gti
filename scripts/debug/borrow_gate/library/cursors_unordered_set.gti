@@ -1,0 +1,172 @@
+// Each way to get a cursor of std::unordered_set<int>, and each operator of the cursors.
+import std.unordered_set;
+
+int read() {
+  mut std::unordered_set<int> c{};
+  [[discard]] c.insert(1);
+  [[discard]] c.insert(2);
+  mut int n = 0;
+  mut auto at = c.begin();
+  auto end = c.end();
+  if (at != end) { n += 1; }
+  if (at == end) { n += 1; }
+  auto& value = *at;
+  ++at;
+  return n;
+}
+
+int arrow() {
+  mut std::unordered_set<int> c{};
+  [[discard]] c.insert(1);
+  [[discard]] c.insert(2);
+  mut int n = 0;
+  auto at = c.begin();
+
+  return n;
+}
+
+int same() {
+  mut std::unordered_set<int> c{};
+  [[discard]] c.insert(1);
+  [[discard]] c.insert(2);
+  mut int n = 0;
+  auto one = c.cbegin();
+  auto two = c.begin();
+  if (one == two) { n += 1; }
+  if (one != two) { n += 1; }
+  if (one != c.cend()) { n += 1; }
+  return n;
+}
+
+int back() {
+  mut std::unordered_set<int> c{};
+  [[discard]] c.insert(1);
+  [[discard]] c.insert(2);
+  mut int n = 0;
+  mut auto at = c.end_iterator();
+  return n;
+}
+
+int reverse() {
+  mut std::unordered_set<int> c{};
+  [[discard]] c.insert(1);
+  [[discard]] c.insert(2);
+  mut int n = 0;
+
+  return n;
+}
+
+int reverse_const() {
+  mut std::unordered_set<int> c{};
+  [[discard]] c.insert(1);
+  [[discard]] c.insert(2);
+  mut int n = 0;
+
+  return n;
+}
+
+int jump() {
+  mut std::unordered_set<int> c{};
+  [[discard]] c.insert(1);
+  [[discard]] c.insert(2);
+  mut int n = 0;
+  mut auto at = c.begin();
+
+  return n;
+}
+
+int apart() {
+  mut std::unordered_set<int> c{};
+  [[discard]] c.insert(1);
+  [[discard]] c.insert(2);
+  mut int n = 0;
+  auto at = c.begin();
+  auto start = c.begin();
+
+  return n;
+}
+
+int mut_steps() {
+  mut std::unordered_set<int> c{};
+  [[discard]] c.insert(1);
+  [[discard]] c.insert(2);
+  mut int n = 0;
+
+  return n;
+}
+
+int mut_ends() {
+  mut std::unordered_set<int> c{};
+  [[discard]] c.insert(1);
+  [[discard]] c.insert(2);
+  mut int n = 0;
+  auto end = c.end();
+
+  return n;
+}
+
+int mut_ends_direct() {
+  mut std::unordered_set<int> c{};
+  [[discard]] c.insert(1);
+  [[discard]] c.insert(2);
+  mut int n = 0;
+  auto count = c.size();
+
+  return n;
+}
+
+int mut_read() {
+  mut std::unordered_set<int> c{};
+  [[discard]] c.insert(1);
+  [[discard]] c.insert(2);
+  mut int n = 0;
+
+  return n;
+}
+
+int mut_index_read() {
+  mut std::unordered_set<int> c{};
+  [[discard]] c.insert(1);
+  [[discard]] c.insert(2);
+  mut int n = 0;
+
+  return n;
+}
+
+int mut_reverse_end() {
+  mut std::unordered_set<int> c{};
+  [[discard]] c.insert(1);
+  [[discard]] c.insert(2);
+  mut int n = 0;
+
+  return n;
+}
+
+int loop() {
+  mut std::unordered_set<int> c{};
+  [[discard]] c.insert(1);
+  [[discard]] c.insert(2);
+  mut int n = 0;
+  for (auto& value : c) { n += 1; }
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += read();
+  sum += arrow();
+  sum += same();
+  sum += back();
+  sum += reverse();
+  sum += reverse_const();
+  sum += jump();
+  sum += apart();
+  sum += mut_steps();
+  sum += mut_ends();
+  sum += mut_ends_direct();
+  sum += mut_read();
+  sum += mut_index_read();
+  sum += mut_reverse_end();
+  sum += loop();
+  return sum >= 0 ? 0 : 1;
+}

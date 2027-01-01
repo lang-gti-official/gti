@@ -1,0 +1,9 @@
+// By its signature the function may return the temporary's text.
+//! A returned borrow does not outlive the function
+//! native
+import std.string;
+import std.string_view;
+std::string make() { return std::string("a text that is long enough for the heap"); }
+std::string_view first(std::string_view a, std::string_view b) { return a; }
+thread_local std::string_view word = first("abc", make().view());
+int main() { return int(word.size()) - 3; }

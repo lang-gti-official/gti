@@ -1,0 +1,9 @@
+// A cloned callback takes two texts of unrelated lifetimes.
+import std.functional;
+import std.string;
+int main() {
+  mut std::function<void(std::string_view, std::string_view)> f{[](std::string_view a, std::string_view b) -> void {}};
+  mut std::function<void(std::string_view, std::string_view)> g = f.clone();
+  g("a", "b");
+  return 0;
+}

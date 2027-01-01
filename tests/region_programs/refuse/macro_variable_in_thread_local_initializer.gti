@@ -1,0 +1,13 @@
+// The same in the initializer of a `thread_local`.
+//! the end of its value
+import std.string;
+struct Num { int v; Num(int v) : v(v) {} ~Num() {} int& ref() { return this.v; } };
+struct Held<lifetime a> { int&<a> item; Held(int&<a> item) : item(item) {} int read() { return this.item; } };
+int peek(int& x) { return x; }
+#macro int hold(int x) {
+  Held h{Num(x).ref()};
+  int k = h.read();
+  return k;
+}
+thread_local int g = hold!(3);
+int main() { return g - 3; }

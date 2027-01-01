@@ -1,0 +1,7 @@
+// A row of a two-dimensional array is borrowed and changed.
+int main() {
+  mut int grid[2][3] = {{1, 2, 3}, {4, 5, 6}};
+  mut int[3]& row = grid[1u64];
+  row[0u64] = 9;
+  return grid[1u64][0u64] - 9;
+}

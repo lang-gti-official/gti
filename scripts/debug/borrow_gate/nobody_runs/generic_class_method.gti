@@ -1,0 +1,2 @@
+class C<T> { public: T v; C(T a) : v(a) {} int m(int x) { mut int y = x; int& r = y; y = 5; return r; } };
+int main() { C<int> c = C<int>(0); return c.v; }

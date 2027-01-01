@@ -13,6 +13,7 @@
 #include "../llvm_backend_test_support.h"
 #include "../lowered_program_test_support.h"
 #include "../temporary_directory.h"
+#include "../verified_mir_test_access.h"
 #include "gti/binary_float.h"
 #include "gti/frontend.h"
 #include "gti/frontend_cache.h"
@@ -746,7 +747,7 @@ int main() { return staged_expected() - 42; }
           for (auto &candidate : candidateBlock.instructions)
             if (candidate.id == instruction.id)
               candidate.intrinsicCallContract = foreignContract;
-        expect(!lang::verifyMirProgram(malformed).valid(),
+        expect(!gti_test::verifyMir(malformed).valid(),
                "staged intrinsic contracts reject a foreign semantic snapshot");
         const auto raw =
             lang::evaluateMirConstantFunction(malformed, function.id, {});
@@ -770,7 +771,8 @@ int main() { return staged_expected() - 42; }
       !lang::verifyHirProgramPlans(provider.model(), staged.program).valid() &&
           !lang::LoweredProgramBuilder()
                .build(frontend.program, provider.model(), staged.program,
-                      mir.program, mir.program, {}, lang::TargetInfo::host())
+                      mir.program, mir.program, {}, lang::TargetInfo::host(),
+                      {}, frontend.nativeRegionProof())
                .valid(),
       "preserving staged identity never permits whole-program publication");
 }
@@ -1106,10 +1108,11 @@ static_assert(table<3>(7) == 7);
       malformed, functionId("sum"), arguments);
   expect(!rejected && rejected.detail.find("verified MIR") != std::string::npos,
          "ordinary MIR verification runs before const execution");
-  const auto optimized =
-      lang::OptimizationPipeline().run({.hir = frontend.hir,
-                                        .mir = frontend.mir,
-                                        .level = lang::OptimizationLevel::O1});
+  const auto optimized = lang::OptimizationPipeline().run(
+      {.hir = frontend.hir,
+       .mir = frontend.mir,
+       .level = lang::OptimizationLevel::O1,
+       .nativeProof = frontend.nativeRegionProof()});
   const auto transformed = lang::evaluateMirConstantFunction(
       optimized.mir, functionId("folded"), arguments);
   expect(optimized.valid() && !transformed &&
@@ -1192,11 +1195,12 @@ int later() { return selected(); }
   const auto stagedMir =
       lang::MirLowerer().lower(staged.program, stagedMetadata.metadata);
   expect(stagedMetadata.valid() && stagedMir.valid() &&
-             lang::verifyMirProgram(stagedMir.program).valid(),
+             gti_test::verifyMir(stagedMir.program).valid(),
          "staged bodies retain ordinary failure metadata and MIR verification");
   const auto publication = lang::LoweredProgramBuilder().build(
       frontend.program, provider.model(), staged.program, stagedMir.program,
-      stagedMir.program, {}, lang::TargetInfo::host());
+      stagedMir.program, {}, lang::TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   expect(!publication.valid() && !publication.program.has_value(),
          "valid staged MIR cannot be sealed as a whole-program backend input");
   auto unavailable = stagedLowerer.lowerConstantFunction(
@@ -1463,7 +1467,7 @@ int main() { return copy_bytes("abc") == 3 ? 0 : 1; }
             changed = true;
           }
     }
-    expect(changed && !lang::verifyMirProgram(malformed).valid(),
+    expect(changed && !gti_test::verifyMir(malformed).valid(),
            "constant character storage requires object lifetime permission");
   }
 }
@@ -1563,7 +1567,7 @@ int main() { return make_values(4).size() == 3 ? 0 : 1; }
         }
       }
     }
-    expect(changedStage && !lang::verifyMirProgram(malformed).valid(),
+    expect(changedStage && !gti_test::verifyMir(malformed).valid(),
            "MIR rejects a passive array field write detached from its exact "
            "constructor stage");
   }
@@ -2296,8 +2300,10 @@ GTI_UNIT_TEST(procedural_body_workers) {
         {standardLibraryRoot()});
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.code << " " << diagnostic.message << '\n';
+    // Only the earlier checker has a session that counts its workers.
     expect(result.canGenerateCode() && metrics.proceduralExecutions == 1 &&
-               metrics.stagedMirVerificationWorkers == jobs,
+               metrics.stagedMirVerificationWorkers ==
+                   (options.borrowCheck.enforce ? 0 : jobs),
            "a macro uses its request's body workers and executes once");
   }
   return failures == 0 ? 0 : 1;
@@ -2366,6 +2372,9 @@ GTI_UNIT_TEST(editor_macro_store_bounds) {
 }
 
 GTI_UNIT_TEST(imported_macro_edit_reuse) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   // This counts what the frontend itself keeps. The native engine's own saved
   // results would answer a repeated attempt.
   setenv("GTI_MACRO_DISABLE_CACHE", "1", 1);
@@ -2428,6 +2437,9 @@ export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
 }
 
 GTI_UNIT_TEST(staged_macro_cache_admission) {
+  gti_unit::useEarlierBorrowCheck(
+      "the count of bodies in a session that a native analysis does not share");
+
   // Each different template argument needs a distinct verified closure. The
   // macro arrives after the cache has already seen its full entry capacity.
   const std::string library = R"(
@@ -2473,6 +2485,9 @@ int main() { return read(0, 0) - 42; }
 }
 
 GTI_UNIT_TEST(constant_evaluation_api) {
+  gti_unit::useEarlierBorrowCheck(
+      "MIR that no staged program holds, which the native check never runs");
+
   testBinaryFloatApi();
   testStagedIntrinsicContracts();
   testMirConstantEvaluation();
@@ -2581,7 +2596,7 @@ export #macro(proc) std::syntax::expr pick(std::syntax::tokens t) {
 GTI_UNIT_TEST(verified_macro_unit) {
   const auto unit = detachMacroUnit();
   if (!unit || unit->grammar() != SyntaxCategory::Tokens ||
-      !verifyMirProgram(unit->program()).valid() ||
+      !gti_test::verifyMir(unit->program()).valid() ||
       unit->producerIdentity().size() != 64 ||
       unit->functionName(2) != "recurse" ||
       std::ranges::none_of(unit->dependencies(),

@@ -1,0 +1,19 @@
+// The evaluation takes the path with the object, and has to end there.
+//! the bounded constexpr evaluator does not support
+//! native
+struct Shape {
+  int n;
+  Shape(int n) : n(n) {}
+};
+struct Square : public Shape {
+  Square(int n) : Shape(n) {}
+};
+constexpr int go(bool now) {
+  if (now)
+    return 4;
+  Square square = Square(1);
+  return square.n;
+}
+static_assert(go(false) == 1);
+
+int main() { return 0; }

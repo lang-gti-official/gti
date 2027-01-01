@@ -1,0 +1,14 @@
+// Another shared class changes the global when it is destroyed, the one behind this interface does not.
+import std.memory;
+mut int made = 0;
+interface Base { int id(); };
+class Loud : public Base { public: Loud() {} ~Loud() {  } int id() override { return 2; } };
+class Other { public: Other() {} ~Other() { made = made + 1; } };
+void drop(std::shared_ptr<Base> value) {}
+int main() {
+    std::shared_ptr<Base> p = std::upcast_shared<Base, Loud>(std::make_shared<Loud>());
+    { auto other = std::make_shared<Other>(); }
+    int& seen = made;
+    drop(p.clone());
+    return seen;
+}

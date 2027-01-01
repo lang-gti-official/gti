@@ -1,0 +1,2 @@
+int bad<T>(int x) { mut int y = x; int& r = y; y = 5; return r; }
+int main() { return bad<int>(1); }

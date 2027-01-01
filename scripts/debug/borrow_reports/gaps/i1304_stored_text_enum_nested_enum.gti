@@ -1,0 +1,16 @@
+// #1304: An enum that holds text stays with the caller: an enum inside an enum.
+import std.string;
+import std.string_view;
+import std.vector;
+enum class V { none, r(std::string_view t) };
+enum class N { none, in(V v) };
+void f(mut std::vector<N>& o, std::string_view s) {
+  std::string l = std::string("a local text that is long enough for the heap");
+  o.push_back(N::in(V::r(l.view())));
+}
+int main() {
+  std::string z = std::string("0123456789");
+  mut std::vector<N> o{};
+  f(o, z.view());
+  return int(o.size()) - 1;
+}

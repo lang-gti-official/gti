@@ -1,0 +1,6 @@
+import "m.gti";
+import std.vector;
+import "mac.gti";
+int is<T>(T x) { return 0; }
+void f<lifetime b>(V<b> y) { int k = pass!({ is<observed<H>::element>(y) }); }
+int main() { return 0; }

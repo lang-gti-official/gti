@@ -1,0 +1,17 @@
+// Nothing runs the closure, but its body is judged.
+//! Cannot assign to storage while an overlapping borrow
+//! native
+constexpr int go(bool now) {
+  if (now)
+    return 4;
+  auto wrong = []() {
+    mut int n = 1;
+    int& r = n;
+    n = 2;
+    return r;
+  };
+  return wrong();
+}
+static_assert(go(true) == 4);
+
+int main() { return 0; }

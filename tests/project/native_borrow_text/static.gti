@@ -1,0 +1,2 @@
+// Native text retention: static.
+import std.string; mut std::string_view saved="none"; void store(std::string& x){saved=x.view();} int main(){mut std::string text{"abc"};store(text);return 0;}

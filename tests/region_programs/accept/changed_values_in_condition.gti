@@ -1,0 +1,3 @@
+// `x++` and `++x` are arguments on both sides of `&&`.
+int one(int& value) { return value; }
+int main() { mut int x = 1; mut bool both = one(x++) > 0 && one(++x) > 0; return both ? 0 : 1; }

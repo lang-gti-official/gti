@@ -1,0 +1,79 @@
+// What the concepts of a value say about an enumeration with payloads,
+// in a generic body and, where the answer is yes, in a call. Both lifetime checks
+// have to give the same answers.
+//@ run-pass
+import std.format;
+import std.functional;
+import std.io;
+import std.memory;
+import std.string;
+import std.utility;
+bool taker(int32_t& v) { return v > 0; }
+using Taker = std::function_ptr<bool(int32_t&)>;
+enum class Kind { None, One(int32_t value), Text(std::string value) };
+bool in_body_0<T>(T& value) { if constexpr (std::move_constructible<T>) { return true; } else { return false; } }
+bool in_call_0<T>(T& value) requires std::move_constructible<T> { return true; }
+bool in_body_1<T>(T& value) { if constexpr (std::movable<T>) { return true; } else { return false; } }
+bool in_call_1<T>(T& value) requires std::movable<T> { return true; }
+bool in_body_2<T>(T& value) { if constexpr (std::relocatable<T>) { return true; } else { return false; } }
+bool in_call_2<T>(T& value) requires std::relocatable<T> { return true; }
+bool in_body_3<T>(T& value) { if constexpr (std::bitwise_relocatable<T>) { return true; } else { return false; } }
+bool in_body_4<T>(T& value) { if constexpr (std::transferable<T>) { return true; } else { return false; } }
+bool in_call_4<T>(T& value) requires std::transferable<T> { return true; }
+bool in_body_5<T>(T& value) { if constexpr (std::shareable<T>) { return true; } else { return false; } }
+bool in_call_5<T>(T& value) requires std::shareable<T> { return true; }
+bool in_body_6<T>(T& value) { if constexpr (std::copy_constructible<T>) { return true; } else { return false; } }
+bool in_body_7<T>(T& value) { if constexpr (std::copyable<T>) { return true; } else { return false; } }
+bool in_body_8<T>(T& value) { if constexpr (std::default_initializable<T>) { return true; } else { return false; } }
+bool in_body_9<T>(T& value) { if constexpr (std::equality_comparable<T>) { return true; } else { return false; } }
+bool in_call_9<T>(T& value) requires std::equality_comparable<T> { return true; }
+bool in_body_10<T>(T& value) { if constexpr (std::totally_ordered<T>) { return true; } else { return false; } }
+bool in_body_11<T>(T& value) { if constexpr (std::ordered<T>) { return true; } else { return false; } }
+bool in_body_12<T>(T& value) { if constexpr (std::numeric<T>) { return true; } else { return false; } }
+bool in_body_13<T>(T& value) { if constexpr (std::signed_numeric<T>) { return true; } else { return false; } }
+bool in_body_14<T>(T& value) { if constexpr (std::integral<T>) { return true; } else { return false; } }
+bool in_body_15<T>(T& value) { if constexpr (std::integral_enum<T>) { return true; } else { return false; } }
+bool in_body_16<T>(T& value) { if constexpr (std::signed_integral<T>) { return true; } else { return false; } }
+bool in_body_17<T>(T& value) { if constexpr (std::unsigned_integral<T>) { return true; } else { return false; } }
+bool in_body_18<T>(T& value) { if constexpr (std::floating_point<T>) { return true; } else { return false; } }
+bool in_body_19<T>(T& value) { if constexpr (std::tryable<T>) { return true; } else { return false; } }
+bool in_body_20<T>(T& value) { if constexpr (std::cloneable<T>) { return true; } else { return false; } }
+bool in_body_21<T>(T& value) { if constexpr (std::member_cloneable<T>) { return true; } else { return false; } }
+bool in_body_22<T>(T& value) { if constexpr (std::once_action<T>) { return true; } else { return false; } }
+bool in_body_23<T>(T& value) { if constexpr (std::hashing<T>) { return true; } else { return false; } }
+bool in_body_24<T>(T& value) { if constexpr (std::hashable<T>) { return true; } else { return false; } }
+int main() {
+  Kind value = Kind::One(3);
+  std::println("std::move_constructible<T> {}", in_body_0(value));
+  std::println("  requires {}", in_call_0(value));
+  std::println("std::movable<T> {}", in_body_1(value));
+  std::println("  requires {}", in_call_1(value));
+  std::println("std::relocatable<T> {}", in_body_2(value));
+  std::println("  requires {}", in_call_2(value));
+  std::println("std::bitwise_relocatable<T> {}", in_body_3(value));
+  std::println("std::transferable<T> {}", in_body_4(value));
+  std::println("  requires {}", in_call_4(value));
+  std::println("std::shareable<T> {}", in_body_5(value));
+  std::println("  requires {}", in_call_5(value));
+  std::println("std::copy_constructible<T> {}", in_body_6(value));
+  std::println("std::copyable<T> {}", in_body_7(value));
+  std::println("std::default_initializable<T> {}", in_body_8(value));
+  std::println("std::equality_comparable<T> {}", in_body_9(value));
+  std::println("  requires {}", in_call_9(value));
+  std::println("std::totally_ordered<T> {}", in_body_10(value));
+  std::println("std::ordered<T> {}", in_body_11(value));
+  std::println("std::numeric<T> {}", in_body_12(value));
+  std::println("std::signed_numeric<T> {}", in_body_13(value));
+  std::println("std::integral<T> {}", in_body_14(value));
+  std::println("std::integral_enum<T> {}", in_body_15(value));
+  std::println("std::signed_integral<T> {}", in_body_16(value));
+  std::println("std::unsigned_integral<T> {}", in_body_17(value));
+  std::println("std::floating_point<T> {}", in_body_18(value));
+  std::println("std::tryable<T> {}", in_body_19(value));
+  std::println("std::cloneable<T> {}", in_body_20(value));
+  std::println("std::member_cloneable<T> {}", in_body_21(value));
+  std::println("std::once_action<T> {}", in_body_22(value));
+  std::println("std::hashing<T> {}", in_body_23(value));
+  std::println("std::hashable<T> {}", in_body_24(value));
+  return 0;
+}

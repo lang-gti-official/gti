@@ -790,7 +790,9 @@ It is not a compatibility alias. Attributes containing comments receive
 the migration diagnostic without an edit that would delete those comments.
 
 `GTI-S2100` (group `unused-unsafe`) warns when a checked, non-generic application
-block discharges no unsafe operation. It points to the keyword and offers a
+block discharges no unsafe operation. A call of a C function counts as one even
+without pointers, because the block vouches for what the C code does with
+callbacks and stored borrows. The warning points to the keyword and offers a
 fix removing only that keyword, preserving braces, scope, and cleanup. An inner
 unsafe block discharges its own operations; a lambda starts a new safety
 context and cannot consume its enclosing block's permission. Symbolic generic

@@ -1,0 +1,15 @@
+// The text goes into the object through an owner of its base, which only looks at it.
+import std.functional;
+import std.string;
+import std.string_view;
+import std.memory;
+void fine(std::string_view text) { }
+class B<lifetime v> { public: mut std::string_view<v> v; B(std::string_view<v> v) : v(v) {} virtual void go() mut { } void put(std::string_view<v> n) mut { this.v = n; } };
+class A<F, lifetime v> : public B<v> { public: F f; A(F f, std::string_view<v> v) : B<v>(v), f(f) {} void go() mut override { this.f(this.v); } };
+int main() {
+  {
+    std::function_ptr<void(std::string_view)> p{fine}; std::string t{"a text that is long enough to live on the heap"};
+    mut std::unique_ptr<B<_>> b = std::upcast_unique<B<_>, A<std::function_ptr<void(std::string_view)>, _>>(std::make_unique<A<std::function_ptr<void(std::string_view)>, _>>(p, "lit")); b->put(t.view()); b->go();
+  }
+  return 0;
+}

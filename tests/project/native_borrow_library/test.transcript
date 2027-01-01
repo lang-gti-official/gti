@@ -1,0 +1,2 @@
+// A library may borrow its own global across calls that can't change it.
+$ python3 check.py "$GTI"

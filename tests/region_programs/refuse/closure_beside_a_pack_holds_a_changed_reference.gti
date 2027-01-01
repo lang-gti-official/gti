@@ -1,0 +1,11 @@
+// The closure still reads the number that it captured by reference.
+//! GTI-S2017
+//! native
+int count<Args...>(Args... args) {
+  mut int number = 1;
+  auto f = [&number](Args... rest) -> int { return number; };
+  int first = f(args...);
+  number = 5;
+  return first + f(args...);
+}
+int main() { return count(1, 2) - 6; }

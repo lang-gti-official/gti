@@ -1,0 +1,7 @@
+// A specialization for a reference type gives the reference back.
+struct IntBorrow<int&<source>> {
+  int&<source> value;
+  IntBorrow(int&<source> input) : value(input) {}
+  int&<source> get() { return this.value; }
+};
+int main() { int right = 3; IntBorrow<int&> projected{right}; return projected.get() - 3; }

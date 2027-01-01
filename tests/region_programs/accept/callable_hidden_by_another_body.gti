@@ -1,0 +1,10 @@
+// A body that did not make the object may show it as its base.
+import std.functional;
+int id(int& t) { return t; }
+using P = std::function_ptr<int(int&)>;
+class T { public: T() {} virtual int invoke(int& t) { return 0; } };
+class M<std::copy_constructible F> : public T { F f; public: M(F f) : T(), f(f) {}
+  int invoke(int& t) override { return this.f(t); } };
+int in<std::copy_constructible F>(M<F>& m) { T& t = m; return 1; }
+int go() { M<P> m = M<P>(P(id)); return in<P>(m); }
+int main() { return go() - 1; }

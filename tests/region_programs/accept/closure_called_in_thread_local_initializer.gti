@@ -1,0 +1,4 @@
+// A macro calls a closure in the initializer of a `thread_local`.
+#macro int call<F>(F action) { int saved = action(); return saved; }
+thread_local int first = call!([]() -> int { return 7; });
+int main() { return first; }

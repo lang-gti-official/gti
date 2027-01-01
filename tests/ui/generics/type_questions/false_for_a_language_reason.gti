@@ -1,0 +1,86 @@
+// A concept is false for a reason of the language, whatever checks the lifetimes:
+// its constant is false, has an error, does not end or is not one at all.
+//@ run-pass
+import std.array;
+int runtime(int v) { return v; }
+constexpr int deep(int n) { return deep(n + 1); }
+constexpr int over(int by) { return 4 / by; }
+constexpr int at(int n) {
+  std::array<int, 2> a = std::array<int, 2>({1, 2});
+  return a[n];
+}
+constexpr bool holds<T>() { return over(4) == 1; }
+constexpr bool falls<T>() { return over(4) == 2; }
+constexpr bool endless<T>() { return deep(0) == 1; }
+constexpr bool divides<T>() { return over(0) == 1; }
+constexpr bool calls<T>() { return runtime(1) == 1; }
+constexpr bool outside<T>() { return at(3) == 1; }
+concept is_holds<T> = holds<T>();
+concept is_falls<T> = falls<T>();
+concept is_endless<T> = endless<T>();
+concept is_divides<T> = divides<T>();
+concept is_calls<T> = calls<T>();
+concept is_outside<T> = outside<T>();
+int ask_holds<T>(T v) {
+  if constexpr (is_holds<T>) {
+    return 1;
+  } else {
+    return 0;
+  }
+}
+int ask_falls<T>(T v) {
+  if constexpr (is_falls<T>) {
+    return 1;
+  } else {
+    return 0;
+  }
+}
+int ask_endless<T>(T v) {
+  if constexpr (is_endless<T>) {
+    return 1;
+  } else {
+    return 0;
+  }
+}
+int ask_divides<T>(T v) {
+  if constexpr (is_divides<T>) {
+    return 1;
+  } else {
+    return 0;
+  }
+}
+int ask_calls<T>(T v) {
+  if constexpr (is_calls<T>) {
+    return 1;
+  } else {
+    return 0;
+  }
+}
+int ask_outside<T>(T v) {
+  if constexpr (is_outside<T>) {
+    return 1;
+  } else {
+    return 0;
+  }
+}
+concept adds<T> = requires(T& v) {
+  { v + v } -> T;
+};
+class Plain {
+public:
+  Plain() {}
+};
+int ask_adds<T>(T& v) {
+  if constexpr (adds<T>) {
+    return 1;
+  } else {
+    return 0;
+  }
+}
+
+int main() {
+  Plain plain{};
+  if (ask_holds(1) != 1)
+    return 1;
+  return ask_falls(1) + ask_endless(1) + ask_divides(1) + ask_calls(1) + ask_outside(1) + ask_adds(plain);
+}

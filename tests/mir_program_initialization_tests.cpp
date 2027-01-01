@@ -4,6 +4,7 @@
 #include "gti/mir_printer.h"
 #include "gti/mir_verifier.h"
 #include "gti/optimizer.h"
+#include "verified_mir_test_access.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -168,8 +169,7 @@ void expectRejected(const lang::MirProgram &source, std::string_view message,
            std::string(message) +
                " (generic Module verifier must catch missing initialization)");
   }
-  const lang::MirVerificationResult verification =
-      lang::verifyMirProgram(forged);
+  const lang::MirVerificationResult verification = gti_test::verifyMir(forged);
   if (verification.valid()) {
     printVerification(verification);
   }
@@ -221,7 +221,7 @@ bool redirectEdge(lang::MirTerminator &terminator, lang::MirBlockId from,
 
 void testExactLoweringAndPrinting(const lang::FrontendResult &frontend) {
   const lang::MirVerificationResult verification =
-      lang::verifyMirProgram(frontend.mir);
+      gti_test::verifyMir(frontend.mir);
   if (!frontend.mirValid || !verification.valid()) {
     printDiagnostics(frontend);
     printVerification(verification);
@@ -312,7 +312,7 @@ void testSourceLessSyntheticLowering(const lang::FrontendResult &frontend) {
   const lang::MirLoweringResult lowered =
       lang::MirLowerer().lower(synthetic, frontend.failureMetadata);
   const lang::MirVerificationResult verification =
-      lang::verifyMirProgram(lowered.program);
+      gti_test::verifyMir(lowered.program);
   expect(
       lowered.valid() && verification.valid() &&
           lowered.program.programInitializationPlan().units.empty() &&
@@ -351,21 +351,19 @@ void testPlanAndStorageMutations(const lang::FrontendResult &frontend) {
         1;
     units.push_back({.sourceUnit = emptySource});
   }
-  expect(lang::verifyMirProgram(withEmptyUnit).valid(),
+  expect(gti_test::verifyMir(withEmptyUnit).valid(),
          "an exact real source-unit row may contribute no program storage");
   lang::MirProgram missingEmptyUnit = withEmptyUnit;
   plan(missingEmptyUnit).units.pop_back();
-  expect(lang::verifyMirProgram(missingEmptyUnit).valid() &&
-             !lang::verifyMirOptimizationCoherence(withEmptyUnit,
-                                                   missingEmptyUnit, {})
+  expect(gti_test::verifyMir(missingEmptyUnit).valid() &&
+             !gti_test::verifyMirRewrites(withEmptyUnit, missingEmptyUnit, {})
                   .valid(),
          "optimizer coherence must reject a removed empty source-unit row");
   lang::MirProgram reorderedEmptyUnit = withEmptyUnit;
   std::swap(plan(reorderedEmptyUnit).units.front(),
             plan(reorderedEmptyUnit).units.back());
-  expect(lang::verifyMirProgram(reorderedEmptyUnit).valid() &&
-             !lang::verifyMirOptimizationCoherence(withEmptyUnit,
-                                                   reorderedEmptyUnit, {})
+  expect(gti_test::verifyMir(reorderedEmptyUnit).valid() &&
+             !gti_test::verifyMirRewrites(withEmptyUnit, reorderedEmptyUnit, {})
                   .valid(),
          "optimizer coherence must reject a reordered empty source-unit row");
   expectRejected(source, "a step source-unit drift must be rejected",
@@ -388,7 +386,7 @@ void testPlanAndStorageMutations(const lang::FrontendResult &frontend) {
       initialization.steps[index].sourceUnit = secondSource;
     }
   }
-  expect(lang::verifyMirProgram(twoUnits).valid(),
+  expect(gti_test::verifyMir(twoUnits).valid(),
          "a pointer-free synthetic two-unit inventory should verify before "
          "the reorder mutation");
   expectRejected(twoUnits, "source-unit order cannot be reordered",
@@ -1058,7 +1056,7 @@ void testStaticMigrationShells(const lang::FrontendResult &frontend) {
       place.key->domain = domain;
     }
   }
-  expect(lang::verifyMirProgram(compatible).valid(),
+  expect(gti_test::verifyMir(compatible).valid(),
          "an unplanned class may retain a structurally valid compatibility "
          "static-initializer body");
 }
@@ -1074,7 +1072,7 @@ int main() { return out; }
 )");
   if (!frontend.mirValid) {
     printDiagnostics(frontend);
-    printVerification(lang::verifyMirProgram(frontend.mir));
+    printVerification(gti_test::verifyMir(frontend.mir));
   }
   expect(frontend.sourceValid && frontend.syntaxValid &&
              frontend.semanticValid && frontend.hirValid &&
@@ -1210,7 +1208,7 @@ int main() {
       }
     }
   }
-  const auto verification = lang::verifyMirProgram(forged);
+  const auto verification = gti_test::verifyMir(forged);
   expect(changed && !verification.valid() &&
              std::any_of(verification.errors.begin(), verification.errors.end(),
                          [](const auto &error) {
@@ -1229,15 +1227,16 @@ void testOptimizationCoherence(const lang::FrontendResult &frontend) {
       lang::OptimizationRequest{.hir = frontend.hir,
                                 .mir = frontend.mir,
                                 .level = lang::OptimizationLevel::O1,
-                                .compatibility = &compatibility});
+                                .compatibility = &compatibility,
+                                .nativeProof = frontend.nativeRegionProof()});
   bool moduleIdentityFold = false;
   bool exactTags = optimized.mir.module().blocks.size() ==
-                   optimized.sourceMir.module().blocks.size();
+                   optimized.sourceMir().module().blocks.size();
   for (std::size_t index = 0;
        index < optimized.mir.module().blocks.size() && exactTags; ++index) {
     exactTags =
         optimized.mir.module().blocks[index].programInitializationStep ==
-        optimized.sourceMir.module().blocks[index].programInitializationStep;
+        optimized.sourceMir().module().blocks[index].programInitializationStep;
     for (const lang::MirInstruction &item :
          optimized.mir.module().blocks[index].instructions) {
       moduleIdentityFold = moduleIdentityFold ||
@@ -1247,10 +1246,9 @@ void testOptimizationCoherence(const lang::FrontendResult &frontend) {
   }
   expect(optimized.valid() && moduleIdentityFold && exactTags &&
              optimized.mir.programInitializationPlan() ==
-                 optimized.sourceMir.programInitializationPlan() &&
-             lang::verifyMirOptimizationCoherence(
-                 optimized.sourceMir, optimized.mir,
-                 optimized.report.transformations)
+                 optimized.sourceMir().programInitializationPlan() &&
+             gti_test::verifyMirRewrites(optimized.sourceMir(), optimized.mir,
+                                         optimized.report.transformations)
                  .valid(),
          "O1 should admit an instruction-only Module identity fold while "
          "freezing the plan and every block tag");
@@ -1267,9 +1265,8 @@ void testOptimizationCoherence(const lang::FrontendResult &frontend) {
           std::get_if<lang::ConstantInteger>(&*constant->dataConstant)) {
     ++integer->magnitude;
   }
-  expect(lang::verifyMirProgram(changedConstant).valid() &&
-             !lang::verifyMirOptimizationCoherence(frontend.mir,
-                                                   changedConstant, {})
+  expect(gti_test::verifyMir(changedConstant).valid() &&
+             !gti_test::verifyMirRewrites(frontend.mir, changedConstant, {})
                   .valid(),
          "optimizer coherence should freeze a valid plan-constant mutation");
 
@@ -1283,16 +1280,14 @@ void testOptimizationCoherence(const lang::FrontendResult &frontend) {
       });
   staticStep->ownerClass = plain.value_or(0);
   expect(
-      plain && lang::verifyMirProgram(changedOwner).valid() &&
-          !lang::verifyMirOptimizationCoherence(frontend.mir, changedOwner, {})
-               .valid(),
+      plain && gti_test::verifyMir(changedOwner).valid() &&
+          !gti_test::verifyMirRewrites(frontend.mir, changedOwner, {}).valid(),
       "optimizer coherence should freeze a generically valid plan-owner "
       "authority mutation");
 
   lang::MirProgram changedTag = frontend.mir;
   module(changedTag)->blocks.front().programInitializationStep = 0;
-  expect(!lang::verifyMirOptimizationCoherence(frontend.mir, changedTag, {})
-              .valid(),
+  expect(!gti_test::verifyMirRewrites(frontend.mir, changedTag, {}).valid(),
          "optimizer coherence should reject a changed block-step tag");
 }
 
@@ -1350,7 +1345,7 @@ int main() {
       if (changed)
         break;
     }
-    const auto verification = lang::verifyMirProgram(forged);
+    const auto verification = gti_test::verifyMir(forged);
     expect(changed && !verification.valid(), description);
   };
   mutateConstant(
@@ -1429,7 +1424,7 @@ int main() {
         changed = true;
       }
     }
-    const auto verification = lang::verifyMirProgram(forged);
+    const auto verification = gti_test::verifyMir(forged);
     expect(changed &&
                std::any_of(verification.errors.begin(),
                            verification.errors.end(),

@@ -1,0 +1,12 @@
+// The default value that a map makes changes a borrowed global.
+//! main: a called body's access to global storage
+import std.unordered_map;
+import std.string;
+mut std::string name = std::string("a name that is long enough for the heap");
+class Loud { public: mut int v = 0; Loud() { name = std::string("x"); } };
+int main() {
+    std::string_view seen = name.view();
+    mut std::unordered_map<int, Loud> all{};
+    all[3].v = 1;
+    return int(seen.size());
+}

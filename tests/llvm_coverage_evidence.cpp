@@ -235,7 +235,8 @@ lowerSource(const std::filesystem::path &root,
         lang::OptimizationRequest{.hir = frontend.hir,
                                   .mir = frontend.mir,
                                   .level = lang::OptimizationLevel::O0,
-                                  .target = target});
+                                  .target = target,
+                                  .nativeProof = frontend.nativeRegionProof()});
     if (!frames->valid()) {
       std::cerr << "async frame lowering failed\n";
       return std::nullopt;
@@ -246,7 +247,7 @@ lowerSource(const std::filesystem::path &root,
       frames ? frames->mir : frontend.mir,
       frames ? frames->report.transformations
              : std::vector<lang::MirTransformRecord>{},
-      target);
+      target, {}, frontend.nativeRegionProof());
   if (!lowered.valid()) {
     for (const lang::LoweredProgramIssue &issue : lowered.issues)
       std::cerr << issue.detail << '\n';

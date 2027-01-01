@@ -1,0 +1,30 @@
+// The destructor could read the text, so an object of the class keeps it lent to
+// its end. That holds in the program of a constant, too.
+//! native
+import std.string_view;
+struct Root {
+  int r = 1;
+  Root() {}
+};
+struct Note {
+  std::string_view text;
+  Note(std::string_view text) : text(text) {}
+  ~Note() {}
+  static constexpr int sides() { return 4; }
+};
+struct Long : public Root {
+  std::string_view text;
+  Long(std::string_view text) : Root(), text(text) {}
+  ~Long() {}
+};
+constexpr int go(bool now) {
+  if (now)
+    return 4;
+  Note note{"abcd"};
+  Long other{note.text};
+  return other.r;
+}
+static_assert(Note::sides() == 4);
+static_assert(go(true) == 4);
+
+int main() { return go(false) - 1; }

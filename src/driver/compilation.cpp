@@ -1,5 +1,7 @@
 #include "gti/driver/compilation.h"
 
+#include "../compiler/diagnostic_registry.h"
+
 #include "gti/background_release.h"
 
 #include "application_records.h"
@@ -22,15 +24,18 @@
 #include "gti/mir_printer.h"
 #include "gti/native_header.h"
 #include "gti/region_check.h"
+#include "gti/region_link_records.h"
 #include "gti/source_loader.h"
 #include "gti/support.h"
 #include "procedural_worker.h"
+#include "sha256.h"
 #include "verified_units.h"
 
 #include <algorithm>
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -41,9 +46,9 @@ namespace {
 // `artifact` is set when the result is compiled. `check` reports every
 // declaration's diagnostics, so it lowers library declarations completely.
 FrontendResult
-analyze(const CompilationRequest &request, CompilationInputs inputs,
-        ProgressObserver *progress, bool artifact, bool reachedCodeOnly = false,
-        std::shared_ptr<const CheckedPackageEntries> application = {}) {
+analyzeOnce(const CompilationRequest &request, CompilationInputs inputs,
+            ProgressObserver *progress, bool artifact, bool reachedCodeOnly,
+            std::shared_ptr<const CheckedPackageEntries> application) {
   // Compilation and `check` consume diagnostics, semantics, and symbols; only
   // editor position queries read the occurrence table, so it is not built on
   // this path.
@@ -55,6 +60,8 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
       .requireEntryPoint = request.requiresEntryPoint(),
       .requireFunctionDefinitions = request.requiresFunctionDefinitions(),
       .progress = progress};
+  options.borrowCheck = request.borrowCheck();
+  options.retainNativeProof = artifact && options.borrowCheck.needsProof();
   options.recordWrittenUses = inputs.recordWrittenUses;
   options.rawPointerAudit = request.rawPointerAudit();
   options.reportLibraryAuditFindings = request.rawPointerAuditLibraryFindings();
@@ -75,7 +82,8 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   options.lowerLibraryReachableOnly = artifact;
   options.retainApplicationBodies = artifact && request.applicationBodies();
   options.lowerExecutableRootsOnly = reachedCodeOnly;
-  const bool sourceBodies = !artifact || request.program().testSuite ||
+  const bool sourceBodies = !artifact || request.borrowCheck().needsProof() ||
+                            request.program().testSuite ||
                             options.rawPointerAudit != RawPointerAuditMode::Off;
   // Imported package tables have source IDs scoped to this graph. Detach
   // them before include-fix trials and on exceptional exit. Producers use
@@ -178,9 +186,10 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     });
   // What a package or an earlier build defines is judged above, with everything
   // else. Here its rows stand in for it.
-  const bool recordsPart = artifact && !judgesBuild &&
-                           regionRecordMode() != RegionRecordMode::Disabled &&
-                           buildCheck.attach(options);
+  const bool recordsPart =
+      artifact && !judgesBuild &&
+      request.borrowCheck().records() != RegionRecordMode::Disabled &&
+      buildCheck.attach(options);
   std::optional<std::vector<Diagnostic>> auditDiagnostics;
   if (artifact && options.rawPointerAudit != RawPointerAuditMode::Off) {
     // Auditing retains complete trusted-body coverage, including concrete
@@ -203,7 +212,8 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   }
   // Test artifacts clear imported receipts before installing the proof for
   // this edit. A complete application-body request or audit still uses source.
-  if (application && !request.applicationBodies() &&
+  if (application && !request.borrowCheck().needsProof() &&
+      !request.applicationBodies() &&
       request.rawPointerAudit() == RawPointerAuditMode::Off)
     inputs.sourceGraph.attachApplicationEntries(std::move(application));
   // If a previous complete verification required package sources, try
@@ -266,8 +276,47 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   result = finish(std::move(result));
   if (judgesBuild || recordsPart)
     buildCheck.record(result, recordsPart);
+  if (result.qualifiedRegions) {
+    // These rows come from the same complete judgment that admitted the
+    // producer, even when no comparison has been requested.
+    const auto report = std::move(result.qualifiedRegions);
+    (void)recordRegionRows(result, *report, false, RegionRecordMode::Store,
+                           false);
+  }
   if (judged && artifact && result.canGenerateCode())
     std::cerr << formatLinkedBodies(result, *judged);
+  return result;
+}
+
+// A program that reaches a function without a body has no borrow proof. The
+// frontend reports no error then, because an editor shows such a program as
+// valid. A command that fails for this reason has to name the function.
+FrontendResult
+analyze(const CompilationRequest &request, CompilationInputs inputs,
+        ProgressObserver *progress, bool artifact, bool reachedCodeOnly = false,
+        std::shared_ptr<const CheckedPackageEntries> application = {}) {
+  // Only an analysis that may lack definitions is repeated. It needs the same
+  // inputs, because an interface of a compiled library is in no file.
+  std::optional<CompilationInputs> again;
+  if (artifact && request.borrowCheck().needsProof() &&
+      !request.requiresFunctionDefinitions() && !request.requiresEntryPoint() &&
+      !request.applicationBodies())
+    again = inputs;
+  auto result = analyzeOnce(request, std::move(inputs), progress, artifact,
+                            reachedCodeOnly, std::move(application));
+  if (!request.borrowCheck().needsProof() || result.cancelled ||
+      result.canGenerateCode() || hasErrorDiagnostics(result.diagnostics))
+    return result;
+  if (again) {
+    auto explained =
+        analyzeOnce(request.withDefinitionClosure(), std::move(*again),
+                    progress, artifact, reachedCodeOnly, {});
+    if (explained.cancelled || hasErrorDiagnostics(explained.diagnostics))
+      return explained;
+  }
+  result.diagnostics.push_back(makeDiagnostic(
+      DiagnosticId::RegionProofIncomplete,
+      SourceSpan{request.entry().string(), 0, 0, 1}, {"the complete program"}));
   return result;
 }
 
@@ -289,8 +338,9 @@ LoweredProgramBuild sealBackendInput(const CompilationRequest &request,
           (report.verificationEnabled && report.outputVerification.valid())};
   return LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir,
-      optimizedProgram.sourceMir, std::move(optimizedProgram.mir),
-      optimizedProgram.report.transformations, request.target(), verified);
+      optimizedProgram.sourceMir(), std::move(optimizedProgram.mir),
+      optimizedProgram.report.transformations, request.target(), verified,
+      optimizedProgram.nativeRegionProof());
 }
 
 } // namespace
@@ -299,17 +349,189 @@ FrontendResult detail::analyzeForArtifact(
     const CompilationRequest &request, CompilationInputs inputs,
     ProgressObserver *progress,
     std::shared_ptr<const CheckedPackageEntries> application) {
+  // A library has to prove each of its bodies, and no program that uses it can
+  // define a function for it. Ask for the definitions at once, so that the
+  // error names the missing function and not the body that calls it.
+  if (request.borrowCheck().needsProof() && request.applicationBodies() &&
+      !request.requiresFunctionDefinitions())
+    return analyzeForArtifact(request.withDefinitionClosure(),
+                              std::move(inputs), progress,
+                              std::move(application));
   return analyze(request, std::move(inputs), progress, true,
                  request.backend() == BackendKind::Llvm,
                  std::move(application));
 }
 
-CompilationResult detail::generateArtifact(const CompilationRequest &request,
-                                           FrontendResult frontend,
-                                           Backend &backend,
-                                           ProgressObserver *progress,
-                                           FrontendResult *retain) {
+static std::string
+selectionIdentity(const ApplicationRegionLinkSelection &selection) {
+  Sha256 hash;
+  hash.update(selection.ownersComplete ? "complete" : "pending");
+  for (const auto &object : selection.objectDigests)
+    hash.update(object);
+  hash.update(encodeRegionLinkRecords(selection.inventory, selection.rows));
+  for (const auto &owner : selection.generatedAbiOwners) {
+    hash.update("generated:");
+    hash.update(std::to_string(owner.objectIndex));
+    hash.update(":");
+    hash.update(std::to_string(static_cast<unsigned>(*owner.generatedAbi)));
+    hash.update(":");
+    hash.update(std::to_string(owner.symbol.size()));
+    hash.update(":");
+    hash.update(owner.symbol);
+  }
+  for (const auto &requirement : selection.pendingNativeRequirements) {
+    hash.update("pending-native:");
+    hash.update(std::to_string(requirement.objectIndex));
+    hash.update(":");
+    hash.update(std::to_string(static_cast<unsigned>(requirement.kind)));
+    hash.update(";");
+  }
+  return hash.finishHex();
+}
+
+std::optional<ApplicationRegionLinkSelection>
+detail::bindApplicationRegionLinkSelection(
+    const RegionLinkRecords &records, const RegionLinkBodyNames &owners,
+    const LlvmMaterialization &materialization,
+    const BackendArtifact &artifact) {
+  if (!records.first || artifact.kind != BackendArtifactKind::Object ||
+      artifact.objects.empty() ||
+      artifact.objects.size() != materialization.objectDigests.size())
+    return std::nullopt;
+  const auto hash = [](std::string_view bytes) {
+    Sha256 hash;
+    hash.update(bytes);
+    return hash.finishHex();
+  };
+  ApplicationRegionLinkSelection selection;
+  selection.inventory = *records.first;
+  selection.rows = records.second;
+  if (!materialization.complete || materialization.definitions.empty())
+    selection.pendingOwners.emplace_back("native-owner capture incomplete");
+  std::set<std::size_t> memoryUnits;
+  for (const auto &requirement : materialization.pendingNativeRequirements) {
+    if (requirement.kind !=
+            LlvmNativeRequirementKind::GeneratedAbiMemoryServices ||
+        requirement.objectIndex >= artifact.objects.size() ||
+        !memoryUnits.insert(requirement.objectIndex).second)
+      return std::nullopt;
+  }
+  // An originator introduces this barrier for the entire emitted unit set,
+  // including units where no generated definition survives optimization.
+  if (!memoryUnits.empty() && memoryUnits.size() != artifact.objects.size())
+    return std::nullopt;
+  selection.pendingNativeRequirements =
+      materialization.pendingNativeRequirements;
+  std::set<std::pair<std::size_t, std::string>> symbols;
+  for (const auto &definition : materialization.definitions) {
+    if (definition.symbol.empty() ||
+        definition.objectIndex >= artifact.objects.size() ||
+        !symbols.emplace(definition.objectIndex, definition.symbol).second) {
+      selection.pendingOwners.push_back("native:" + definition.symbol);
+      continue;
+    }
+    if (definition.generatedAbi) {
+      if (definition.body ||
+          *definition.generatedAbi !=
+              LlvmGeneratedAbiOperation::FailureOriginatorV1 ||
+          !memoryUnits.contains(definition.objectIndex)) {
+        selection.pendingOwners.push_back("generated ABI provenance:" +
+                                          definition.symbol);
+      } else {
+        // Ownership is known, but no RegionRelations row is invented. Runtime
+        // services must be independently proved before this can become a unit.
+        selection.generatedAbiOwners.push_back(definition);
+      }
+      continue;
+    }
+    if (!definition.body) {
+      selection.pendingOwners.push_back("native:" + definition.symbol);
+      continue;
+    }
+    const auto found =
+        owners.find({definition.body->kind, definition.body->owner});
+    if (found == owners.end() || found->second.empty()) {
+      selection.pendingOwners.push_back("native:" + definition.symbol);
+      continue;
+    }
+    if (!selection.inventory.positions.contains(found->second))
+      selection.pendingOwners.push_back("body:" + found->second);
+  }
+  selection.ownersComplete = selection.pendingOwners.empty();
+  for (std::size_t i = 0; i < artifact.objects.size(); ++i) {
+    const auto &object = artifact.objects[i];
+    if (object.empty() || hash(object) != materialization.objectDigests[i])
+      return std::nullopt;
+  }
+  selection.objectDigests = materialization.objectDigests;
+  try {
+    selection.recordsDigest = selectionIdentity(selection);
+  } catch (const std::invalid_argument &) {
+    return std::nullopt;
+  }
+  return selection;
+}
+
+const ApplicationRegionLinkSelection *
+selectedApplicationRegionLinkRecords(const CompilationResult &result) {
+  if (!result.succeeded() || !result.applicationRegionLinkSelection ||
+      result.artifact->kind != BackendArtifactKind::Object)
+    return nullptr;
+  const auto &selection = *result.applicationRegionLinkSelection;
+  if (!selection.ownersComplete || !selection.pendingOwners.empty() ||
+      !selection.pendingNativeRequirements.empty() ||
+      !selection.generatedAbiOwners.empty() ||
+      selection.objectDigests.size() != result.artifact->objects.size() ||
+      selection.objectDigests.empty())
+    return nullptr;
+  const auto hash = [](std::string_view bytes) {
+    Sha256 hash;
+    hash.update(bytes);
+    return hash.finishHex();
+  };
+  try {
+    if (selection.recordsDigest != selectionIdentity(selection))
+      return nullptr;
+  } catch (const std::invalid_argument &) {
+    return nullptr;
+  }
+  for (std::size_t i = 0; i < selection.objectDigests.size(); ++i)
+    if (selection.objectDigests[i] != hash(result.artifact->objects[i]))
+      return nullptr;
+  return &selection;
+}
+
+CompilationResult
+detail::generateArtifact(const CompilationRequest &request,
+                         FrontendResult frontend, Backend &backend,
+                         ProgressObserver *progress, FrontendResult *retain,
+                         const LlvmMaterialization *materialization) {
   CompilationResult result;
+  RegionLinkRecords linkRecords;
+  RegionLinkBodyNames linkOwners;
+  if (materialization && frontend.regionLinkJudgments) {
+    linkRecords = regionLinkRecordsForUnit(frontend, applicationScope);
+    if (!linkRecords.first)
+      std::cerr << "region-check native gap: source inventory unavailable\n";
+    if (linkRecords.first) {
+      linkOwners = regionLinkBodyNames(frontend);
+      // Startup belongs to this fresh application only. Never save it as a
+      // package body or reuse it for an edited entry point.
+      if (frontend.mir.hostedStartupPlan()) {
+        auto startup = hostedStartupRegionComparison(frontend);
+        if (!startup)
+          std::cerr
+              << "region-check native gap: generated startup incomplete\n";
+        if (!startup ||
+            !linkRecords.first->positions
+                 .emplace("hosted-startup", startup->positions)
+                 .second ||
+            !linkRecords.second.emplace("hosted-startup", std::move(*startup))
+                 .second)
+          linkRecords = {};
+      }
+    }
+  }
   result.testCases = std::move(frontend.testCases);
   if (!frontend.canGenerateCode()) {
     result.status = CompilationStatus::FrontendFailure;
@@ -330,7 +552,8 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
         .level = request.optimization(),
         .target = request.target(),
         .options = {.verifyMir = loweredProgramSealValidation()},
-        .compatibility = &optimizations});
+        .compatibility = &optimizations,
+        .nativeProof = frontend.nativeRegionProof()});
   }();
   optimizationProgress.finish();
   if (!optimizedProgram.valid()) {
@@ -347,7 +570,8 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
   const OptimizationOutputRequest &optimizationOutputs =
       request.optimizationOutputs();
   if (optimizationOutputs.capturePreMir) {
-    result.preOptimizationMir = MirPrinter().print(optimizedProgram.sourceMir);
+    result.preOptimizationMir =
+        MirPrinter().print(optimizedProgram.sourceMir());
   }
   if (optimizationOutputs.capturePostMir) {
     result.postOptimizationMir = MirPrinter().print(optimizedProgram.mir);
@@ -462,7 +686,7 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
       sealBackendInput(request, frontend, optimizedProgram);
   if (retain) {
     *retain = std::move(frontend);
-    retain->mir = std::move(optimizedProgram.sourceMir);
+    retain->mir = std::move(optimizedProgram).takeSourceMir();
   } else {
     BackgroundRelease::release(std::exchange(frontend, {}));
     BackgroundRelease::release(std::exchange(optimizedProgram, {}));
@@ -487,6 +711,24 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
     return backendFailure("a non-standard exception was thrown");
   }
   result.status = CompilationStatus::Success;
+  if (materialization && linkRecords.first)
+    result.applicationRegionLinkSelection =
+        detail::bindApplicationRegionLinkSelection(
+            linkRecords, linkOwners, *materialization, *result.artifact);
+  if (materialization && linkRecords.first) {
+    if (!result.applicationRegionLinkSelection)
+      std::cerr << "region-check native gap: cannot bind application objects\n";
+    else
+      for (const auto &owner :
+           result.applicationRegionLinkSelection->pendingOwners)
+        std::cerr << "region-check native gap: " << owner << '\n';
+    if (result.applicationRegionLinkSelection)
+      for (const auto &requirement :
+           result.applicationRegionLinkSelection->pendingNativeRequirements)
+        std::cerr << "region-check native gap: generated ABI memory services "
+                     "pending for object "
+                  << requirement.objectIndex << '\n';
+  }
   return result;
 }
 
@@ -773,7 +1015,8 @@ namespace {
 std::unique_ptr<Backend>
 selectedBackend(const CompilationRequest &request,
                 LlvmCodegenUnitCache *unitCache = nullptr,
-                LlvmPackageCode *packageCode = nullptr) {
+                LlvmPackageCode *packageCode = nullptr,
+                LlvmMaterialization *materialization = nullptr) {
   switch (request.backend()) {
   case BackendKind::Cpp:
     return makeCppBackend(request);
@@ -781,6 +1024,7 @@ selectedBackend(const CompilationRequest &request,
     auto options = llvmBackendOptions(request);
     options.unitCache = unitCache;
     options.packageCode = packageCode;
+    options.materialization = materialization;
     return std::make_unique<LlvmBackend>(options);
   }
   }
@@ -804,7 +1048,9 @@ compileToSelectedBackend(const CompilationRequest &request,
   auto compile = request.withDefinitionClosure();
   auto packageCode = inputs.packageCode;
   if (records) {
-    if (records->load(inputs)) {
+    // The region check judges every body from its source, so nothing is taken
+    // from the records and such an analysis could not match them.
+    if (!request.borrowCheck().needsProof() && records->load(inputs)) {
       if (auto result =
               detail::compileEdited(compile, inputs, progress, *records))
         return std::move(*result);
@@ -820,15 +1066,19 @@ compileToSelectedBackend(const CompilationRequest &request,
     auto frontend =
         detail::analyzeForArtifact(compile, std::move(inputs), progress);
     LlvmBaseDefinitions definitions;
+    LlvmMaterialization materialization;
     auto options = llvmBackendOptions(compile);
+    if (frontend.regionLinkJudgments)
+      options.materialization = &materialization;
     options.unitCache = unitCache;
     options.packageCode = packageCode.get();
     options.baseDefinitions = &definitions;
     options.storage = &definitions.storage;
     LlvmBackend backend(options);
     FrontendResult built;
-    auto result = detail::generateArtifact(compile, std::move(frontend),
-                                           backend, progress, &built);
+    auto result =
+        detail::generateArtifact(compile, std::move(frontend), backend,
+                                 progress, &built, options.materialization);
     if (result.succeeded() && !definitions.bodies.empty()) {
       const PhaseTimeScope timeScope("gti-save-records");
       records->save(built, definitions, result.diagnostics,
@@ -838,9 +1088,12 @@ compileToSelectedBackend(const CompilationRequest &request,
   }
   FrontendResult frontend =
       detail::analyzeForArtifact(compile, std::move(inputs), progress);
-  auto backend = selectedBackend(compile, unitCache, packageCode.get());
+  LlvmMaterialization materialization;
+  auto *observe = frontend.regionLinkJudgments ? &materialization : nullptr;
+  auto backend =
+      selectedBackend(compile, unitCache, packageCode.get(), observe);
   return detail::generateArtifact(compile, std::move(frontend), *backend,
-                                  progress);
+                                  progress, nullptr, observe);
 }
 
 std::optional<CompilationResult>

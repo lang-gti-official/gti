@@ -3,6 +3,7 @@
 #include "gti/mir_printer.h"
 #include "gti/mir_verifier.h"
 #include "gti/optimizer.h"
+#include "verified_mir_test_access.h"
 
 #include "llvm_backend_test_support.h"
 
@@ -126,10 +127,12 @@ int main() {
 lang::OptimizedProgram optimize(const lang::FrontendResult &frontend,
                                 lang::OptimizationLevel level,
                                 const lang::OptimizationResult &compatibility) {
-  return lang::OptimizationPipeline().run({.hir = frontend.hir,
-                                           .mir = frontend.mir,
-                                           .level = level,
-                                           .compatibility = &compatibility});
+  return lang::OptimizationPipeline().run(
+      {.hir = frontend.hir,
+       .mir = frontend.mir,
+       .level = level,
+       .compatibility = &compatibility,
+       .nativeProof = frontend.nativeRegionProof()});
 }
 
 // Lowers `mir` against the frontend's canonical source MIR and hands the
@@ -189,7 +192,7 @@ void testVerifiedMirRouteAndOptimizationCoherence() {
       pipeline.run(frontend.hir, lang::OptimizationLevel::O0);
   const lang::OptimizedProgram o0 =
       optimize(frontend, lang::OptimizationLevel::O0, o0Compatibility);
-  expect(o0.valid() && lang::verifyMirProgram(o0.mir).valid(),
+  expect(o0.valid() && gti_test::verifyMir(o0.mir).valid(),
          "the O0 production MIR input should be fully verified");
   if (!o0.valid()) {
     return;
@@ -225,7 +228,7 @@ void testVerifiedMirRouteAndOptimizationCoherence() {
       pipeline.run(frontend.hir, lang::OptimizationLevel::O1);
   const lang::OptimizedProgram o1 =
       optimize(frontend, lang::OptimizationLevel::O1, o1Compatibility);
-  expect(o1.valid() && lang::verifyMirProgram(o1.mir).valid(),
+  expect(o1.valid() && gti_test::verifyMir(o1.mir).valid(),
          "the O1 transformed production MIR input should be fully verified");
   if (o1.valid()) {
     expect(!emit(frontend, o1.mir, o1Compatibility, o1.report.transformations)
@@ -262,7 +265,7 @@ void testVerifiedMirRouteAndOptimizationCoherence() {
     if (rewritten != nullptr) {
       rewritten->literalProvenance = {
           .kind = lang::MirLiteralProvenanceKind::Source};
-      expect(lang::verifyMirProgram(laundered).valid(),
+      expect(gti_test::verifyMir(laundered).valid(),
              "source relabeling should remain structurally valid so HIR/MIR "
              "provenance coherence owns rejection");
       bool rejected = false;
@@ -297,7 +300,7 @@ int main() { return identity(0); }
     return;
   }
   functions.front().body.blocks.front().terminator.value->value = 9999;
-  expect(!lang::verifyMirProgram(invalid).valid(),
+  expect(!gti_test::verifyMir(invalid).valid(),
          "the adversarial return operand should fail MIR verification");
 
   const lang::OptimizationResult compatibility =
@@ -327,7 +330,7 @@ int main() { return stable() - 7; }
     expect(false, "both mixed-snapshot fixtures should pass the frontend");
     return;
   }
-  expect(lang::verifyMirProgram(stale.mir).valid(),
+  expect(gti_test::verifyMir(stale.mir).valid(),
          "the stale MIR should be independently valid so the regression "
          "tests snapshot coherence rather than structural verification");
   expect(expected.hir.module().placeDomain.snapshot !=
@@ -357,7 +360,7 @@ int main() { return stable() - 7; }
     const_cast<lang::MirBody *>(hosted)->placeDomain.snapshot =
         staleModule.placeDomain.snapshot;
   }
-  expect(lang::verifyMirProgram(staleWithMatchingModule).valid(),
+  expect(gti_test::verifyMir(staleWithMatchingModule).valid(),
          "the defense-in-depth fixture should remain valid after only its "
          "empty module domain is forged");
   rejected = false;
@@ -431,7 +434,7 @@ int main() { return stable(0); }
       return;
     }
     mutate(*selected);
-    expect(lang::verifyMirProgram(forged).valid() == structurallyValid,
+    expect(gti_test::verifyMir(forged).valid() == structurallyValid,
            structurallyValid
                ? "the forged function header should remain structurally "
                  "valid so backend snapshot coherence owns rejection"
@@ -490,7 +493,7 @@ int main() { return stable(0); }
          "the failure-summary mutation should locate an unused no-fail leaf");
   if (summary != nullptr) {
     summary->mayRaiseDefinedFailure = true;
-    expect(lang::verifyMirProgram(forgedFailureSummary).valid(),
+    expect(gti_test::verifyMir(forgedFailureSummary).valid(),
            "a conservative true failure summary should remain valid MIR");
     bool rejected = false;
     try {
@@ -524,7 +527,7 @@ int main() { return stable(0); }
          "the failure-summary mutation should locate an unused failing body");
   if (falseClaim != nullptr) {
     falseClaim->mayRaiseDefinedFailure = false;
-    expect(!lang::verifyMirProgram(forgedNoFailure).valid(),
+    expect(!gti_test::verifyMir(forgedNoFailure).valid(),
            "generic MIR verification must reject an unproved false "
            "defined-failure summary even when no caller observes it");
   }
@@ -565,7 +568,7 @@ void testLeafCannotDriftIntoCfgFamily() {
       {.id = 2, .terminator = returnTerminator, .reachable = true});
   lang::rebuildMirReachability(identity->body);
   (void)lang::rebuildMirValueUses(identity->body);
-  expect(lang::verifyMirProgram(drifted).valid(),
+  expect(gti_test::verifyMir(drifted).valid(),
          "routing a leaf return through a second block should remain valid "
          "MIR and fit the broader CFG shape");
   const lang::OptimizationResult compatibility =
@@ -610,7 +613,7 @@ int main() { return stable() - 7; }
     return;
   }
   literal->literal = lang::Literal{std::uint64_t{9}};
-  expect(lang::verifyMirProgram(forged).valid(),
+  expect(gti_test::verifyMir(forged).valid(),
          "the adversarial literal should remain structurally valid so the "
          "backend provenance gate is exercised");
   const lang::OptimizationResult compatibility =
@@ -666,7 +669,7 @@ int32_t dormant(int32_t value) { return value; }
     const_cast<lang::MirBody *>(hosted)->placeDomain.body =
         maximumBodyDomain + 1;
   }
-  expect(lang::verifyMirProgram(missing).valid(),
+  expect(gti_test::verifyMir(missing).valid(),
          "removing an unreferenced final instance should remain structurally "
          "valid so backend snapshot coherence owns the rejection");
   bool rejected = false;
@@ -685,7 +688,7 @@ int32_t dormant(int32_t value) { return value; }
           duplicated.functionInstances());
   duplicatedFunctions.back().declaration =
       duplicatedFunctions.front().declaration;
-  expect(lang::verifyMirProgram(duplicated).valid(),
+  expect(gti_test::verifyMir(duplicated).valid(),
          "a duplicated nonzero declaration mapping should remain a valid MIR "
          "shape so the cross-snapshot identity gate is exercised");
   rejected = false;
@@ -721,7 +724,7 @@ int main() { mut C c = C(); return 0; }
     expect(false, "the widening-constructor fixture should pass the frontend");
     return;
   }
-  expect(lang::verifyMirProgram(frontend.mir).valid(),
+  expect(gti_test::verifyMir(frontend.mir).valid(),
          "an implicit literal widening in a constructor initializer must "
          "lower to verifiable MIR");
   const lang::OptimizationResult compatibility =

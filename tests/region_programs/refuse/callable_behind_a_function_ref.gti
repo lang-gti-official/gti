@@ -1,0 +1,13 @@
+//! This callable takes borrows of one lifetime only
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+int size(std::string_view<static> text) { return int(text.size()); }
+
+int main() {
+  std::function_ptr<int(std::string_view<static>)> pointer{size};
+  std::function_ref<int(std::string_view)> any{pointer};
+  std::string text{"four"};
+  return any(text.view()) - 4;
+}

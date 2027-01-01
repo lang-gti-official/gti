@@ -8,22 +8,22 @@ import std.string_view;
 import std.utility;
 import std.vector;
 
-class Shelf {
+class Shelf<lifetime a> {
 public:
-  mut std::vector<std::string_view> items{};
+  mut std::vector<std::string_view<a>> items{};
   Shelf() = default;
 };
 
-class Guard {
-  mut Shelf& shelf;
+class Guard<lifetime a, lifetime s> {
+  mut Shelf<a>&<s> shelf;
 
 public:
-  Guard(mut Shelf& shelf) : shelf(shelf) {}
+  Guard(mut Shelf<a>&<s> shelf) : shelf(shelf) {}
   ~Guard() { std::println(this.shelf.items.size()); }
-  mut Shelf& get() mut { return this.shelf; }
+  mut Shelf<a>&<this> get() mut { return this.shelf; }
 };
 
-void exchange(mut Shelf& first, mut Shelf& second) {
+void exchange<lifetime a>(mut Shelf<a>& first, mut Shelf<a>& second) {
   mut Guard left{first};
   mut Guard right{second};
   std::swap(left.get().items, right.get().items);

@@ -79,12 +79,16 @@ struct ChangedScheme final : RegionSchemeProvider {
                               const RegionSource &fresh) override {
     return base.freshRegionType(type, fresh);
   }
+  RegionTypes instanceRegionType(const SemanticType &type,
+                                 const RegionSource &fresh) override {
+    return base.instanceRegionType(type, fresh);
+  }
   const RegionScheme &lambdaScheme(const SemanticType &type) override {
     return base.lambdaScheme(type);
   }
-  RegionTypes writtenLocalType(const SchemeOwner &owner,
-                               const VariableDecl &local,
-                               const RegionSource &fresh) override {
+  WrittenLocal writtenLocalType(const SchemeOwner &owner,
+                                const VariableDecl &local,
+                                const RegionSource &fresh) override {
     return base.writtenLocalType(owner, local, fresh);
   }
   WrittenRegions writtenRegions(const SchemeOwner &owner, const Expr &expr,
@@ -347,6 +351,9 @@ int check(std::string_view what, const std::string &function,
 } // namespace
 
 GTI_UNIT_TEST(projected_store_slots) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
+
   int failures = 0;
   failures += check("nested sibling mismatch", R"(
 void store<lifetime a, lifetime b>(mut Layer<a,b>& out, Layer<a,b>& input) {

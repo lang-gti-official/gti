@@ -38,7 +38,7 @@ class Cursor<lifetime o> {
   mut Box&<o> box;
 public:
   Cursor(mut Box&<o> b) : box(b) {}
-  int&<o> value() mut { return this.box.value; }
+  int&<this> value() mut { return this.box.value; }
   int peek() { return this.box.value; }
 };
 expected<int&, int> find(int& owner, bool missing) {

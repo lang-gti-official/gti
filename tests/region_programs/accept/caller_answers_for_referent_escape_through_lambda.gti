@@ -1,0 +1,38 @@
+// What the call left borrowed outlives every use.
+class Pt {
+public:
+  mut int x;
+  mut int y;
+  Pt(int x, int y) : x(x), y(y) {}
+};
+class PV {
+public:
+  Pt& p;
+  PV(Pt& p) : p(p) {}
+};
+
+class Holder {
+  PV lease;
+public:
+  Holder(Pt& p) : lease(PV(p)) {}
+  void lend(mut PV& h) { h = PV(this.lease.p); }
+};
+class Ctx {
+  Pt& r;
+public:
+  Ctx(Pt& r) : r(r) {}
+  void lend(mut PV& h) { h = PV(this.r); }
+};
+
+void rebuild(mut PV& h, PV src) { h = PV(src.p); }
+void through_lambda(mut PV& h, Pt& s) {
+  auto f = [](mut PV& o, Pt& q) -> void { o = PV(q); };
+  f(h, s);
+}
+int main(){
+  Pt keep{1,2};
+  Pt s{3,4};
+  mut PV h{keep};
+  through_lambda(h, s);
+  return h.p.x-3;
+}

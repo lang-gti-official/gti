@@ -1,0 +1,29 @@
+// The closure still needs the owner of the captured enum's payload.
+//! overlapping borrow may still be live
+//! native
+enum class Maybe<lifetime a> { none, some(int&<a> number) };
+struct View<lifetime a> {
+  int&<a> number;
+  View(int&<a> number) : number(number) {}
+};
+enum class Deep<lifetime a> { none, view(View<a> view) };
+int read(Maybe& maybe) {
+  switch (maybe) {
+  case Maybe::some(auto& number): return number;
+  case Maybe::none: return 100;
+  }
+}
+int read_deep(Deep& deep) {
+  switch (deep) {
+  case Deep::view(auto& view): return view.number;
+  case Deep::none: return 100;
+  }
+}
+int run<F>(F action) { return action(); }
+int main() {
+  mut int owner = 4;
+  Maybe<_> maybe = Maybe<_>::some(owner);
+  auto named = [&maybe]() -> int { return read(maybe); };
+  owner = 5;
+  return named() - 4;
+}

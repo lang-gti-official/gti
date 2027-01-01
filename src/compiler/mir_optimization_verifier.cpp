@@ -33,10 +33,28 @@ verifyMirOptimizationCoherence(const MirProgram &source,
 MirVerificationResult mir_detail::verifyVerifiedMirOptimizationCoherence(
     const MirProgram &source, const MirProgram &optimized,
     const std::vector<MirTransformRecord> &records, bool sourceVerified,
-    bool optimizedVerified) {
+    bool optimizedVerified, const NativeBorrowVerification *native) {
   MirVerificationResult result;
+  // Caller check hints cannot grant the missing native authority.
+  if ((native && (!source.requiresNativeBorrowProof() ||
+                  !optimized.requiresNativeBorrowProof())) ||
+      (!native && (source.requiresNativeBorrowProof() ||
+                   optimized.requiresNativeBorrowProof()))) {
+    result.errors.push_back(
+        {.message =
+             "optimization coherence requires native borrow proof authority"});
+    return result;
+  }
+  // Hints are ordinary receipts, not native contextual validation.
+  if (native) {
+    sourceVerified = false;
+    optimizedVerified = false;
+  }
   if (!sourceVerified) {
-    const MirVerificationResult sourceVerification = verifyMirProgram(source);
+    const MirVerificationResult sourceVerification =
+        native ? verifyMirProgramWithVerifiedBodies(source, nullptr, nullptr,
+                                                    native)
+               : verifyMirProgram(source);
     if (!sourceVerification.valid()) {
       return sourceVerification;
     }
@@ -48,7 +66,8 @@ MirVerificationResult mir_detail::verifyVerifiedMirOptimizationCoherence(
     // Replay is about to construct its own full candidate. Verify the output
     // here without retaining another whole-program copy alongside it.
     const MirVerificationResult optimizedVerification =
-        mir_detail::verifyMirProgramWithVerifiedBodies(optimized, nullptr);
+        mir_detail::verifyMirProgramWithVerifiedBodies(optimized, nullptr,
+                                                       nullptr, native);
     if (!optimizedVerification.valid()) {
       return optimizedVerification;
     }
@@ -105,7 +124,7 @@ MirVerificationResult mir_detail::verifyVerifiedMirOptimizationCoherence(
     const bool optimizedChecked = optimizedVerified || optimized != source;
     return verifyVerifiedMirOptimizationCoherence(
         lowered, optimized, otherRecords,
-        optimizedChecked && lowered == optimized, optimizedChecked);
+        optimizedChecked && lowered == optimized, optimizedChecked, native);
   }
 
   if (!std::is_sorted(records.begin(), records.end(), mirTransformRecordLess)) {
@@ -153,8 +172,8 @@ MirVerificationResult mir_detail::verifyVerifiedMirOptimizationCoherence(
     // the shared cache can evict the verified output before it is emitted.
     return candidate == source || candidate == optimized
                ? MirVerificationResult{}
-               : mir_detail::verifyMirProgramWithVerifiedBodies(candidate,
-                                                                nullptr);
+               : mir_detail::verifyMirProgramWithVerifiedBodies(
+                     candidate, nullptr, nullptr, native);
   };
   for (const MirBodyAddress address : enumerateMirBodyAddresses(source)) {
     const MirBody *sourceBody = findMirBody(source, address);
@@ -317,7 +336,7 @@ MirVerificationResult mir_detail::verifyVerifiedMirOptimizationCoherence(
     const MirBody before = *body;
     const MirPlace *place = before.findPlace(placeRecord.place);
     const std::optional<MirScalarPromotionRewrite> rewrite =
-        rewriteMirScalarPlace(*body, placeRecord.place);
+        rewriteMirScalarPlace(*body, placeRecord.place, &candidate);
     std::vector<MirInstructionId> relatedInstructions;
     if (rewrite) {
       relatedInstructions = rewrite->replacedInstructions;
@@ -796,8 +815,9 @@ MirVerificationResult mir_detail::verifyVerifiedMirOptimizationCoherence(
     }
     MirBody *body = findMirBody(candidate, record.body);
     const std::optional<MirUnreachableBlockRewrite> rewrite =
-        body == nullptr ? std::nullopt
-                        : rewriteMirUnreachableBlock(*body, record.block);
+        body == nullptr
+            ? std::nullopt
+            : rewriteMirUnreachableBlock(*body, record.block, &candidate);
     if (!rewrite) {
       reject(record.body,
              "unreachable-block record names a block that canonical CFG "

@@ -1,0 +1,15 @@
+// One type has to be that of the text and what the callable takes. Text that is
+// always there has a lifetime, and `f` has to stay a callable for each one.
+//! use: a callable for one lifetime where each call chooses
+import std.functional;
+import std.string;
+void run<T>(T value, mut std::function<void(T)>& f) { f(value); }
+int use(mut std::function<void(std::string_view)>& f) {
+  run("text", f);
+  return 0;
+}
+void show(std::string_view text) {}
+int main() {
+  mut std::function<void(std::string_view)> f{show};
+  return use(f);
+}

@@ -1,0 +1,38 @@
+// The list with the object ends after the text.
+//! main: the end of its storage
+import std.string;
+import std.string_view;
+import std.vector;
+
+mut int seen = 0;
+class Base<lifetime a> {
+public:
+  std::string_view<a> v;
+  Base(std::string_view<a> v) : v(v) {}
+  virtual int go() {
+    return 0;
+  }
+  ~Base() {
+    seen = this.v.size() > 0u64 ? 1 : 2;
+  }
+};
+
+class Derived<lifetime a> : public Base<a> {
+public:
+  Derived(std::string_view<a> v) : Base<a>(v) {}
+  int go() override {
+    return 1;
+  }
+};
+
+class Third<lifetime a> : public Derived<a> {
+public:
+  Third(std::string_view<a> v) : Derived<a>(v) {}
+};
+
+int main() {
+  mut std::vector<Third<_>> late{};
+  std::string t{"a text that is long enough to live on the heap"};
+  late.push_back(Third<_>(t.view()));
+  return 0;
+}

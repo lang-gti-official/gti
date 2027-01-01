@@ -1,0 +1,6 @@
+// Members of a union share their memory: the other one changes in a loop.
+//! main: an assignment
+import std.string;
+import std.vector;
+union Number { mut int whole; mut uint32_t bits; };
+int main(int argc, std::vector<std::string> argv) { mut Number n{}; unsafe { n.whole = 1; int& k = n.whole; mut int i = 0; while (i < argc) { n.bits = 2u32; i = i + 1; } return k - 1; } }

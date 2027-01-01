@@ -1,0 +1,19 @@
+// #1565: The result borrows the argument that the alias names, so the other one may change.
+class Both<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Both(int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+using Flip<lifetime a, lifetime b> = Both<b, a>;
+Flip<a, b> make<lifetime a, lifetime b>(int&<a> left, int&<b> right) {
+  return Both<_, _>(right, left);
+}
+int&<a> first<lifetime a, lifetime b>(Both<a, b> both) { return both.first; }
+int main() {
+  mut int left = 1;
+  int right = 1;
+  int& r = first(make(left, right));
+  left = 7;
+  return r - 1;
+}

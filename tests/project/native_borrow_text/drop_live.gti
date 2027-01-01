@@ -1,0 +1,10 @@
+// Native text retention: drop live.
+import std.string;
+class Named {
+  std::string_view name;
+public:
+  Named(std::string& owner) : name(owner.view()) {}
+  ~Named(){auto observed=this.name.size();}
+  uint64_t size() { return this.name.size(); }
+};
+int main(){mut std::string text{"abc"};Named named{text};return named.size()==3u64?0:1;}

@@ -1,0 +1,130 @@
+import std.memory;
+import std.simd;
+import std.array;
+import std.functional;
+import std.span;
+import std.paired_span;
+import std.experimental.optional;
+import std.string;
+
+using size_t = uint64_t;
+
+int storage() {
+  mut int n = 0;
+  std::allocator a{};
+  mut auto s = a.try_storage<int>(size_t(4)).value();
+  s.construct(size_t(0), 3);
+  mut auto t = a.try_storage<int>(size_t(4)).value();
+  s.relocate_to(t, size_t(1));
+  { mut auto i = t.begin_mut(); *i += 1; }
+  { auto e = t.end_mut(); }
+  for (mut auto i = t.cbegin(); i != t.cend(); ++i) { n += *i; }
+  for (mut auto i = t.crbegin(); i != t.crend(); ++i) { n += *i; }
+  return n;
+}
+
+int pool_ways() {
+  mut int n = 0;
+  mut auto p = std::try_make_pool<int>(size_t(4)).value();
+  for (mut auto i = p.cbegin(); i != p.cend(); ++i) { n += *i; }
+  for (mut auto i = p.crbegin(); i != p.crend(); ++i) { n += *i; }
+  { mut auto i = p.begin_mut(); }
+  { auto e = p.end_mut(); }
+  { mut auto i = p.rbegin_mut(); }
+  { auto e = p.rend_mut(); }
+  return n;
+}
+
+int lanes() {
+  mut int n = 0;
+  mut std::simd<float, 4> s{1.0f32};
+  std::array<float, 4> from{};
+  mut std::array<float, 4> to{};
+  s.copy_from(from, size_t(0));
+  s.copy_to(to, size_t(0));
+  n += int(to[1]);
+  return n;
+}
+
+int mask_ways() {
+  mut int n = 0;
+  bool lanes[4] = {true, false, true, false};
+  mut std::simd_mask<4> m{lanes};
+  for (mut auto i = m.cbegin(); i != m.cend(); ++i) { n += *i ? 1 : 0; }
+  for (mut auto i = m.crbegin(); i != m.crend(); ++i) { n += *i ? 1 : 0; }
+  { mut auto i = m.begin_mut(); *i = true; }
+  { auto e = m.end_mut(); }
+  { mut auto i = m.rbegin_mut(); *i = true; }
+  { auto e = m.rend_mut(); }
+  return n;
+}
+
+int mask_loop() {
+  mut int n = 0;
+  bool lanes[4] = {true, false, true, false};
+  std::simd_mask<4> m{lanes};
+  for (bool lane : m) { n += lane ? 1 : 0; }
+  std::simd_mask<4> o = (m & m) | (m ^ m);
+  n += int(o.count());
+  return n;
+}
+
+int pairs_of_spans() {
+  mut int n = 0;
+  std::array<int, 2> a{};
+  std::array<int, 2> b{};
+  auto x = a.as_span();
+  auto y = b.as_span();
+  std::paired_span<int, int> p{x, y};
+  n += p.empty() ? 0 : 1;
+  for (mut auto i = p.cbegin(); i != p.cend(); ++i) { n += 1; }
+  for (mut auto i = p.crbegin(); i != p.crend(); ++i) { n += 1; }
+  return n;
+}
+
+int once() {
+  mut int n = 0;
+  std::invoke_once([]() -> void {});
+  n += 1;
+  return n;
+}
+
+int by_reference_moved() {
+  mut int n = 0;
+  mut std::move_only_function<mut int&(mut int&) mut> f{[](mut int& x) -> mut int& { return x; }};
+  mut int k = 1;
+  f(k) = 2;
+  n += k;
+  return n;
+}
+
+int transferred() {
+  mut int n = 0;
+  mut std::transfer_function<int(int) &&> f{[](int x) -> int { return x; }};
+  n += std::move(f)(1);
+  return n;
+}
+
+int optional_text() {
+  mut int n = 0;
+  std::experimental::optional<int> o{1};
+  n += *o + o.value_or(2);
+  auto c = o.clone();
+  n += c.value();
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += storage();
+  sum += pool_ways();
+  sum += lanes();
+  sum += mask_ways();
+  sum += mask_loop();
+  sum += pairs_of_spans();
+  sum += once();
+  sum += by_reference_moved();
+  sum += transferred();
+  sum += optional_text();
+  return sum >= 0 ? 0 : 1;
+}

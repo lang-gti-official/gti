@@ -1,0 +1,5 @@
+int run<F>(F& f) { return f(1); }
+int next(int v) { return v + 1; }
+int main() {
+  return run(next) - 2;
+}

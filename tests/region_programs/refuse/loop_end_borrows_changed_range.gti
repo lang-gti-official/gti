@@ -1,0 +1,21 @@
+// The end marker of a loop borrows the range that the loop changes.
+//! main: a borrow
+import std.vector;
+struct End<lifetime a> { std::vector<int>&<a> all; End(std::vector<int>&<a> all) : all(all) {} };
+class Walk<lifetime a> {
+  mut std::vector<int>&<a> all; mut uint64_t at = 0u64;
+public:
+  Walk(mut std::vector<int>&<a> all) : all(all) {}
+  bool operator!=(End<_>& end) { return this.at < end.all.size(); }
+  void operator++() mut { this.all.clear(); this.at = this.at + 1u64; }
+  mut int& operator*() mut { return this.all[this.at]; }
+  int& operator*() { return this.all[this.at]; }
+};
+class Range {
+  mut std::vector<int> all{};
+public:
+  Range() { this.all.push_back(1); }
+  Walk<_> begin_mut() mut { return Walk<_>(this.all); }
+  End<_> end() { return End<_>(this.all); }
+};
+int main() { mut Range r{}; for (mut auto& v : r) { v = 2; } return 0; }

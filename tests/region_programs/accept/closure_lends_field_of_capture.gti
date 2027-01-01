@@ -1,0 +1,61 @@
+// A closure lends a field that holds a borrow, of an object it captured.
+//! native
+class Box<lifetime a> {
+public:
+  int&<a> v;
+  Box(int&<a> v) : v(v) {}
+};
+class Keep<lifetime a> {
+public:
+  mut Box<a> box;
+  mut int k;
+  Keep(Box<a> box) : box(box), k(1) {}
+};
+int read(Box<_>& box) { return box.v; }
+Box<a>&<b> same<lifetime a, lifetime b>(Box<a>&<b> box) { return box; }
+void set<lifetime a>(mut Box<a>& box, Box<a> other) { box = other; }
+class Out<lifetime a> {
+public:
+  Keep<a> keep;
+  Out(Keep<a> keep) : keep(keep) {}
+  int go() {
+    auto call = [&this]() -> int { return read(this.keep.box); };
+    return call();
+  }
+};
+int add(Box<_>& a, mut int& b) {
+  b = 4;
+  return a.v + b;
+}
+int by_parameter(Keep<_>& keep) {
+  auto call = [&keep]() -> int { return read(keep.box) + same(keep.box).v; };
+  return call();
+}
+int main() {
+  int number = 7;
+  int three = 3;
+  mut Keep<_> keep{Box<_>(number)};
+  Out<_> out{keep};
+  auto deep = [&out]() -> int {
+    mut int sum = 0;
+    for (mut int i = 0; i < 2; i = i + 1) { sum = sum + read(out.keep.box); }
+    return sum;
+  };
+  if (deep() != 14 || out.go() != 7 || by_parameter(keep) != 14) { return 1; }
+  {
+    // Another field may change while the result borrows from this one.
+    mut auto other_field = [mut &keep]() -> int {
+      Box<_>& kept = same(keep.box);
+      keep.k = 5;
+      return kept.v + keep.k + add(keep.box, keep.k);
+    };
+    if (other_field() != 23) { return 2; }
+  }
+  Box<_> other{three};
+  mut auto sets = [mut &keep, other]() -> int {
+    set(keep.box, other);
+    set(keep.box, other);
+    return read(keep.box);
+  };
+  return sets() - 3;
+}

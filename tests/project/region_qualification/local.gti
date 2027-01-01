@@ -1,0 +1,6 @@
+// A reporting request cannot suppress the ordinary local escape error.
+int& local() {
+  int value = 7;
+  return value;
+}
+int main() { return 0; }

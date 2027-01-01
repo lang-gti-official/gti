@@ -1,0 +1,65 @@
+// Each call through the callable chooses its own lifetimes, so what one call
+// borrows is free before the next, and a borrow may end between two of them.
+//! native
+import std.functional;
+
+struct Counter {
+  mut int n = 0;
+  Counter() = default;
+};
+struct Page {
+  mut Counter counter{};
+  Page() = default;
+};
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+void twice(mut std::function_ref<mut Counter&(mut Page&) mut> pick, mut Page& page) {
+  pick(page).n = 1;
+  pick(page).n = 2;
+}
+
+int shorter_each_time(mut std::function_ref<void(View<_>) mut> show, int& longer) {
+  {
+    int inner = 2;
+    show(View<_>(inner));
+  }
+  show(View<_>(longer));
+  return 0;
+}
+
+class Passer<T> {
+  mut std::function_ref<void(T) mut> show;
+public:
+  Passer(std::function_ref<void(T) mut> show) : show(std::move(show)) {}
+  void call(T value) mut { this.show(value); }
+};
+
+int main() {
+  mut int calls = 0;
+  mut auto pick = [mut &calls](mut Page& page) -> mut Counter& {
+    calls += 1;
+    return page.counter;
+  };
+  mut Page page{};
+  mut std::function_ref<mut Counter&(mut Page&) mut> view{pick};
+  view(page).n = 1;
+  view(page).n = 2;
+  twice(std::move(view), page);
+
+  mut int sum = 0;
+  mut auto add = [mut &sum](View<_> value) -> void { sum += value.get(); };
+  std::function_ref<void(View<_>) mut> show{add};
+  mut Passer<View<_>> passer = Passer<View<_>>(std::move(show));
+  {
+    int inner = 2;
+    passer.call(View<_>(inner));
+  }
+  int other = 3;
+  passer.call(View<_>(other));
+  return 0;
+}

@@ -1,0 +1,18 @@
+// #1202: The guard has no destructor.
+//@ check-pass
+import std.vector;
+class Guard<lifetime a> {
+public:
+  mut std::vector<int>&<a> owner;
+  Guard(mut std::vector<int>&<a> owner) : owner(owner) {}
+};
+int&<a> f<lifetime a>(mut std::vector<int>&<a> s) {
+  Guard<a> v = Guard<a>(s);
+  return v.owner[0u64];
+}
+int main() {
+  mut std::vector<int> x{};
+  x.push_back(7);
+  int& r = f(x);
+  return r - 7;
+}

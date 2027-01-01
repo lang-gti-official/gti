@@ -1,0 +1,40 @@
+// The type of a constant names a callable that takes any text. No constant holds
+// one, so nothing in it needs a longer lifetime.
+import std.functional;
+import std.string;
+import std.string_view;
+
+using Any = std::function_ptr<void(std::string_view)>;
+
+struct Tag<T> { int n; };
+struct Run<T> {
+  std::string_view text;
+  int n;
+  T same(T call) { return call; }
+};
+struct Link { const Tag<Any>* to = nullptr; };
+struct Holder {
+  static constexpr Tag<Any> tag{.n = 2};
+};
+
+constexpr Tag<Any> tag{.n = 3};
+constexpr Tag<Any> copy = tag;
+constexpr Link link{.to = &tag};
+constexpr Tag<Any> make(int n) { return {.n = n}; }
+constexpr Tag<Any> made = make(4);
+constexpr Run<Any> run{.text = "abc", .n = 1};
+
+void show(std::string_view text) {}
+
+int main() {
+  std::string text = std::string("a text that is long enough for the heap");
+  Any call = run.same(Any(show));
+  call(text.view());
+  std::string_view kept = run.text;
+  mut int pointed = 0;
+  unsafe { pointed = (*link.to).n; }
+  return kept.size() == 3u64 && tag.n == 3 && copy.n == 3 && pointed == 3 &&
+                 made.n == 4 && Holder::tag.n == 2
+             ? 0
+             : 1;
+}

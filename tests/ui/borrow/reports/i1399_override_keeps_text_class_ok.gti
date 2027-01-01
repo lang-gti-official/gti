@@ -1,0 +1,33 @@
+// #1399: The interface names the lifetime, and the text outlives the holder.
+//@ check-pass
+import std.string;
+import std.string_view;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  std::string_view<a> text;
+  View(std::string_view<a> text) : text(text) {}
+};
+
+interface Taker<lifetime a> {
+  void take(View<a> view) mut;
+  bool same();
+};
+
+class Holder<lifetime a> : public Taker<a> {
+  mut std::vector<View<a>> kept{};
+public:
+  Holder() = default;
+  void take(View<a> view) mut override {
+    this.kept.push_back(view);
+  }
+  bool same() override { return this.kept[0u64].text == "a text long enough for the heap, yes"; }
+};
+
+int main() {
+  std::string owner = std::string("a text long enough for the heap, yes");
+  mut Holder<_> holder{};
+  holder.take(View<_>(owner.view()));
+  return holder.same() ? 0 : 1;
+}

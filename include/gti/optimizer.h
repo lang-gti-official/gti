@@ -3,10 +3,12 @@
 #include "gti/constant_evaluator.h"
 #include "gti/hir.h"
 #include "gti/mir.h"
+#include "gti/mir_source.h"
 #include "gti/optimization/report.h"
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -16,6 +18,7 @@
 namespace lang {
 
 class OptimizationResult;
+class NativeRegionProof;
 
 enum class OptimizationLevel {
   O0,
@@ -39,17 +42,39 @@ struct OptimizationRequest {
   TargetInfo target = TargetInfo::host();
   OptimizationOptions options;
   const OptimizationResult *compatibility = nullptr;
+  std::shared_ptr<const NativeRegionProof> nativeProof;
 };
 
-struct OptimizedProgram {
-  // Immutable authority snapshot presented to the optimizer. Backends compare
-  // the optimized program against this source MIR and admit only rewrites
-  // authorized by the controlled MIR editor.
-  MirProgram sourceMir;
+class OptimizedProgram {
+public:
+  OptimizedProgram() = default;
+  explicit OptimizedProgram(MirProgram source)
+      : sourceMir_(std::move(source)) {}
+
+  // Source ownership is shared; mutable optimized MIR and reports are copied.
+  [[nodiscard]] const MirProgram &sourceMir() const {
+    return sourceMir_.program();
+  }
+  [[nodiscard]] std::shared_ptr<const MirProgram> sourceMirOwner() const {
+    return sourceMir_.share();
+  }
+  [[nodiscard]] MirProgram takeSourceMir() && {
+    return std::move(sourceMir_).take();
+  }
+
+  [[nodiscard]] std::shared_ptr<const NativeRegionProof>
+  nativeRegionProof() const {
+    return nativeProof_;
+  }
   MirProgram mir;
   OptimizationReport report;
 
   [[nodiscard]] bool valid() const { return report.valid(); }
+
+private:
+  MirSource sourceMir_;
+  std::shared_ptr<const NativeRegionProof> nativeProof_;
+  friend class OptimizationPipeline;
 };
 
 using IntegerConstant = ConstantInteger;

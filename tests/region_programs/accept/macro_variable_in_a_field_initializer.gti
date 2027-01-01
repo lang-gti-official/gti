@@ -1,0 +1,19 @@
+// The variables of the macro are not fields of the class.
+//! native
+#macro int sum(int expression) {
+  mut int saved = expression;
+  saved += 1;
+  int& alias = saved;
+  return alias + 2;
+}
+
+struct Record {
+  int field = sum!(4);
+
+  Record() = default;
+};
+
+int main() {
+  Record record{};
+  return record.field - 7;
+}

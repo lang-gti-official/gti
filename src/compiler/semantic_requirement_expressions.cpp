@@ -189,6 +189,7 @@ auto SemanticVisitor::Impl::unevaluatedExpressionWorker(
   auto worker = std::make_unique<Impl>(
       target, sourceGraph, false, nullptr, sources, RawPointerAuditMode::Off,
       false, trustedBodies, sourceDebugProfile, compileLimits);
+  worker->nativeBorrowCheck = nativeConstants();
   if (workMetrics != nullptr)
     ++workMetrics->semanticQueryWorkers;
   // The catalog is the bulk of the request session. Once it is sealed, the
@@ -276,6 +277,12 @@ auto SemanticVisitor::Impl::unevaluatedExpressionWorker(
     auto &session = worker->requestSession;
     session.constexprWork.reset();
     session.stagedConstants.reset();
+    if (nativeConstants()) {
+      // Its workers have to share what the lifetime check refused.
+      session.stagedConstants = std::make_shared<StagedConstantResults>();
+      session.stagedConstants->enabled = reuseConstantEvaluations;
+      session.stagedConstants->nativeBorrowCheck = true;
+    }
     session.layoutAssertionWork.reset();
     session.programConcreteEffects.reset();
     session.completeReturnQueries.reset();
@@ -1160,6 +1167,10 @@ auto SemanticVisitor::Impl::constraintPredicateSatisfiedOnce(
   if (type != SemanticType::Bool)
     return reject("A constraint predicate must have exact type 'bool'.");
   auto context = worker->makeConstexprInterpreter();
+  // Without a proof for an open type the question stays open. It is asked again
+  // for each concrete type.
+  context.dispensable =
+      std::ranges::any_of(arguments, containsOpenTypeParameter);
   const auto evaluated =
       worker->evaluateConstexprExpression(*application.predicate, context);
   if (worker->semanticModel.requiresNativeObjectLayout())

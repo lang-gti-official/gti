@@ -1,0 +1,16 @@
+// RFC 0021 LC-3: A method needs the lifetime of its class to outlive that of its argument, and the caller does not say so.
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  Own(int&<a> link) : link(link) {}
+  View<b> get<lifetime b>(int&<b> x) requires outlives<a, b> { return View<_>(x); }
+};
+View<c> use<lifetime a, lifetime c>(Own<a>& o, int&<c> x) {
+  return o.get(x);
+}
+int main() {
+  int n = 1;
+  Own<_> o{n};
+  return use(o, n).value - 1;
+}

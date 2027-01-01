@@ -1,0 +1,32 @@
+// The list from one branch still refers to the view that changes after it.
+//! Cannot assign to storage while an overlapping borrow may still be live
+//! native
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Ref<lifetime a, lifetime b> {
+  View<b>&<a> item;
+public:
+  Ref(View<b>&<a> item) : item(item) {}
+  int get() { return this.item.get(); }
+};
+void keep(mut std::vector<Ref>& out, View& x) {
+  out.push_back(Ref<_, _>(x));
+}
+int run(bool first) {
+  int one = 1;
+  int two = 2;
+  mut View<_> v = View<_>(one);
+  mut std::vector<Ref<_, _>> out{};
+  if (first) {
+    keep(out, v);
+  }
+  v = View<_>(two);
+  return out[0u64].get();
+}
+
+int main() { return run(true); }

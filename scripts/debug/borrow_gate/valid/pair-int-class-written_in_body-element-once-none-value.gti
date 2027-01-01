@@ -1,0 +1,32 @@
+// pair int/class/written_in_body.element/once/none/value
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+import std.utility;
+import std.vector;
+
+bool yes() { return true; }
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+int read(View& c) { return c.value; }
+class Look<lifetime a> {
+public:
+  int&<a> n;
+  Look(int&<a> n) : n(n) {}
+};
+T same<T>(T x) { return std::move(x); }
+void write<lifetime a, lifetime b>(Look<a> y) {
+  mut std::vector<Look<a>> q{};
+  q.push_back(y);
+}
+
+int main() {
+  mut int p = 1;
+  mut int o = 1;
+  View<_> out = View<_>(o);
+  int seen = read(out);
+  return seen - 1;
+}

@@ -1,0 +1,26 @@
+// #1433: The constructor of a view has an unrelated `unsafe` block, and the view is a field of an object behind an interface that outlives the owner.
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+extern "C" { void free(void* p); }
+class View<lifetime a> {
+public:
+  std::string_view<a> text;
+  View(std::string_view<a> text) : text(text) { unsafe { free(nullptr); } }
+};
+interface Look<lifetime a> { bool same(); };
+class Plain<lifetime a> : public Look<a> {
+  View<a> seen;
+public:
+  Plain(View<a> seen) : seen(seen) {}
+  bool same() override { return this.seen.text == "a heap allocated owner of the text"; }
+};
+int main() {
+  mut std::vector<std::unique_ptr<Look<_>>> out{};
+  {
+    std::string owner{"a heap allocated owner of the text"};
+    out.push_back(std::upcast_unique<Look<_>, Plain<_>>(std::make_unique<Plain<_>>(View<_>(owner.view()))));
+  }
+  return out[0u64]->same() ? 0 : 1;
+}

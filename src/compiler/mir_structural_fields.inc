@@ -154,6 +154,7 @@ MIR_LABELED_RECORD(MirFullExpression, MIR_FULL_EXPRESSION_MEMBERS)
       designatedOrdinal, retainedOwnerPlace, defaultArgument,                 \
       preparedParameterDrop,                                                  \
       successResultDrop, successResultDestination, unsafeOperation,            \
+      vouchedForeignCall,                                                      \
       rawMemoryAccess, result, destination, receiver, operands,                \
       parameterTypes, closureCaptureTypes, closureCaptureModes, loan,          \
       borrowOrigin, borrowArgument, borrowAccess, borrowArguments,             \
@@ -494,9 +495,10 @@ MIR_RECEIPT_FIELDS(TargetInfo::RuntimeCapabilities, threads)
 MIR_RECEIPT_FIELDS(TargetTypeLayout, sizeBytes, abiAlignmentBytes,
                    preferredAlignmentBytes)
 MIR_RECEIPT_FIELDS(FailureArtifactIdentity, bytes)
-MIR_RECEIPT_FIELDS(FailureSourceDescriptor, sourceUnit, logicalName)
-MIR_RECEIPT_FIELDS(FailureSiteDescriptor, id, logicalSource, line, start, end,
-                   outcomes)
+MIR_RECEIPT_FIELDS(FailureSourceDescriptor, sourceUnit, logicalName,
+                   packageName)
+MIR_RECEIPT_FIELDS(FailureSiteDescriptor, id, logicalSource, packageSource,
+                   line, start, end, outcomes)
 MIR_RECEIPT_FIELDS(FailureOriginAssignment, sourceUnit, start, end, line,
                    outcomes, site)
 MIR_RECEIPT_FIELDS(CallerLocationAssignment, origin, site)

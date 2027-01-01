@@ -1,0 +1,11 @@
+// Default arguments that need each other without a circle are evaluated (#1623).
+//@ run-pass
+constexpr int three(int x = 3) { return x; }
+constexpr int next(int x = three()) { return x + three(1); }
+class Made {
+public:
+  int value;
+  constexpr Made(int x = next()) : value(x) {}
+};
+constexpr int all = next() + Made().value;
+int main() { return all - 8; }

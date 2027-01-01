@@ -1,44 +1,84 @@
 // Restore a checked macro in a new process and expand fresh inputs. Changed helpers and corrupt artifacts require a rebuild.
+// What a later build reuses is the subject. A build that enforces the lifetime
+// check reuses none of it, so the earlier checker makes these builds. The other
+// one makes the same program after each edit.
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --verbose
 ? 15
 !stderr: compiled procedural macro programs
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 15
+env GTI_NATIVE_BORROW_CHECK=0
 // An unchanged invocation can reuse its finished expansion.
 $ python3 edit.py caller
 $ gti run --verbose
 ? 16
 stderr: reused 1 dependency macro expansion
 !stderr: compiled procedural macro programs
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 16
+env GTI_NATIVE_BORROW_CHECK=0
 // Fresh input must restore the program because no saved expansion matches.
 $ python3 edit.py tokens
 $ gti run --verbose
 ? 10
 stderr: compiled procedural macro programs
 !stderr: dependency macro expansion
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 10
+env GTI_NATIVE_BORROW_CHECK=0
 // Change the input again while damaging the program's actual cache file.
 $ python3 edit.py damage
 $ gti run --verbose
 ? 12
 !stderr: compiled procedural macro programs
 !stderr: dependency macro expansion
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 12
+env GTI_NATIVE_BORROW_CHECK=0
 $ python3 edit.py occupied
 $ gti run --verbose
 ? 14
 !stderr: compiled procedural macro programs
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 14
+env GTI_NATIVE_BORROW_CHECK=0
 $ python3 edit.py alternate
 $ gti run --verbose
 ? 13
 stderr: compiled procedural macro programs
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 13
+env GTI_NATIVE_BORROW_CHECK=0
 $ python3 edit.py damage-alternate
 $ gti run --verbose
 ? 15
 !stderr: compiled procedural macro programs
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 15
+env GTI_NATIVE_BORROW_CHECK=0
 $ python3 edit.py helper
 $ gti run --verbose
 ? 34
 !stderr: compiled procedural macro programs
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 34
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --no-cache
 ? 34
 $ python3 edit.py borrow
+$ gti build
+? 65
+stderr: error[GTI-S2017]
+env GTI_NATIVE_BORROW_CHECK=1
 $ gti build
 ? 65
 stderr: error[GTI-S2017]

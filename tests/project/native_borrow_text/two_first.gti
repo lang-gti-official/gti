@@ -1,0 +1,6 @@
+// Native text retention: two first.
+import std.string;
+class Pair { std::string_view first; std::string_view second; public:
+Pair(std::string& x,std::string& y):first(x.view()),second(y.view()){}
+uint64_t size(){return this.first.size()+this.second.size();}
+}; int main(){mut std::string x{"a"};mut std::string y{"bc"};mut std::string other{"other"};Pair kept{x,y};x.clear();return kept.size()==3u64?0:1;}

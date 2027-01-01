@@ -1,0 +1,14 @@
+// The closure keeps `n` lent on a path that the constant doesn't take.
+//! Cannot assign to storage while an overlapping borrow
+//! native
+constexpr int go(bool now) {
+  if (now)
+    return 4;
+  mut int n = 1;
+  auto read = [&n]() { return n; };
+  n = 2;
+  return read();
+}
+static_assert(go(true) == 4);
+
+int main() { return 0; }

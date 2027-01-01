@@ -253,6 +253,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   instanceAnalysisActive = false;
   instanceBaseModel = nullptr;
   reanalysisBase = nullptr;
+  reanalysisKey = nullptr;
   currentFunctionDeclaration = nullptr;
   currentConstructorDeclaration = nullptr;
   currentProgramEffectOwner = {};
@@ -264,6 +265,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
   requestSession.stagedConstants->instances = constantInstances;
+  requestSession.stagedConstants->nativeBorrowCheck = nativeBorrowCheck;
   requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
   requestSession.stagedConstants->proceduralVerificationCache =
       proceduralVerificationCache;
@@ -369,6 +371,7 @@ auto SemanticVisitor::Impl::check(const Program &program) -> bool {
   // concrete requests that follow stage against the completed model.
   stagedWorker = {};
   lateDemandReady = trustedBodies == TrustedBodyAnalysis::Reachable;
+  settleConstantRefusals();
   settleOmittedRefusals();
   return !hadError();
 }
@@ -424,7 +427,8 @@ auto SemanticVisitor::Impl::registerDeclarations(const StmtList &declarations)
   genericDefaultConstants.clear();
   registerFunctionGenericParameters(declarations, {}, false);
   throwIfCancelled();
-  genericDefaultConstants.clear();
+  // The constants recorded here stay known: signatures and their schemes are
+  // resolved before the bindings are evaluated.
   // Neither this nor the steps after the classes' members are known change what
   // a type is.
   const auto rememberTypes = [&] {
@@ -567,6 +571,7 @@ auto SemanticVisitor::Impl::check(const Expr &expr) -> bool {
   analyze(expr);
   endScope();
   semanticModel.finalizeOccurrences();
+  settleConstantRefusals();
   settleOmittedRefusals();
   return !hadError();
 }
@@ -835,7 +840,7 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
     }
   semanticModel.record(*function->declaration, std::move(concreteFunction));
   function->bodyDeclaration()->accept(*this);
-  validateDefaultArgumentCycles();
+  validateDefaultArgumentCycles(false);
   finalizeOwnerlessTextContracts();
   finalizeTextDependentValues();
   finalizeRawBorrowContracts();
@@ -923,7 +928,7 @@ auto SemanticVisitor::Impl::analyzeConstructorInstance(
       constructor->owner, classTypeArguments, classValueArguments);
   beginAssertionTracking();
   constructor->declaration->accept(*this);
-  validateDefaultArgumentCycles();
+  validateDefaultArgumentCycles(false);
   semanticModel.finalizeCallableArguments();
   endAssertionTracking(ownerRejected);
   finishClassInstanceContext();
@@ -2443,8 +2448,16 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
   for (const Parameter &parameter : stmt.parameters()) {
     const bool previousAllowPack = allowPackTypeReference;
     allowPackTypeReference = true;
-    if (!checked)
+    if (!checked) {
+      const std::size_t before = diagnostics.size();
       validateType(parameter.type);
+      const auto index =
+          static_cast<std::size_t>(&parameter - stmt.parameters().data());
+      if (constructorInfo && diagnostics.size() == before &&
+          index < constructorInfo->parameterTypes.size())
+        validateSignatureConstants(parameter.type, typeOf(parameter),
+                                   constructorInfo->parameterTypes[index]);
+    }
     allowPackTypeReference = previousAllowPack;
     const SemanticType declaredType = parameterBindingType(parameter);
     const SemanticType parameterType =
@@ -3939,6 +3952,18 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
       }
       continue;
     }
+    if (attribute.lexeme == "destroys_only") {
+      const SourceUnit *unit =
+          sourceGraph ? sourceGraph->findUnit(currentSourceUnit) : nullptr;
+      if (unit == nullptr ||
+          (!unit->prelude && unit->role != SourceUnitRole::StandardLibrary))
+        reportContract(attribute, "[[destroys_only(...)]] is reserved for the "
+                                  "standard library.");
+      else if (!stmt.destroysOnlyParameter())
+        reportContract(attribute, "[[destroys_only(...)]] must name a type "
+                                  "parameter of this function.");
+      continue;
+    }
     if (attribute.lexeme == "test") {
       if (contract.argument) {
         const auto &label = std::get<std::string>(contract.argument->literal);
@@ -4051,8 +4076,14 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
       stmt.isProceduralMacro() || stmt.isConstexpr() ||
       (functionInfo && syntaxIntrinsic(functionInfo->intrinsic));
   const bool checked = declarationChecked(stmt.name());
-  if (!checked)
+  if (!checked) {
+    const std::size_t before = diagnostics.size();
     validateType(stmt.returnType());
+    if (functionInfo && diagnostics.size() == before)
+      validateSignatureConstants(
+          stmt.returnType(), typeOf(stmt.returnType(), stmt.returnMutability()),
+          functionInfo->returnType);
+  }
   allowProceduralSyntaxType = enclosingProceduralSyntaxType;
   allowPackTypeReference = enclosingPackTypeReference;
   const bool methodDeclaration = currentClass && functionDepth == 0;
@@ -4196,8 +4227,16 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     allowProceduralSyntaxType =
         stmt.isProceduralMacro() || stmt.isConstexpr() ||
         (functionInfo && syntaxIntrinsic(functionInfo->intrinsic));
-    if (!checked)
+    if (!checked) {
+      const std::size_t before = diagnostics.size();
       validateType(parameter.type);
+      const auto index =
+          static_cast<std::size_t>(&parameter - stmt.parameters().data());
+      if (functionInfo && diagnostics.size() == before &&
+          index < functionInfo->parameterTypes.size())
+        validateSignatureConstants(parameter.type, typeOf(parameter),
+                                   functionInfo->parameterTypes[index]);
+    }
     allowProceduralSyntaxType = enclosingParameterProceduralSyntaxType;
     allowPackTypeReference = enclosingParameterPackTypeReference;
     if (!intrinsicDeclaration && !checked) {
@@ -7438,6 +7477,23 @@ auto SemanticVisitor::Impl::analyzeSwitchStatement(const SwitchStmt &stmt)
                 enumeration->enumerators.end(), [&](const auto &candidate) {
                   return candidate.variantIndex == pattern.variantIndex;
                 });
+            const auto stored = [&](const auto &candidate, std::size_t index) {
+              return substituteType(candidate.payloadTypes[index],
+                                    enumSubstitution(pattern.type));
+            };
+            carrier->selectedOnlySharedReference =
+                stored(*variant, payload.payloadIndex).referenceAccess ==
+                    AccessMode::ReadOnly &&
+                std::ranges::all_of(
+                    enumeration->enumerators, [&](const auto &candidate) {
+                      for (std::size_t index = 0;
+                           index < candidate.payloadTypes.size(); ++index)
+                        if ((candidate.variantIndex != pattern.variantIndex ||
+                             index != payload.payloadIndex) &&
+                            containsBorrowedState(stored(candidate, index)))
+                          return false;
+                      return true;
+                    });
             const bool reborrow = payload.extractionKind ==
                                   PayloadExtractionKind::ReborrowReference;
             if (reborrow)
@@ -8329,10 +8385,20 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
       ++suppressLoanPlaceAccessDepth;
       ++programStoragePlaceUseDepth;
     }
+    // A designated construction that omits a field expands its default there.
+    const Expr *enclosingDefaultRoot = currentDefaultArgumentRoot;
+    if (instanceField && stmt.initializer()) {
+      currentDefaultArgumentRoot = stmt.initializer().get();
+      defaultArgumentSyntax.insert_or_assign(
+          currentDefaultArgumentRoot,
+          RequestSessionState::DefaultSyntax{.location = stmt.name(),
+                                             .field = true});
+    }
     // Constant and synthesized range-element bindings keep exact types.
     initializerType =
         analyzeInitializer(initializer, declaredType, true,
                            !stmt.isConstexpr() && !stmt.isRangeBinding());
+    currentDefaultArgumentRoot = enclosingDefaultRoot;
     if (declaredType.kind == SemanticType::Reference &&
         declaredType.referenceAccess == AccessMode::Mutable) {
       recordMutableBindingUse(initializer);
@@ -8387,6 +8453,20 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
     BindingInfo updated = *semanticModel.findBinding(stmt);
     updated.traits = *dependentValueTraits;
     semanticModel.record(stmt, std::move(updated));
+  }
+  // Only the native check follows what a static field borrows from a global.
+  // Without it a mutable global could be replaced while the field is read.
+  if (bindingKind == SemanticBindingKind::StaticField && !nativeConstants() &&
+      (ownerDependentText || ownerDependentValue) && !stmt.isThreadLocal() &&
+      classInfo(*currentClass).genericParameters.empty()) {
+    Diagnostic diagnostic = makeDiagnostic(
+        "GTI-S2045", DiagnosticPhase::Semantics, stmt.name(),
+        "A static field cannot be initialized with text that is borrowed "
+        "from another value yet.");
+    diagnostic.hints.emplace_back(
+        "Make the field an owning std::string, or declare a view of a global "
+        "as a global of the namespace.");
+    diagnostics.emplace_back(std::move(diagnostic));
   }
 
   // A contextual construction or conversion is a fresh value of the declared
@@ -11684,6 +11764,7 @@ auto SemanticVisitor::Impl::analyzeDesignatedInitializer(
                "GTI-S2091");
         valid = false;
       } else {
+        recordDefaultArgumentDependencies(std::span(&inputs[index], 1));
         const SemanticType actual = semanticModel.typeOf(*inputs[index]);
         if (owner->storedReference)
           arguments[index] = {.type = actual,
@@ -12544,7 +12625,10 @@ auto SemanticVisitor::Impl::visitIndexSetExpr(const IndexSet &expr) -> void {
     return;
   }
   if (!simpleAssignment && !overloadedMutation) {
+    // An element behind a raw pointer is a raw access already, which also
+    // selects its place. One expression has one unsafe operation.
     if (elementType.kind == SemanticType::RawPointer &&
+        objectType.kind != SemanticType::RawPointer &&
         (expr.oper().kind == TokenKind::PLUS_EQUAL ||
          expr.oper().kind == TokenKind::MINUS_EQUAL) &&
         isInteger(valueType) && elementType.arguments.size() == 1 &&
@@ -13569,6 +13653,17 @@ auto SemanticVisitor::Impl::checkLambda(
   const bool capturedTextResult =
       lambdaCapturedText && (returnType.kind == SemanticType::StringView ||
                              returnType.kind == SemanticType::CString);
+  std::optional<LambdaInfo::Place> place;
+  if (!currentFunctionDeclaration && !currentConstructorDeclaration &&
+      !currentClass &&
+      std::ranges::all_of(typeParameterScopes,
+                          [](const auto &scope) { return scope.empty(); }) &&
+      std::ranges::all_of(valueParameterScopes,
+                          [](const auto &scope) { return scope.empty(); }) &&
+      std::ranges::all_of(typePackScopes,
+                          [](const auto &scope) { return scope.empty(); }))
+    place = {.sourceUnit = currentSourceUnit,
+             .namespaceScope = currentNamespace};
   semanticModel.record(
       expr,
       LambdaInfo{
@@ -13579,6 +13674,8 @@ auto SemanticVisitor::Impl::checkLambda(
           .environmentType =
               environment ? std::optional{environment->type} : std::nullopt,
           .lexicalFunction = currentFunctionDeclaration,
+          .lexicalConstructor = currentConstructorDeclaration,
+          .place = std::move(place),
           .declaration = &expr,
           .type = currentType,
           .ownerClass = currentClass.value_or(0),
@@ -16032,7 +16129,8 @@ auto SemanticVisitor::Impl::recordDefaultArgumentDependencies(
   }
 }
 
-auto SemanticVisitor::Impl::validateDefaultArgumentCycles() -> void {
+auto SemanticVisitor::Impl::validateDefaultArgumentCycles(
+    bool reportFieldDefaults) -> void {
   enum class VisitState { Unvisited, Active, Complete };
   std::unordered_map<const Expr *, VisitState> states;
   std::vector<const Expr *> stack;
@@ -16061,32 +16159,50 @@ auto SemanticVisitor::Impl::validateDefaultArgumentCycles() -> void {
           continue;
         }
         std::vector<const Expr *> cycle(first, stack.end());
+        const bool fields = std::ranges::any_of(cycle, [&](const Expr *node) {
+          return defaultArgumentSyntax.at(node).field;
+        });
+        if (fields && !reportFieldDefaults)
+          continue;
         for (const Expr *node : cycle) {
           reportedDefaultArgumentCycles.insert(node);
         }
-        const ParameterDefault *primary =
-            defaultArgumentSyntax.at(cycle.front());
+        const auto &primary = defaultArgumentSyntax.at(cycle.front());
         Diagnostic diagnostic = makeDiagnostic(
-            "GTI-S2077", DiagnosticPhase::Semantics, primary->equal,
-            "Default arguments form a recursive expansion cycle.");
+            "GTI-S2077", DiagnosticPhase::Semantics, primary.location,
+            fields ? "Default initializers form a recursive expansion cycle."
+                   : "Default arguments form a recursive expansion cycle.");
         for (std::size_t index = 1; index < cycle.size(); ++index) {
-          const ParameterDefault *syntax =
-              defaultArgumentSyntax.at(cycle[index]);
+          const auto &syntax = defaultArgumentSyntax.at(cycle[index]);
           diagnostic.related.push_back(
-              {tokenSpan(syntax->equal),
-               "This default argument participates in the cycle."});
+              {tokenSpan(syntax.location),
+               syntax.field
+                   ? "The default of this field participates in the cycle."
+                   : "This default argument participates in the cycle."});
         }
         diagnostic.hints.emplace_back(
-            "Break the cycle by supplying an argument in the nested call "
-            "or by moving the shared computation into a non-defaulted "
-            "helper.");
+            fields ? "Break the cycle by initializing the field in the nested "
+                     "initializer or by moving the shared computation into a "
+                     "function."
+                   : "Break the cycle by supplying an argument in the nested "
+                     "call or by moving the shared computation into a "
+                     "non-defaulted helper.");
         diagnostics.emplace_back(std::move(diagnostic));
       }
     }
     stack.pop_back();
     states[root] = VisitState::Complete;
   };
-  for (const auto &[root, _] : defaultArgumentSyntax) {
+  // A cycle is reported at the default that the search meets first. Start in
+  // source order, so that one program always gets the same error.
+  std::vector<std::pair<SourceSpan, const Expr *>> roots;
+  roots.reserve(defaultArgumentSyntax.size());
+  for (const auto &[root, syntax] : defaultArgumentSyntax)
+    roots.emplace_back(tokenSpan(syntax.location), root);
+  std::ranges::sort(roots, {}, [](const auto &entry) {
+    return std::tie(entry.first.source, entry.first.start);
+  });
+  for (const auto &[_, root] : roots) {
     if (states[root] == VisitState::Unvisited) {
       visit(root, visit);
     }
@@ -16128,7 +16244,9 @@ auto SemanticVisitor::Impl::analyzeParameterDefaults(
 
     const ParameterDefault &syntax = *parameter.defaultArgument;
     if (validateDeclarationRules) {
-      defaultArgumentSyntax.insert_or_assign(syntax.expression.get(), &syntax);
+      defaultArgumentSyntax.insert_or_assign(
+          syntax.expression.get(),
+          RequestSessionState::DefaultSyntax{.location = syntax.equal});
     }
     if (validateDeclarationRules && !defaultsPermitted) {
       Diagnostic diagnostic =
@@ -16803,7 +16921,10 @@ auto SemanticVisitor::Impl::evaluateConstexprConstruction(
           "argument.");
     }
     ConstexprEvaluation argument =
-        evaluateConstexprExpression(*argumentExpressions[index], context);
+        index < argumentExpressions.size() - resolved.defaultArguments.size()
+            ? evaluateConstexprExpression(*argumentExpressions[index], context)
+            : evaluateConstexprDefaultArgument(*argumentExpressions[index],
+                                               callSite, context);
     if (!argument) {
       return argument;
     }
@@ -17150,12 +17271,14 @@ auto SemanticVisitor::Impl::describeLimitExhaustion(
 
 auto SemanticVisitor::Impl::evaluateConstexprExpression(
     const Expr &source, ConstexprInterpreter &context) -> ConstexprEvaluation {
+  const ConstantSiteScope site(*this, source);
   const bool outermost = context.expressionRoot == nullptr;
   if (outermost)
     context.expressionRoot = &source;
   ConstexprEvaluation result = evaluateConstexprNode(source, context);
   if (outermost) {
     context.expressionRoot = nullptr;
+    const auto refused = std::exchange(context.refused, {});
     if (std::exchange(context.expressionNeedsMir, false) && !result) {
       // Intermediate borrowed carriers may exist only within one verified
       // execution. Staging the consumer together with its producer keeps
@@ -17167,6 +17290,9 @@ auto SemanticVisitor::Impl::evaluateConstexprExpression(
                                             context)
                          : std::move(*staged);
     }
+    if (!result)
+      for (const auto &one : refused)
+        noteConstantRefusal(one);
   }
   if (result.failure == ConstantEvaluationFailure::ResourceLimit)
     describeLimitExhaustion(result, context);
@@ -17839,6 +17965,25 @@ auto SemanticVisitor::Impl::evaluateConstexprNode(const Expr &source,
                           ConstantEvaluationFailure::UnsupportedExpression);
 }
 
+// Written arguments nest only as deep as the source. A default can call its own
+// function again before any body runs, so its nesting has a limit of its own.
+auto SemanticVisitor::Impl::evaluateConstexprDefaultArgument(
+    const Expr &argument, const Token &callSite, ConstexprInterpreter &context)
+    -> ConstexprEvaluation {
+  if (context.callDepth + context.defaultDepth >=
+      compileLimits.constexprDepth) {
+    recordLimitExhaustion(context, &CompileLimits::constexprDepth);
+    return constexprFailure(
+        callSite, ConstantEvaluationFailure::ResourceLimit,
+        "The constexpr call depth exceeded the compiler limit of " +
+            std::to_string(compileLimits.constexprDepth) + ".");
+  }
+  ++context.defaultDepth;
+  ConstexprEvaluation result = evaluateConstexprExpression(argument, context);
+  --context.defaultDepth;
+  return result;
+}
+
 auto SemanticVisitor::Impl::evaluateConstexprCall(
     const Expr &source, const ResolvedCallInfo &call,
     const Expr *receiverExpression,
@@ -18035,7 +18180,10 @@ auto SemanticVisitor::Impl::evaluateConstexprCall(
           "The resolved constexpr call has a missing default argument.");
     }
     ConstexprEvaluation argument =
-        evaluateConstexprExpression(*argumentExpressions[index], context);
+        index < explicitArguments.size()
+            ? evaluateConstexprExpression(*argumentExpressions[index], context)
+            : evaluateConstexprDefaultArgument(*argumentExpressions[index],
+                                               callSite, context);
     if (!argument) {
       if (declaration->isConsteval() && !argument.genericDependency) {
         argument.detail =

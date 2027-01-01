@@ -1,5 +1,6 @@
 // Constant temporary borrows still require exact publication, lifetime and loan
 // proofs.
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
@@ -14,7 +15,7 @@ int read(Checked& value) { return value.value; }
 int main() { return read(21) - 21; }
 )");
   if (!frontend.canGenerateCode() ||
-      !lang::verifyMirProgram(frontend.mir).valid()) {
+      !gti_test::verifyMir(frontend.mir).valid()) {
     std::cerr << "constant temporary fixture did not produce valid MIR\n";
     return 1;
   }
@@ -48,7 +49,7 @@ int main() { return read(21) - 21; }
         }
       }
     }
-    if (!changed || lang::verifyMirProgram(forged).valid()) {
+    if (!changed || gti_test::verifyMir(forged).valid()) {
       std::cerr << "constant temporary forgery accepted: " << mutation << '\n';
       return 1;
     }

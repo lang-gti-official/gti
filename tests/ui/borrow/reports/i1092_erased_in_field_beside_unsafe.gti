@@ -1,0 +1,24 @@
+// #1092: A callable in a field of an object swaps two lists.
+//@ check-fail
+import std.functional;
+import std.string;
+import std.utility;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+class Keeper {
+public:
+  mut std::move_only_function<int(mut List&, mut List&) mut> call;
+  Keeper(mut std::move_only_function<int(mut List&, mut List&) mut> call) : call(std::move(call)) {}
+};
+int main() {
+  mut Keeper keeper{std::move_only_function<int(mut List&, mut List&) mut>([](mut List& a, mut List& b) -> int { a.swap(b); unsafe { free(nullptr); } return 1; })};
+  mut List out{};
+  {
+    std::string owner{"text"};
+    mut List in{};
+    in.push_back(owner.view());
+    int done = keeper.call(out, in);  //~ ERROR GTI-S2017
+  }
+  return out[0u64] == "text" ? 0 : 1;
+}

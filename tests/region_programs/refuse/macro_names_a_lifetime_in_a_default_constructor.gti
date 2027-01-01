@@ -1,0 +1,14 @@
+// The same for a field, whose initializer the default constructor runs.
+//! a name in the body that can bring a lifetime: Always
+class View<lifetime a> { public: int&<a> number; View(int&<a> number) : number(number) {} };
+using Always = View<static>;
+#macro int look(int x) {
+  int own = x;
+  Always view = View<_>(own);
+  return view.number;
+}
+class Holder { public: int number = look!(3); Holder() = default; };
+int main() {
+  Holder holder{};
+  return holder.number - 3;
+}

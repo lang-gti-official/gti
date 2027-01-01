@@ -1,0 +1,45 @@
+// The caller ends or changes what the call left borrowed.
+//! main: an assignment
+import std.string;
+import std.vector;
+
+class Editor<lifetime a> {
+  mut int&<a> value;
+public:
+  Editor(mut int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut int&<a> item;
+  Holder(mut int&<a> item) : item(item) {}
+  mut int& lend() mut { return this.item; }
+};
+
+std::vector<Editor<a>> editors<lifetime a>(mut int&<a> value) {
+  mut std::vector<Editor<a>> made{};
+  made.push_back(Editor<a>(value));
+  return made;
+}
+
+int from_a_field() {
+  mut int owner = 41;
+  mut Holder<_> holder{owner};
+  std::vector<Editor<_>> kept = editors(holder.item);
+  return kept[0u64].get() - 41;
+}
+
+int from_an_accessor() {
+  mut int owner = 41;
+  mut Holder<_> holder{owner};
+  std::vector<Editor<_>> kept = editors(holder.lend());
+  return kept[0u64].get() - 41;
+}
+int main(){
+  mut int owner=41;
+  mut Holder<_> holder{owner};
+  std::vector<Editor<_>> kept = editors(holder.lend());
+  owner = 3;
+  return kept[0u64].get();
+}

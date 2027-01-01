@@ -1,0 +1,22 @@
+// #1202: A local object with two owners is kept in the caller's list.
+//@ check-pass
+import std.utility;
+import std.vector;
+struct Two<lifetime a, lifetime b> {
+  int&<a> left;
+  int&<b> right;
+  Two(int&<a> left, int&<b> right) : left(left), right(right) {}
+};
+void add<lifetime a, lifetime b>(mut std::vector<std::vector<Two<a, b>>>& list, int&<a> x, int&<b> y) {
+  mut std::vector<Two<_, _>> row{};
+  row.push_back(Two<_, _>(x, y));
+  list.push_back(std::move(row));
+}
+int read(std::vector<Two<_, _>>& row) { return row[0u64].left; }
+int main() {
+  int x = 1;
+  int y = 1;
+  mut std::vector<std::vector<Two<_, _>>> list{};
+  add(list, x, y);
+  return read(list[0u64]) - 1;
+}

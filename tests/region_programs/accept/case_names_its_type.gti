@@ -1,0 +1,29 @@
+// What stands before the `::` of a case only says which case it is. The alias
+// in it names a lifetime, and the case needs nothing of it.
+import std.string;
+class View<lifetime a> {
+public:
+  std::string_view<a> text;
+  View(std::string_view<a> text) : text(text) {}
+};
+enum Choice<T> { none, some(T value), };
+enum Message<lifetime a> { empty, text(std::string_view<a> value), };
+using Fixed = View<static>;
+using Constant = Message<static>;
+int inside(Choice<Fixed>& choice) {
+  switch (choice) {
+  case Choice<Fixed>::none: return 0;
+  case Choice<Fixed>::some(auto& value): return int(value.text.size());
+  }
+}
+int whole(Message<static>& message) {
+  switch (message) {
+  case Constant::empty: return 0;
+  case Constant::text(auto& value): return int(value.size());
+  }
+}
+int main() {
+  Choice<Fixed> choice = Choice<Fixed>::some(Fixed("abc"));
+  Message<static> message = Message<_>::text("abc");
+  return inside(choice) - whole(message);
+}

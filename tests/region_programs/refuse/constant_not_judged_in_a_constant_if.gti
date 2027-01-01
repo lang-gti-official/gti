@@ -1,0 +1,33 @@
+// The constant in `wide` depends on the type. It is dropped for the open type of
+// `pick`, and each concrete type has to ask for it again.
+//! Default initializers form a recursive expansion cycle
+//! native
+struct Endless {
+  int m;
+  int n = visit({.m = 1});
+};
+constexpr int visit(Endless e) { return 0; }
+constexpr int go(bool now) {
+  if (now)
+    return 2;
+  Endless e = {.m = 1};
+  return e.n;
+}
+constexpr bool two<T>() { return go(sizeof(T) >= uint64_t(4)) == 2; }
+constexpr bool wide<T>() {
+  if constexpr (two<T>()) {
+    return true;
+  } else {
+    return false;
+  }
+}
+concept big<T> = wide<T>();
+int pick<T>(T v) {
+  if constexpr (big<T>) {
+    return 1;
+  } else {
+    return 2;
+  }
+}
+
+int main() { return pick(5) - 1; }

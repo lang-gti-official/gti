@@ -1,0 +1,4 @@
+import std.string;
+struct View { std::string_view text; View(std::string_view t) : text(t) {} };
+
+int main() { View v{std::string("abc").view()}; return int(v.text.size()); }

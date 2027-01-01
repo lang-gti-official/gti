@@ -1,0 +1,17 @@
+// The destructor of `e` gives its callable a text that ends.
+//! main: a callable for one lifetime where each call chooses
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+mut std::vector<std::string_view<static>> kept{};
+void keep(std::string_view<static> text) { kept.push_back(text); }
+void fine(std::string_view text) { }
+class E<F> { F f; public: E(F f) : f(f) {} ~E() { std::string own{"a text that is long enough to live on the heap"}; this.f(own.view()); } };
+void both<F, G>(E<F> e, G g) { g("lit"); }
+int main() {
+  std::function_ptr<void(std::string_view<static>)> any{keep};
+  std::function_ptr<void(std::string_view<static>)> fixed{keep};
+  both(E<std::function_ptr<void(std::string_view<static>)>>(any), fixed);
+  return int(kept.size()) - 1;
+}

@@ -1,6 +1,10 @@
 """Compare every file and message of a build with saving off, cold and warm.
 
-GTI_TEST_RESIDENT selects resident libraries off (the default) or on."""
+GTI_TEST_RESIDENT selects resident libraries off (the default) or on.
+
+What is saved is the subject, and a build that enforces the lifetime check saves
+no proof. So the earlier checker makes these builds, and at the end of a case an
+enforcing build has to report and make the same."""
 import hashlib
 import os
 from pathlib import Path
@@ -135,7 +139,7 @@ def build(namespace, settings, case, command=("build", "app"), compiler=sys.argv
     env = {k: v for k, v in os.environ.items() if not k.startswith("GTI_MACRO")}
     env.update(GTI_MACRO_ENGINE="aot", GTI_TRACE_MACRO_UNITS="1",
                GTI_MACRO_CACHE_NAMESPACE=namespace, GTI_MACRO_RESIDENT=RESIDENT,
-               GTI_MACRO_RESIDENT_IDLE="0", **settings)
+               GTI_MACRO_RESIDENT_IDLE="0", **{"GTI_NATIVE_BORROW_CHECK": "0", **settings})
     if case == "direct":
         subprocess.run([sys.argv[1], "src/main.gti", "--emit-mir", "-o", os.devnull],
                        cwd=work / "app", env=env, check=True, capture_output=True, timeout=60)
@@ -189,6 +193,11 @@ def product(report, written):
     return ([line for line in report if not line.startswith("gti: cache ")],
             {path: data for path, data in written.items()
              if not path.startswith("app/build/gti/cache/") and not path.endswith(".gtilib")})
+
+
+def messages(report):
+    """The errors, warnings and notes of a build."""
+    return [line for line in report if re.search(r":\d+:\d+: (error|warning|note)", line)]
 
 
 LOST = []  # What the last build lost of the records it held before.
@@ -531,7 +540,7 @@ def compare_kept(kept):
         (kept / path).write_text(text)
     env = {k: v for k, v in os.environ.items() if not k.startswith("GTI_MACRO")}
     env.update(GTI_MACRO_ENGINE="aot", GTI_MACRO_CACHE_NAMESPACE=namespace, GTI_COMPILER_VALIDATION="1",
-               GTI_MACRO_RESIDENT=RESIDENT, GTI_MACRO_RESIDENT_IDLE="0")
+               GTI_MACRO_RESIDENT=RESIDENT, GTI_MACRO_RESIDENT_IDLE="0", GTI_NATIVE_BORROW_CHECK="0")
     try:
         for step in ("first", "edited", "back"):
             if step != "first":
@@ -718,9 +727,19 @@ def run(case):
                 new = once_more(*found)
                 seen = new.get(mode, seen)
                 expected = kept_by[replay] = new.get(first[replay], expected)
-        if case != "rejected":
-            app, = (path for path in (work / "app/build/gti/dev").rglob("app") if path.is_file())
-            assert subprocess.run([app]).returncode == 0
+        def runs():
+            if case != "rejected":
+                app, = (path for path in (work / "app/build/gti/dev").rglob("app") if path.is_file())
+                assert subprocess.run([app]).returncode == 0
+        runs()
+        # The stores are full now. An enforcing build uses none of them.
+        fresh(edits)
+        saved = shared(namespace)
+        status, report, states = build(namespace, {"GTI_NATIVE_BORROW_CHECK": "1"}, case)
+        assert status == (65 if case == "rejected" else 0) and not states & {"hit", "miss"}, (states, report)
+        assert messages(report) == messages(next(iter(kept_by.values()))[0][0]), report
+        assert shared(namespace) == saved
+        runs()
     finally:
         for store in STORES:
             shutil.rmtree(store / namespace, ignore_errors=True)

@@ -1,0 +1,25 @@
+// The text of a getter on a temporary, or of an element, is an argument.
+//! native
+import std.string;
+import std.string_view;
+
+class Keep {
+public:
+  std::string_view v;
+  Keep(std::string_view v) : v(v) {}
+  std::string_view get() { return this.v; }
+};
+Keep make(std::string& s) { return Keep(s.view()); }
+int size(std::string_view& t) { return int(t.size()); }
+int size_of(std::string_view t) { return int(t.size()); }
+int look(Keep& k) { return int(k.v.size()); }
+std::string_view relay(std::string_view v) { return v; }
+
+int main() {
+  std::string s{"abc"};
+  std::string_view[2] a = {s.view(), "world"};
+  return size(make(std::string("abc")).get()) +
+         size_of(make(std::string("abc")).get()) + size(make(s).get()) +
+         size_of(make(s).get()) + look(make(std::string("abc"))) +
+         size(relay(a[1]).substr(0, 2)) + size(relay(a[0]).substr(0, 2)) - 19;
+}

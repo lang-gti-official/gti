@@ -1,0 +1,10 @@
+// RFC 0021: A class with two lifetimes gives its base the first one for both references.
+//@ check-fail
+struct Root<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Root(int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+struct Both<lifetime a, lifetime b> : public Root<a, a> { Both(int&<a> first, int&<b> second) : Root<a, a>(first, second) {} };
+int&<a> pick<lifetime a>(int&<a> input) { int local = 9; Both view{input, local}; return view.second; }  //~ ERROR GTI-S2017
+int main() { int value = 7; return pick(value) - 9; }

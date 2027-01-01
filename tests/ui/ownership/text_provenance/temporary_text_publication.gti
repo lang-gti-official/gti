@@ -2,18 +2,18 @@
 import std.memory;
 import std.string;
 import std.utility;
-struct Result {
-  std::string_view subject;
+struct Result<lifetime s> {
+  std::string_view<s> subject;
   std::shared_ptr<int> metadata;
-  Result(std::string_view text, std::shared_ptr<int> data)
+  Result(std::string_view<s> text, std::shared_ptr<int> data)
       : subject(text), metadata(std::move(data)) {}
 };
 struct Pattern {
   std::shared_ptr<int> data;
   Pattern(int value) : data(std::make_shared<int>(value)) {}
-  Result match(std::string_view text) { return Result(text, this.data.clone()); }
+  Result<s> match<lifetime s>(std::string_view<s> text) { return Result<s>(text, this.data.clone()); }
 };
-Result search(std::string_view text, Pattern& pattern) {
+Result<s> search<lifetime s>(std::string_view<s> text, Pattern& pattern) {
   return pattern.match(text);
 }
 int main() {

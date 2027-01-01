@@ -1,0 +1,17 @@
+// #1573: A parameter is returned with its lifetimes swapped, of a class by an alias of the result type.
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+using FlipPair<lifetime a, lifetime b> = Pair<b, a>;
+
+FlipPair<a, b> pass<lifetime a, lifetime b>(Pair<a, b> v) { return v; }
+
+int main() {
+  int one = 1;
+  int two = 2;
+  auto got = pass(Pair<_, _>(one, two));
+  return got.second - got.first - 1;
+}

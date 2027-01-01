@@ -31,6 +31,7 @@ auto SemanticVisitor::Impl::freshRequest() const -> std::unique_ptr<Impl> {
   fresh->recordsLambdaSchemes = recordsLambdaSchemes;
   fresh->recordsProjectedStores = recordsProjectedStores;
   fresh->constantInstances = constantInstances;
+  fresh->nativeBorrowCheck = nativeBorrowCheck;
   fresh->proceduralVerificationCache = proceduralVerificationCache;
   fresh->proceduralBodyJobs = proceduralBodyJobs;
   fresh->deferConstexprBodies = deferConstexprBodies;
@@ -124,6 +125,20 @@ void SemanticVisitor::setConstantInstanceRecording(bool record) {
       record ? std::make_shared<HirConstantInstances>() : nullptr;
 }
 
+void SemanticVisitor::setNativeBorrowCheck(bool native) {
+  impl->nativeBorrowCheck = native;
+  impl->setProceduralVerificationCache(impl->proceduralVerificationCache);
+}
+
+bool SemanticVisitor::nativeBorrowCheck() const {
+  return impl->nativeBorrowCheck;
+}
+
+void SemanticVisitor::Impl::setProceduralVerificationCache(
+    std::shared_ptr<MirVerificationCache> cache) {
+  proceduralVerificationCache = nativeConstants() ? nullptr : std::move(cache);
+}
+
 const HirConstantInstances *SemanticVisitor::constantInstances() const {
   return impl->constantInstances.get();
 }
@@ -139,7 +154,7 @@ void SemanticVisitor::setMacroUnitObserver(MacroUnitObserver observer) {
 void SemanticVisitor::setProceduralVerificationCache(
     std::shared_ptr<MirVerificationCache> cache, unsigned bodyJobs) {
   impl->proceduralBodyJobs = bodyJobs;
-  impl->proceduralVerificationCache = std::move(cache);
+  impl->setProceduralVerificationCache(std::move(cache));
 }
 
 void SemanticVisitor::setDeclarationsOnly(bool enabled) {
@@ -172,6 +187,11 @@ std::vector<const FunctionDecl *> SemanticVisitor::unmetBodyDemands() const {
   return impl->unmetBodyDemandList();
 }
 
+std::vector<const FunctionDecl *>
+SemanticVisitor::bodiesMissingInConstants() const {
+  return impl->bodiesMissingInConstants();
+}
+
 std::vector<const FunctionDecl *> SemanticVisitor::lateDemandedBodies() const {
   return impl->lateDemandedBodies;
 }
@@ -189,6 +209,11 @@ const std::vector<SemanticDiagnostic> &SemanticVisitor::errors() const {
   return impl->errors();
 }
 
+std::vector<Diagnostic>
+SemanticVisitor::constantRefusals(std::span<const Diagnostic> reported) const {
+  return impl->constantRefusals(reported);
+}
+
 SemanticType SemanticVisitor::expressionType() const {
   return impl->expressionType();
 }
@@ -197,6 +222,15 @@ const SemanticModel &SemanticVisitor::model() const { return impl->model(); }
 
 const RegionScheme &SemanticVisitor::regionScheme(const SchemeOwner &owner) {
   return impl->regionScheme(owner);
+}
+
+std::optional<RegionStorageDeclaration>
+SemanticVisitor::storageDeclaration(SymbolId symbol) const {
+  return impl->storageDeclaration(symbol);
+}
+std::optional<std::string>
+SemanticVisitor::storageMemberIdentity(SymbolId symbol) const {
+  return impl->storageMemberIdentity(symbol);
 }
 
 PersistentInstanceIdentities
@@ -217,13 +251,18 @@ RegionTypes SemanticVisitor::freshRegionType(const SemanticType &type,
   return impl->freshRegionType(type, fresh);
 }
 
+RegionTypes SemanticVisitor::instanceRegionType(const SemanticType &type,
+                                                const RegionSource &fresh) {
+  return impl->instanceRegionType(type, fresh);
+}
+
 const RegionScheme &SemanticVisitor::lambdaScheme(const SemanticType &type) {
   return impl->lambdaScheme(type);
 }
 
-RegionTypes SemanticVisitor::writtenLocalType(const SchemeOwner &body,
-                                              const VariableDecl &local,
-                                              const RegionSource &fresh) {
+WrittenLocal SemanticVisitor::writtenLocalType(const SchemeOwner &body,
+                                               const VariableDecl &local,
+                                               const RegionSource &fresh) {
   return impl->writtenLocalType(body, local, fresh);
 }
 
@@ -231,6 +270,12 @@ WrittenRegions SemanticVisitor::writtenRegions(const SchemeOwner &body,
                                                const Expr &expression,
                                                const RegionSource &fresh) {
   return impl->writtenRegions(body, expression, fresh);
+}
+
+std::optional<std::vector<std::optional<WrittenLocal>>>
+SemanticVisitor::typeDefaults(const SchemeOwner &function,
+                              const RegionSource &fresh) {
+  return impl->typeDefaults(function, fresh);
 }
 
 std::vector<SchemeOwner>
@@ -421,6 +466,7 @@ SemanticVisitor::Impl::diagnoseEditedBody(
   } catch (const Impl::ErrorLimitReached &) {
     return std::nullopt;
   }
+  worker->settleConstantRefusals();
   if (lookup) {
     auto answer = worker->lookupDiagnosticAt(*lookup, function->sourceUnit);
     if (!requiredLocal)
@@ -585,6 +631,10 @@ bool SemanticVisitor::lifecycleBoundBorrowCarrierFor(
 std::optional<EnumTypeInfo>
 SemanticVisitor::enumTypeFor(const SemanticType &type) const {
   return impl->enumTypeFor(type);
+}
+
+SemanticType SemanticVisitor::computedType(SemanticType type) const {
+  return impl->computedType(std::move(type));
 }
 
 std::optional<ScopedThreadTaskShape>

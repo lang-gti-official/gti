@@ -8,5 +8,5 @@ int main() {
   int x = 0;
   int y = 1;
   Pair<_,_> pair{x,y};
-  return store(pair);
+  return store(pair) - 1;
 }

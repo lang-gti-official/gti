@@ -1,0 +1,208 @@
+// Uses of `callables`: every function calls another part of the library.
+import std.functional;
+import std.string;
+
+int one(int x) { return x; }
+int& same(int& x) { return x; }
+mut int& same_mut(mut int& x) { return x; }
+
+int use_2() {
+  mut int n = 0;
+  { mut std::function<int(int)> f{}; if (f.empty()) { n += 1; } f.replace([](int x) -> int { return x; }); f.reset(); };
+  return n;
+}
+
+int use_5() {
+  mut int n = 0;
+  { mut std::function<int(int) mut> f{}; if (f.empty()) { n += 1; } f.replace([](int x) -> int { return x; }); f.reset(); };
+  return n;
+}
+
+int use_8() {
+  mut int n = 0;
+  { mut std::function<int(int) &&> f{}; if (f.empty()) { n += 1; } f.replace([](int x) -> int { return x; }); f.reset(); };
+  return n;
+}
+
+int use_11() {
+  mut int n = 0;
+  { mut std::move_only_function<int(int)> f{}; if (f.empty()) { n += 1; } f.replace([](int x) -> int { return x; }); f.reset(); };
+  return n;
+}
+
+int use_13() {
+  mut int n = 0;
+  { mut std::move_only_function<int(int) mut> f{}; if (f.empty()) { n += 1; } f.replace([](int x) -> int { return x; }); f.reset(); };
+  return n;
+}
+
+int use_15() {
+  mut int n = 0;
+  { mut std::move_only_function<int(int) &&> f{}; if (f.empty()) { n += 1; } f.replace([](int x) -> int { return x; }); f.reset(); };
+  return n;
+}
+
+int use_17() {
+  mut int n = 0;
+  { mut std::transfer_function<int(int)> f{}; if (f.empty()) { n += 1; } f.replace([](int x) -> int { return x; }); f.reset(); };
+  return n;
+}
+
+int use_19() {
+  mut int n = 0;
+  { mut std::transfer_function<int(int) mut> f{}; if (f.empty()) { n += 1; } f.replace([](int x) -> int { return x; }); f.reset(); };
+  return n;
+}
+
+int use_21() {
+  mut int n = 0;
+  { mut std::transfer_function<int(int) &&> f{}; if (f.empty()) { n += 1; } f.replace([](int x) -> int { return x; }); f.reset(); };
+  return n;
+}
+
+int use_36() {
+  mut int n = 0;
+  if (std::less<int>()(1, 2)) { n += 1; };
+  return n;
+}
+
+int use_37() {
+  mut int n = 0;
+  if (std::greater<int>()(1, 2)) { n += 1; };
+  return n;
+}
+
+int use_38() {
+  mut int n = 0;
+  if (std::equal_to<int>()(1, 2)) { n += 1; };
+  return n;
+}
+
+int use_39() {
+  mut int n = 0;
+  if (std::not_equal_to<int>()(1, 2)) { n += 1; };
+  return n;
+}
+
+int use_40() {
+  mut int n = 0;
+  n += int(std::default_hash<int8_t>()(int8_t(1)) % uint64_t(9));
+  return n;
+}
+
+int use_41() {
+  mut int n = 0;
+  n += int(std::default_hash<int16_t>()(int16_t(1)) % uint64_t(9));
+  return n;
+}
+
+int use_42() {
+  mut int n = 0;
+  n += int(std::default_hash<int>()(1) % uint64_t(9));
+  return n;
+}
+
+int use_43() {
+  mut int n = 0;
+  n += int(std::default_hash<int64_t>()(int64_t(1)) % uint64_t(9));
+  return n;
+}
+
+int use_44() {
+  mut int n = 0;
+  n += int(std::default_hash<uint8_t>()(uint8_t(1)) % uint64_t(9));
+  return n;
+}
+
+int use_45() {
+  mut int n = 0;
+  n += int(std::default_hash<uint16_t>()(uint16_t(1)) % uint64_t(9));
+  return n;
+}
+
+int use_46() {
+  mut int n = 0;
+  n += int(std::default_hash<uint32_t>()(uint32_t(1)) % uint64_t(9));
+  return n;
+}
+
+int use_47() {
+  mut int n = 0;
+  n += int(std::default_hash<uint64_t>()(uint64_t(1)) % uint64_t(9));
+  return n;
+}
+
+int use_48() {
+  mut int n = 0;
+  n += int(std::default_hash<char>()('a') % uint64_t(9));
+  return n;
+}
+
+int use_49() {
+  mut int n = 0;
+  n += int(std::default_hash<bool>()(true) % uint64_t(9));
+  return n;
+}
+
+int use_50() {
+  mut int n = 0;
+  n += int(std::default_hash<std::string>()(std::string("a")) % uint64_t(9));
+  return n;
+}
+
+int use_51() {
+  mut int n = 0;
+  { mut std::move_only_function<int&(int&) mut> f{}; if (f.empty()) { n += 1; } f.replace([](int& x) -> int& { return x; }); f.reset(); };
+  return n;
+}
+
+int use_52() {
+  mut int n = 0;
+  { mut std::move_only_function<mut int&(mut int&) mut> f{}; if (f.empty()) { n += 1; } f.replace([](mut int& x) -> mut int& { return x; }); f.reset(); };
+  return n;
+}
+
+int use_55() {
+  mut int n = 0;
+  { mut std::move_only_function<int&(int&)> f{}; if (f.empty()) { n += 1; } f.replace([](int& x) -> int& { return x; }); f.reset(); };
+  return n;
+}
+
+int use_56() {
+  mut int n = 0;
+  { mut std::move_only_function<mut int&(mut int&)> f{}; if (f.empty()) { n += 1; } f.replace([](mut int& x) -> mut int& { return x; }); f.reset(); };
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_2();
+  sum += use_5();
+  sum += use_8();
+  sum += use_11();
+  sum += use_13();
+  sum += use_15();
+  sum += use_17();
+  sum += use_19();
+  sum += use_21();
+  sum += use_36();
+  sum += use_37();
+  sum += use_38();
+  sum += use_39();
+  sum += use_40();
+  sum += use_41();
+  sum += use_42();
+  sum += use_43();
+  sum += use_44();
+  sum += use_45();
+  sum += use_46();
+  sum += use_47();
+  sum += use_48();
+  sum += use_49();
+  sum += use_50();
+  sum += use_51();
+  sum += use_52();
+  sum += use_55();
+  sum += use_56();
+  return sum >= 0 ? 0 : 1;
+}

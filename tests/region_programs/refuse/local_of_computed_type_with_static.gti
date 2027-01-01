@@ -1,0 +1,5 @@
+// The type of the local is computed from one that asks for `static`.
+//! main: a lifetime written in the body
+import std.meta;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} int read() { return this.n; } };
+int main() { int k = 1; mut std::meta::callable_return_type<V<static>()> v = V(k); return v.read() - 1; }

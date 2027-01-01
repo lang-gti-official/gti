@@ -1,0 +1,27 @@
+// The thread returns an object that takes text for `static`. Whoever joins it
+// cannot make it one that takes a shorter text.
+//! main: the end of its
+//! concurrent
+import std.functional;
+import std.string;
+import std.string_view;
+import std.thread;
+thread_local mut std::string_view<static> slot = "first";
+void keep(std::string_view<static> text) { slot = text; }
+[[unsafe_transfer]] struct Taker<lifetime a> {
+  std::function_ptr<void(std::string_view<a>)> f;
+  Taker(std::function_ptr<void(std::string_view<a>)> f) : f(f) {}
+  void run(std::string_view<a> text) { this.f(text); }
+};
+Taker<static> make() {
+  std::function_ptr<void(std::string_view<static>)> p{keep};
+  return Taker<static>(p);
+}
+int main() {
+  std::string local{"a text that is long enough to live on the heap"};
+  mut auto thread = std::thread_result<Taker<_>>();
+  [[discard]] thread.start([]() -> Taker<static> { return make(); });
+  auto result = thread.join();
+  if (result.has_value()) result.value().run(local.view());
+  return 0;
+}

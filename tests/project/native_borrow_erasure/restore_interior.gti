@@ -1,0 +1,6 @@
+import std.memory;
+import std.string;
+import std.ref_cell;
+using Cell=std::ref_cell<std::string_view>;
+unsafe Cell& restore(std::erased_object& e){unsafe{return std::restore_ref<Cell>(e);}}
+int main(){return 0;}

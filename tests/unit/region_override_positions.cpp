@@ -15,6 +15,11 @@
 #include <set>
 #include <string>
 
+#if !defined(_WIN32)
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 GTI_UNIT_TEST(region_check_override_position_safety) {
   using namespace lang;
   using namespace lang::regions;
@@ -26,10 +31,10 @@ GTI_UNIT_TEST(region_check_override_position_safety) {
     }
   };
   FrontendOptions options;
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
                            const MirProgram &mir) {
     ++hooks;
-    TypeTable types(hir, mir, schemes);
+    TypeTable types(mir, schemes);
     SignatureShape shape;
     shape.receiver = Typed{SemanticType::referenceTo(SemanticType::Int32), {1}};
     shape.parameters.push_back(
@@ -44,6 +49,22 @@ GTI_UNIT_TEST(region_check_override_position_safety) {
     const auto refused = [](const OverrideResult &r) {
       return !r.unsupported.empty() && !r.verification;
     };
+    // Without its guard, the comparison reads far outside of an array. That
+    // has to be a failure of this case and not the end of the process.
+    const auto refusedApart = [&](TypeTable &types, const SignatureShape &own,
+                                  const SignatureShape &base,
+                                  const Typed &inner) {
+#if defined(_WIN32)
+      return refused(compareOverrideShapes(types, own, base, inner));
+#else
+      const pid_t child = fork();
+      if (child == 0)
+        _exit(refused(compareOverrideShapes(types, own, base, inner)) ? 0 : 1);
+      int status = 0;
+      return child > 0 && waitpid(child, &status, 0) == child &&
+             WIFEXITED(status) && WEXITSTATUS(status) == 0;
+#endif
+    };
     require(good(compareOverrideShapes(types, shape, shape, inner)),
             "ordinary receiver and declared relation preserved");
     auto weaker = shape;
@@ -55,7 +76,7 @@ GTI_UNIT_TEST(region_check_override_position_safety) {
     for (const Region bad : {boundRegion, Region{3}}) {
       auto own = shape;
       own.receiver->regions[0] = bad;
-      require(refused(compareOverrideShapes(types, own, shape, inner)),
+      require(refusedApart(types, own, shape, inner),
               "own receiver position cannot index outside ordinary namespace");
       auto base = shape;
       base.receiver->regions[0] = bad;
@@ -161,7 +182,7 @@ GTI_UNIT_TEST(region_check_override_missing_base_signature) {
     }
   };
   FrontendOptions options;
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
                            const MirProgram &mir) {
     ++hooks;
     for (const auto &own : mir.functionInstances()) {
@@ -179,12 +200,12 @@ GTI_UNIT_TEST(region_check_override_missing_base_signature) {
                 "actual base owner and one parameter are available");
         if (!owner || base.parameterTypes.size() != 1)
           continue;
-        TypeTable healthy(hir, mir, schemes);
+        TypeTable healthy(mir, schemes);
         const auto ordinary = compareOverride(mir, healthy, own);
         require(ordinary.missing.empty() && ordinary.unsupported.empty() &&
                     !ordinary.verification,
                 "healthy hierarchy comparison remains compatible");
-        TypeTable incomplete(hir, mir, schemes);
+        TypeTable incomplete(mir, schemes);
         // Deliberately cache an unavailable signature with malformed parameter
         // inventory, then exercise the actual hierarchy lookup of that row.
         const auto *absent = incomplete.signature(
@@ -226,6 +247,9 @@ int main() { Impl value{}; return send(value); }
 }
 
 GTI_UNIT_TEST(region_check_captured_override_bound_receiver) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   using namespace lang;
   unsigned failures = 0, hooks = 0;
   const auto require = [&](bool ok, const char *what) {
@@ -249,21 +273,19 @@ GTI_UNIT_TEST(region_check_captured_override_bound_receiver) {
               "no invalid solver problem");
       unsigned guarded = 0, main = 0;
       for (const auto &body : report.bodies) {
+        // The lifetimes that the captured callback takes are part of the
+        // model's own type. Its base has the same ones.
         if (body.name == "mut_move_function_model::invoke") {
-          require(body.verdict == RegionVerdict::Unsupported,
-                  "quantified captured receiver stays unproved");
-          guarded += body.unsupported.contains(
-              "an override without ordinary receiver and relation positions");
+          require(body.verdict == RegionVerdict::Accepted,
+                  "quantified captured receiver is compared");
+          ++guarded;
         }
         if (body.name == "main") {
           ++main;
-          // Both twins relied on the same unproved receiver tie. Even
-          // the ended-owner case needs the model's transfer to prove it.
-          require(body.verdict == RegionVerdict::Unsupported &&
-                      body.errors.empty() && !body.row.determined &&
-                      body.unsupported.contains(
-                          "a call of a body that is not covered"),
-                  "no verdict or reusable proof from a disputed receiver tie");
+          // What the callback does to its arguments still reaches the caller.
+          require(body.verdict == (ownerInside ? RegionVerdict::Rejected
+                                               : RegionVerdict::Accepted),
+                  "the caller learns that the call ties its arguments");
         }
       }
       require(guarded == 1 && main == 1,

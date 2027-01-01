@@ -92,6 +92,9 @@ private:
   struct Unit {
     std::string path;
     std::uint64_t digest = 0;
+    // Exact producer input bytes, independently checked for link evidence.
+    // Empty when the producer had no text, including an opaque dependency.
+    std::string regionLinkSourceDigest;
     std::string embedded;
     std::string logicalName;
     // Last line used by an observer that cannot be recompiled on its own.
@@ -157,6 +160,10 @@ private:
   // Polymorphic classes, and whether the program allocates objects of each.
   std::map<std::string, bool> polymorphic_;
   std::optional<ApplicationInventory> inventory_;
+  // Full-producer link facts. An edited or failed load cannot expose them.
+  std::optional<RegionLinkInventory> regionLinkInventory_;
+  PackageRelations regionLinkRows_;
+  bool regionLinkInputsCurrent_ = false;
   // Complete diagnostic-scope inventory; distinct from executable reachability.
   std::optional<ApplicationInventory> diagnosticInventory_;
   bool diagnosticSuffixPresent_ = false;

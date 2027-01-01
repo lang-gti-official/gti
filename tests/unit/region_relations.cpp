@@ -87,11 +87,12 @@ FrontendResult analyze(const std::filesystem::path &root,
                        Inspect inspect = {},
                        const std::string &text = application,
                        bool inspectionOnly = true,
-                       SourceDebugProfile debug = SourceDebugProfile::None) {
+                       SourceDebugProfile debug = SourceDebugProfile::None,
+                       const std::string &kit = library) {
   const auto file = root / "kit.gti";
   SourceLoader loader;
-  auto graph = loader.load(root / "main.gti", text, {},
-                           {{file.string(), library}}, {}, std::nullopt,
+  auto graph = loader.load(root / "main.gti", text, {}, {{file.string(), kit}},
+                           {}, std::nullopt,
                            {{.identity = "kit-1",
                              .name = "kit",
                              .packageRoot = root,
@@ -233,6 +234,9 @@ GTI_UNIT_TEST(region_relations_rows) {
 // An analysis for the check alone has every body, so no row stands in for one:
 // what `put` stores must show in its callers' verdicts, whatever its row says.
 GTI_UNIT_TEST(region_relations_bindings) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   const auto root = gti_test::temporaryDirectory();
   const Producer producer(root);
   int failures = 0;
@@ -328,6 +332,9 @@ GTI_UNIT_TEST(region_relations_bindings) {
 
 // Where a build's own analysis lacks a body, its row answers for it, if it can.
 GTI_UNIT_TEST(region_check_recorded_callees) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   const auto root = gti_test::temporaryDirectory();
   int failures = 0;
   const auto fail = [&](std::string_view what, std::string_view why) {
@@ -442,11 +449,44 @@ int main() {
   changed.positions = determinedRegionRelations(numbering, {}).positions;
   check("numbered another way", changed, Unsupported, Unsupported);
   check("undetermined", {}, Unsupported, Unsupported);
+  // An interface writes out the lifetimes that its source left to elision. A
+  // body with written ones leaves nothing to its callers, so such a row only
+  // counts without pairs.
+  std::string written = library;
+  const std::string put = "put(mut Slot<_>& slot, View<_> next) {\n"
+                          "  if (100 / next.get() > 0) { slot.set(next); }\n";
+  const auto place = written.find(put);
+  if (place == std::string::npos)
+    return failures + 1;
+  written.replace(
+      place, put.size(),
+      "put<lifetime c, lifetime a, lifetime b>(mut Slot<a>&<c> "
+      "slot, View<b> next) {\n  if (100 / next.get() > slot.get()) {}\n");
+  RegionRelations named;
+  (void)analyze(
+      root, nullptr,
+      [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+          const MirProgram &mir) {
+        for (const RegionBodyReport &body :
+             checkRegions(hir, mir, schemes, true).bodies)
+          if (body.name == "put")
+            named = body.row;
+      },
+      text, true, SourceDebugProfile::None, written);
+  if (!named.determined || !named.pairs.empty() ||
+      named.positions == stored.positions)
+    fail("written lifetimes", "have no numbering of their own");
+  check("written out", named, Accepted, Accepted);
+  named.pairs = stored.pairs;
+  check("written out with a pair", named, Unsupported, Unsupported);
   return failures;
 }
 
 // LC-10 also applies to a bound package function that takes and returns int.
 GTI_UNIT_TEST(region_check_closed_callee) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   const auto root = gti_test::temporaryDirectory();
   const Producer producer(root);
   int failures = 0;
@@ -503,6 +543,9 @@ GTI_UNIT_TEST(region_check_closed_callee) {
 // An analysis for source facts can bind a body that another object defines. It
 // has none and needs none; a body that is present still does.
 GTI_UNIT_TEST(region_relations_source_facts) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   const auto root = gti_test::temporaryDirectory();
   const Producer producer(root);
   const FrontendResult result = analyze(root, producer.entries, {}, application,

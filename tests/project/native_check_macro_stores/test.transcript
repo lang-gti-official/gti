@@ -1,0 +1,2 @@
+// The stores that one borrow checker fills never answer for the other one.
+$ python3 check.py "$GTI"

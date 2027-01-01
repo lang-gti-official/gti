@@ -1,0 +1,14 @@
+// A constructor copies one parameter with a borrow into two fields. The Rust
+// twin is accepted (`Two { a: item, b: item }` with a Copy view).
+//! native
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+struct Two<lifetime a> {
+  View<a> first;
+  View<a> second;
+  Two(View<a> item) : first(item), second(item) {}
+};
+int main() {
+  int number = 4;
+  Two<_> two = Two<_>(View<_>(number));
+  return two.first.value + two.second.value - 8;
+}

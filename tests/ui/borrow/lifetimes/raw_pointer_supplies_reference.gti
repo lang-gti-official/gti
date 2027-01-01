@@ -1,0 +1,24 @@
+// A reference read through a raw pointer has no owner that a call could name.
+//@ check-fail
+class View<lifetime a> {
+public:
+  int&<a> number;
+  View(int&<a> number) : number(number) {}
+};
+int&<a> star<lifetime a>(const View<a>* item) { unsafe { return (*item).number; } }  //~ ERROR GTI-S2127 A raw pointer cannot supply the region 'a' of a returned reference.
+int&<a> arrow<lifetime a>(const View<a>* item) { unsafe { return item->number; } }  //~ ERROR GTI-S2127 A raw pointer cannot supply the region 'a' of a returned reference.
+int&<a> bound<lifetime a>(const View<a>* item) {  //~ ERROR GTI-S2127 A raw pointer cannot supply the region 'a' of a returned reference.
+  unsafe {
+    View<a>& view = *item;
+    return view.number;
+  }
+}
+class Box {
+public:
+  int&<a> at<lifetime a>(const View<a>* item) { unsafe { return (*item).number; } }  //~ ERROR GTI-S2127 A raw pointer cannot supply the region 'a' of a returned reference.
+};
+int main() {
+  int owner = 1;
+  View<_> view = View<_>(owner);
+  return star(&view) - 1;
+}

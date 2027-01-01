@@ -1,0 +1,6 @@
+int f<lifetime a, lifetime b>(int&<a> other, int[2]&<b> list) {
+  int&<a> kept = list[0];
+  return kept;
+}
+
+int main() { return 0; }

@@ -103,6 +103,15 @@ def main() -> None:
         # asked for them.
         "tests/runner/execute.cpp",
         "tests/unit/region_intrinsic_flow_tests.cpp",
+        # Runs one parsed program through analyses with missing and with
+        # complete library bodies and compares what each keeps about a borrow.
+        # Frontend repeats such a question itself and does not expose it.
+        "tests/unit/region_missing_bodies.cpp",
+        # Gives one visitor a store of verified programs, and in the second file
+        # saved macro expansions, to check that the lifetime check uses neither;
+        # Frontend takes the store away before the visitor could get it.
+        "tests/unit/region_made_up_bodies.cpp",
+        "tests/unit/region_saved_expansions.cpp",
         "tests/unit/region_scheme_tests.cpp",
     }
     actual: set[str] = set()

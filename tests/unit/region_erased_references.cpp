@@ -922,7 +922,7 @@ int main() { return 0; }
                 {"good_span", {accepted}},
                 {"good_store_writer", {unsupported}},
                 {"good_through_relay", {unsupported}},
-                {"good_thunk", {unsupported}},
+                {"good_thunk", {accepted}},
                 {"relay_mut", {unsupported}},
                 {"restore_writer", {unsupported}},
                 {"restore_writer_leak", {unsupported}},
@@ -984,17 +984,17 @@ uint64_t bad_text() {
   return kept.size();
 }
 bool good_read_text() { std::string_view text = "text"; return same_ref<std::string_view>(text); }
-bool bad_cell() { Cell cell{"none"}; return same_ref<Cell>(cell); }
+bool good_cell() { Cell cell{"none"}; return same_ref<Cell>(cell); }
 int main() { return 0; }
 )gti",
-               {{"bad_cell", {unsupported}},
+               {{"good_cell", {accepted}},
                 {"bad_text", {rejected}},
                 {"good_int", {accepted}},
                 {"good_read_text", {accepted}},
                 {"restore_writer", {unsupported}},
                 {"restore_writer_b20", {unsupported}},
                 {"restore_writer_named1", {unsupported}},
-                {"same_ref", {accepted, unsupported}},
+                {"same_ref", {accepted}},
                 {"store_mut", {accepted, unsupported}}},
                {});
 }
@@ -1556,7 +1556,7 @@ int main() { return 0; }
                 {"build", {unsupported}},
                 {"restore_named", {unsupported}},
                 {"restore_writer", {unsupported}}},
-               {"restore_mut"});
+               {"restore_named", "restore_writer"});
 }
 
 // `Named` shows no lifetime, but its field keeps a borrow.
@@ -1588,7 +1588,7 @@ int main() { return 0; }
                 {"bad_nested", {unsupported}},
                 {"store_inner", {unsupported}},
                 {"store_name", {unsupported}}},
-               {"restore_mut"});
+               {"store_inner", "store_name"});
 }
 
 // What is read out of a restored object and kept can be used only as long as
@@ -1647,13 +1647,16 @@ int main() { return 0; }
                 {"bad_own_text", {rejected}},
                 {"good_own_text", {accepted}},
                 {"bad_object_ended", {rejected}},
-                {"bad_changeable", {unsupported}}},
-               {"restore_mut"});
+                {"bad_changeable", {rejected}}},
+               {});
 }
 
 // The rule has to hold for each instance, also in a generic body that both
 // restores and stores. `bad_texts` has to be stopped, the others need not be.
 GTI_UNIT_TEST(region_erased_waits_for_generic_store) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   return waits(R"gti(import std.memory;
 import std.string;
 import std.vector;
@@ -1708,4 +1711,115 @@ uint64_t bad_closure_cell_capture() {
 int main() { return 0; }
 )gti",
                "GTI-S2046");
+}
+
+// What a function may do with a restored object whose lifetimes it does not
+// know: read, for as long as the erased reference, and keep what it read in
+// the same place. Nothing else goes in.
+GTI_UNIT_TEST(region_erased_unknown_lifetimes) {
+  return check(R"gti(import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+struct Writer<lifetime a> {
+  mut std::string_view<a> text;
+  Writer(std::string_view<a> text) : text(text) {}
+  void put(std::string_view<a> next) mut { this.text = next; }
+  uint64_t size() { return this.text.size(); }
+};
+uint64_t good_read(mut std::erased_object& object) {
+  unsafe { mut Writer<_>& writer = std::restore_mut<Writer>(object); return writer.size(); }
+}
+std::string_view<r> good_read_out<lifetime r>(mut std::erased_object&<r> object) {
+  unsafe { mut Writer<_>& writer = std::restore_mut<Writer>(object); return writer.text; }
+}
+void good_same(mut std::erased_object& object) {
+  unsafe { mut Writer<_>& writer = std::restore_mut<Writer>(object); std::string_view old = writer.text; writer.put("none"); writer.put(old); }
+}
+void bad_parameter(mut std::erased_object& object, std::string_view text) {
+  unsafe { mut Writer<_>& writer = std::restore_mut<Writer>(object); writer.put(text); }
+}
+void bad_field(mut std::erased_object& object, std::string_view text) {
+  unsafe { mut Writer<_>& writer = std::restore_mut<Writer>(object); writer.text = text; }
+}
+void bad_whole(mut std::erased_object& object, std::string_view text) {
+  unsafe { mut Writer<_>& writer = std::restore_mut<Writer>(object); writer = Writer(text); }
+}
+void bad_local(mut std::erased_object& object) {
+  std::string text{"text"};
+  unsafe { mut Writer<_>& writer = std::restore_mut<Writer>(object); writer.put(text.view()); }
+}
+void bad_other(mut std::erased_object& from, mut std::erased_object& to) {
+  unsafe {
+    mut Writer<_>& source = std::restore_mut<Writer>(from);
+    mut Writer<_>& target = std::restore_mut<Writer>(to);
+    target.put(source.text);
+  }
+}
+void bad_list(mut std::erased_object& object, std::string_view text) {
+  unsafe {
+    mut Writer<_>& writer = std::restore_mut<Writer>(object);
+    mut std::vector<std::string_view> list{};
+    list.push_back(writer.text);
+    list.push_back(text);
+    writer.put(list[1u64]);
+  }
+}
+void bad_closure(mut std::erased_object& object, std::string_view text) {
+  unsafe {
+    mut Writer<_>& writer = std::restore_mut<Writer>(object);
+    mut auto put = [mut &writer](std::string_view next) -> void { writer.put(next); };
+    put(text);
+  }
+}
+class Two<lifetime s> {
+  mut std::erased_object&<s> first;
+  mut std::erased_object&<s> second;
+public:
+  Two<T>(mut T&<s> first, mut T&<s> second) : first(std::erase_mut(first)), second(std::erase_mut(second)) {}
+  mut std::erased_object& at(int index) mut { if (index == 0) { return this.first; } return this.second; }
+};
+void bad_loop(mut Two<_>& objects) {
+  mut std::vector<std::string_view> seen{};
+  for (mut int i = 0; i < 2; i += 1) {
+    unsafe {
+      mut Writer<_>& writer = std::restore_mut<Writer>(objects.at(i));
+      if (!seen.empty()) { writer.put(seen[0u64]); }
+      seen.push_back(writer.text);
+    }
+  }
+}
+uint64_t bad_keep_reading() {
+  mut std::string_view kept = "none";
+  {
+    std::string text{"text"};
+    mut Writer<_> writer{text.view()};
+    mut std::erased_object& object = std::erase_mut(writer);
+    unsafe { mut Writer<_>& restored = std::restore_mut<Writer>(object); kept = restored.text; }
+  }
+  return kept.size();
+}
+uint64_t good_keep_reading() {
+  std::string text{"text"};
+  mut Writer<_> writer{text.view()};
+  mut std::erased_object& object = std::erase_mut(writer);
+  unsafe { mut Writer<_>& restored = std::restore_mut<Writer>(object); std::string_view kept = restored.text; return kept.size(); }
+}
+int main() { return 0; }
+)gti",
+               {{"good_read", {accepted}},
+                {"good_read_out", {accepted}},
+                {"good_same", {accepted}},
+                {"good_keep_reading", {accepted}},
+                {"bad_parameter", {unsupported}},
+                {"bad_field", {unsupported}},
+                {"bad_whole", {unsupported}},
+                {"bad_local", {unsupported}},
+                {"bad_other", {unsupported}},
+                {"bad_list", {unsupported}},
+                {"bad_closure", {unsupported}},
+                {"bad_loop", {unsupported}},
+                {"bad_keep_reading", {rejected}}},
+               {"bad_parameter", "bad_field", "bad_whole", "bad_local",
+                "bad_other", "bad_list", "bad_closure", "bad_loop"});
 }

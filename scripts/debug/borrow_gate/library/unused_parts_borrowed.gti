@@ -1,0 +1,78 @@
+// Parts of the library with elements that borrow.
+import std.optional;
+import std.span;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+std::optional<std::string_view> pass(std::optional<std::string_view> o) { std::string_view r = ?std::move(o); return r; }
+class Ref<lifetime a> {
+public:
+  int&<a> at;
+  Ref(int&<a> at) : at(at) {}
+};
+
+int optional_parts() {
+  std::string t{"ab"};
+  std::optional<std::string_view> o{t.view()};
+  mut int n = 0;
+  if (o) { n += 1; }
+  n += int((*o).size() + o.value().size());
+  return n;
+}
+
+int optional_question() {
+  std::string t{"ab"};
+  auto o = pass(std::optional<std::string_view>(t.view()));
+  return int(o.value().size());
+}
+
+int vector_range() {
+  int one = 1;
+  int two = 2;
+  mut std::vector<Ref<_>> x{};
+  x.push_back(Ref<_>(one));
+  x.push_back(Ref<_>(two));
+  mut int n = 0;
+  for (auto r : std::move(x)) { n += r.at; }
+  return n;
+}
+
+int vector_views_literal() {
+  std::string t{"ab"};
+  std::vector<std::string_view> v = {t.view(), t.view()};
+  return int(v.size());
+}
+
+int span_ends() {
+  int one = 1;
+  int two = 2;
+  mut std::vector<Ref<_>> x{};
+  x.push_back(Ref<_>(one));
+  x.push_back(Ref<_>(two));
+  auto s = x.as_span();
+  return s.front().at + s.back().at;
+}
+
+int mutable_span_reads() {
+  int one = 1;
+  int two = 2;
+  mut std::vector<Ref<_>> x{};
+  x.push_back(Ref<_>(one));
+  x.push_back(Ref<_>(two));
+  mut int n = 0;
+  { auto s = x.as_mutable_span(); n += s.at(0u64).at + s[1u64].at + s.front().at + s.back().at; }
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += optional_parts();
+  sum += optional_question();
+  sum += vector_range();
+  sum += vector_views_literal();
+  sum += span_ends();
+  sum += mutable_span_reads();
+  return sum >= 0 ? 0 : 1;
+}

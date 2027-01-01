@@ -1,0 +1,24 @@
+// A generic class inherits from an exact specialization for one argument. The
+// members of the base's generic form are not in that object.
+namespace demo {
+class Base<T> {
+public:
+  mut int k = 1;
+  Base() {}
+  int id() { return this.k; }
+  int operator[](int i) { return this.k + i; }
+  int operator()(int i) { return this.k + i; }
+  int operator*() { return this.k; }
+  operator int() { return this.k; }
+};
+class Derived<T> : public Base<T> { public: int j = 2; Derived() : Base<T>() {} };
+}
+class demo::Base<bool> { public: int other = 9; Base() {} };
+int field(demo::Derived<bool>& d) { return d.k; }  //~ ERROR GTI-S2040 does not inherit this member of 'Base'
+int method(demo::Derived<bool>& d) { return d.id(); }  //~ ERROR GTI-S2040
+int subscript(demo::Derived<bool>& d) { return d[1]; }  //~ ERROR GTI-S2040
+int call(demo::Derived<bool>& d) { return d(1); }  //~ ERROR GTI-S2040
+int dereference(demo::Derived<bool>& d) { return *d; }  //~ ERROR GTI-S2040
+int convert(demo::Derived<bool>& d) { return int(d); }  //~ ERROR GTI-S2040
+void write(mut demo::Derived<bool>& d) { d.k = 3; }  //~ ERROR GTI-S2040
+int main() { return 0; }

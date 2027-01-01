@@ -33,7 +33,15 @@ struct FailureArtifactIdentity {
 
 struct FailureSourceDescriptor {
   SourceUnitId sourceUnit = 0;
+  // Identifies the unit within this artifact.
   std::string logicalName;
+  // What a message prints, where that is not the logical name: a unit of
+  // another package has the name that its own package gives it.
+  std::string packageName;
+
+  [[nodiscard]] const std::string &printedName() const {
+    return packageName.empty() ? logicalName : packageName;
+  }
 
   friend bool operator==(const FailureSourceDescriptor &,
                          const FailureSourceDescriptor &) = default;
@@ -42,10 +50,16 @@ struct FailureSourceDescriptor {
 struct FailureSiteDescriptor {
   FailureSiteId id = 0;
   std::string logicalSource;
+  // As in the source's descriptor.
+  std::string packageSource;
   int line = 1;
   std::size_t start = 0;
   std::size_t end = 0;
   std::vector<DefinedFailureOutcome> outcomes;
+
+  [[nodiscard]] const std::string &printedSource() const {
+    return packageSource.empty() ? logicalSource : packageSource;
+  }
 
   friend bool operator==(const FailureSiteDescriptor &,
                          const FailureSiteDescriptor &) = default;

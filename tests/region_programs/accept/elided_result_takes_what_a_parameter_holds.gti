@@ -1,0 +1,7 @@
+// Rust wants a lifetime written here (E0106). The caller keeps `v` borrowed.
+import std.vector;
+import std.utility;
+struct Plain<lifetime a> { int&<a> at; Plain(int&<a> at) : at(at) {} };
+std::vector<Plain> take(mut std::vector<std::vector<Plain>>& v) { return std::exchange(v[0], std::vector<Plain<_>>()); }
+
+int main() { int n = 5; mut std::vector<std::vector<Plain<_>>> v{}; mut std::vector<Plain<_>> row{}; row.push_back(Plain<_>(n)); v.push_back(std::move(row)); auto r = take(v); return r[0].at - 5; }

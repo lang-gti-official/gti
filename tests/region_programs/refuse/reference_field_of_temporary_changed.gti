@@ -1,0 +1,25 @@
+// The reference taken out of the temporary still borrows the owner.
+//! overlapping borrow may still be live
+//! native
+class Look<lifetime a> {
+public:
+  int&<a> number;
+  Look(int&<a> number) : number(number) {}
+};
+class Loud<lifetime a> {
+public:
+  int&<a> number;
+  Loud(int&<a> number) : number(number) {}
+  ~Loud() {}
+};
+class Outer<lifetime a> {
+public:
+  Look<a> look;
+  Outer(Look<a> look) : look(look) {}
+};
+int main() {
+  mut int owner = 1;
+  int& nested = Outer<_>(Look<_>(owner)).look.number;
+  owner = 2;
+  return nested - 1;
+}

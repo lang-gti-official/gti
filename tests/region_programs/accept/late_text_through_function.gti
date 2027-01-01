@@ -1,0 +1,15 @@
+// A function puts the text into an object that only looks at it at its end.
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+void fine(std::string_view text) { }
+struct A<F, lifetime v> { F f; mut std::string_view<v> v; A(F f, std::string_view<v> v) : f(f), v(v) {} ~A() { this.f(this.v); } };
+void run<lifetime v>(mut A<std::function_ptr<void(std::string_view)>, v> d, std::string_view<v> n) { d.v = n; }
+int main() {
+  {
+    std::function_ptr<void(std::string_view)> p{fine}; std::string t{"a text that is long enough to live on the heap"};
+    run(A<std::function_ptr<void(std::string_view)>, _>(p, "lit"), t.view());
+  }
+  return 0;
+}

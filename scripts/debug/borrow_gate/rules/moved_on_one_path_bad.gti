@@ -1,0 +1,5 @@
+class Reads<lifetime a> { public: int&<a> n; Reads(int&<a> n) : n(n) {} ~Reads() { int m = this.n; } int&<a> get() { return this.n; } int size() { return 1; } };
+Reads<a> keep<lifetime a>(int&<a> n) { return Reads<a>(n); }
+void take(Reads<_> r) {}
+int f(bool c) { mut int n = 1; { mut Reads<_> r = Reads<_>(n); if (c) { take(std::move(r)); } n = 2; } return n; }
+int main() { return f(false); }

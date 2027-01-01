@@ -1,0 +1,25 @@
+// The thread returns a function pointer that takes any text. Whoever joins it
+// can use it as one that takes text for `static`.
+//! concurrent
+import std.functional;
+import std.string;
+import std.string_view;
+import std.thread;
+void look(std::string_view text) { bool none = text.empty(); }
+[[unsafe_transfer]] struct Box<T> {
+  T f;
+  Box(T f) : f(f) {}
+};
+Box<std::function_ptr<void(std::string_view)>> make() {
+  std::function_ptr<void(std::string_view)> p{look};
+  return Box<std::function_ptr<void(std::string_view)>>(p);
+}
+int main() {
+  mut auto thread =
+      std::thread_result<Box<std::function_ptr<void(std::string_view<static>)>>>();
+  [[discard]] thread.start(
+      []() -> Box<std::function_ptr<void(std::string_view)>> { return make(); });
+  auto result = thread.join();
+  if (result.has_value()) result.value().f("a literal");
+  return 0;
+}

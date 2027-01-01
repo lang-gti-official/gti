@@ -166,6 +166,8 @@ private:
   const SemanticModel::LentFunction *previous = nullptr;
 };
 
+struct MacroProofAccess;
+
 class SemanticVisitor::Impl final : public ExprVisitor,
                                     public StmtVisitor,
                                     public SemanticInstanceProvider {
@@ -347,6 +349,9 @@ public:
   std::shared_ptr<RegionSchemes> regionSchemes;
   [[nodiscard]] RegionSchemes &regionSchemeBuilder();
   const RegionScheme &regionScheme(const SchemeOwner &owner);
+  std::optional<RegionStorageDeclaration> storageDeclaration(SymbolId) const;
+  std::optional<std::string> storageMemberIdentity(SymbolId) const;
+
   RegionTypes
   substituteRegionTypes(const std::vector<RegionType> &types,
                         const RegionSubstitution &substitution,
@@ -354,12 +359,16 @@ public:
                         const RegionSource &fresh);
   RegionTypes freshRegionType(const SemanticType &type,
                               const RegionSource &fresh);
+  RegionTypes instanceRegionType(const SemanticType &type,
+                                 const RegionSource &fresh);
   const RegionScheme &lambdaScheme(const SemanticType &type);
-  RegionTypes writtenLocalType(const SchemeOwner &body,
-                               const VariableDecl &local,
-                               const RegionSource &fresh);
+  WrittenLocal writtenLocalType(const SchemeOwner &body,
+                                const VariableDecl &local,
+                                const RegionSource &fresh);
   WrittenRegions writtenRegions(const SchemeOwner &body, const Expr &expression,
                                 const RegionSource &fresh);
+  std::optional<std::vector<std::optional<WrittenLocal>>>
+  typeDefaults(const SchemeOwner &function, const RegionSource &fresh);
   std::vector<SchemeOwner> intrinsicDeclarations(IntrinsicKind kind);
   std::vector<const Stmt *> regionDeclarations() const;
   std::vector<SchemeOwner> regionSchemeOwners(SourceUnitId unit);
@@ -401,6 +410,23 @@ public:
   }
   // Workers share the request's StagedConstantResults, which carries it.
   std::shared_ptr<HirConstantInstances> constantInstances;
+  bool nativeBorrowCheck = false;
+  // While the expression of a constant is judged: the scheme of the function
+  // that stands for it, which no declaration describes.
+  const RegionScheme *stagedExpressionScheme = nullptr;
+  class StagedRegionSchemes;
+  // Whether the lifetime check judges what constants run, in a worker too.
+  [[nodiscard]] bool nativeConstants() const {
+    return nativeBorrowCheck ||
+           (requestSession.stagedConstants &&
+            requestSession.stagedConstants->nativeBorrowCheck);
+  }
+  // What outlives this analysis: stores of finished macro programs, of their
+  // proofs and of their results, in memory or on disk. Another checker may have
+  // judged what they hold, and no row says which. So with the lifetime check
+  // an analysis neither reads nor fills one.
+  [[nodiscard]] const MacroProofAccess *storedMacroProofs() const;
+  void setProceduralVerificationCache(std::shared_ptr<MirVerificationCache>);
   [[nodiscard]] std::vector<GenericBody> genericBodies() const {
     std::vector<GenericBody> found;
     for (const SourceUnit &unit : sourceGraph->sourceUnits())
@@ -440,6 +466,12 @@ public:
                            const ProgramRequest &request);
 
   [[nodiscard]] bool hadError() const;
+  // The refused constants (see StagedConstantResults::Refusal) from `first`
+  // on that `reported` does not mention.
+  [[nodiscard]] std::vector<Diagnostic>
+  constantRefusals(std::span<const Diagnostic> reported,
+                   std::size_t first = 0) const;
+  void settleConstantRefusals();
   // Ends an analysis: whatever became of the errors that explained omitted
   // refusals (Diagnostic::omittedRefusal), a list without an error reports
   // them. An unexpanded macro can therefore never pass.
@@ -467,6 +499,9 @@ public:
   lifecycleBoundBorrowCarrierFor(const SemanticType &type) const override;
   [[nodiscard]] std::optional<EnumTypeInfo>
   enumTypeFor(const SemanticType &type) const override;
+  [[nodiscard]] SemanticType computedType(SemanticType type) const override {
+    return selectExactClassSpecialization(std::move(type));
+  }
 
   void attachDeclarationDocumentation(SymbolId symbol, const Stmt &declaration);
 
@@ -519,6 +554,8 @@ public:
         visitor.semanticModel.beginInstanceReuseJournal();
       visitor.diagnostics.clear();
       visitor.reanalysisBase = &baseModel;
+      key = instance;
+      enclosingKey = std::exchange(visitor.reanalysisKey, &key);
       // A constant that one of the instance's static assertions requires can
       // need the instance itself (reflecting on its own fields, constructing
       // it), so staging may reanalyse it in a nested worker. The enclosing
@@ -569,6 +606,7 @@ public:
       visitor.nextPlaceSelectionId = savedPlaceSelectionId;
       visitor.instanceBaseModel = nullptr;
       visitor.reanalysisBase = nullptr;
+      visitor.reanalysisKey = enclosingKey;
       visitor.instanceAnalysisActive = false;
       visitor.requestSession.assertionsOwnedUpChain = false;
       if (!nested)
@@ -590,6 +628,8 @@ public:
     ProgramExpressionCache savedProgramExpressionCache;
     std::vector<ProgramFullExpressionState> savedFullExpressionStates;
     std::shared_ptr<std::vector<InstanceAnalysisKey>> openReanalyses;
+    InstanceAnalysisKey key;
+    const InstanceAnalysisKey *enclosingKey = nullptr;
     bool nested = false;
   };
 
@@ -651,6 +691,9 @@ public:
                  initializerBodyNeeds.end());
     return needs;
   }
+  // See SemanticVisitor::bodiesMissingInConstants.
+  [[nodiscard]] std::vector<const FunctionDecl *>
+  bodiesMissingInConstants() const;
   // Bound package functions that may access storage, and that code outside
   // main reaches.
   std::vector<const FunctionDecl *> initializerBodyNeeds;
@@ -781,6 +824,11 @@ public:
     if (!lateDemandReady || bodyPhaseActive || instanceAnalysisActive)
       return analyze();
     const std::shared_ptr<BodyContext> context = requestSession.bodyContext;
+    const std::uint64_t refusalsBefore = constantRefusalSerial();
+    const std::size_t firstRefusal =
+        requestSession.stagedConstants
+            ? requestSession.stagedConstants->refusals.size()
+            : 0;
     for (std::size_t round = 0;; ++round) {
       if (reuse != nullptr && reuse->lookup) {
         if (auto cached =
@@ -830,8 +878,13 @@ public:
             context->need(*body);
         if (context != nullptr)
           context->carryRequests(needs);
-        lateDemandResultClean = needed.empty();
-        if (lateDemandResultClean && context != nullptr)
+        // Such an error belongs to the instance that asked, like its others.
+        for (Diagnostic &refusal :
+             constantRefusals(result.diagnostics, firstRefusal))
+          result.diagnostics.push_back(std::move(refusal));
+        lateDemandResultClean =
+            needed.empty() && constantRefusalSerial() == refusalsBefore;
+        if (needed.empty() && context != nullptr)
           context->commitWrites(needs);
         if (finalConsulted != nullptr)
           *finalConsulted = std::move(consulted);
@@ -1393,7 +1446,9 @@ private:
 
   void recordDefaultArgumentDependencies(std::span<const Expr *const> defaults);
 
-  void validateDefaultArgumentCycles();
+  // An instance leaves the cycles of field defaults to the program's own pass:
+  // constant evaluation reports a cycle that it ran into by itself.
+  void validateDefaultArgumentCycles(bool reportFieldDefaults = true);
 
   void analyzeParameterDefaults(std::span<const Parameter> parameters,
                                 std::span<const SemanticType> parameterTypes,
@@ -1805,6 +1860,9 @@ private:
     // payload, selected by a switch pattern or reborrowed at that same
     // referent. A binding fact, independent of any loan record.
     bool selectedReference = false;
+    // The payload stores a read-only reference, and no other alternative of its
+    // enum borrows anything, so the enum's one lifetime is this reference's.
+    bool selectedOnlySharedReference = false;
     // Conditional dependency facts follow value flow. Existing valueState and
     // loan flow remain the authority for availability and liveness.
     std::optional<SemanticBorrowDependencySet> completeBorrowSet;
@@ -2400,8 +2458,13 @@ private:
     };
     Headroom headroom;
     // The staged evaluations currently being lowered, outermost first, by
-    // target declaration (see stagedNestingLimit); also names a cycle.
-    std::vector<const void *> stagingChain;
+    // target declaration (see stagedNestingLimit); also names a cycle. The
+    // instance is the one whose reanalysis asked for the evaluation.
+    struct StagedTarget {
+      const void *declaration = nullptr;
+      std::optional<InstanceAnalysisKey> instance;
+    };
+    std::vector<StagedTarget> stagingChain;
     // The per-request limit this request last exhausted, and the function
     // executing when it did. Failure-only evidence for the diagnostic.
     struct Exhaustion {
@@ -2552,6 +2615,39 @@ private:
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
     std::shared_ptr<HirConstantInstances> instances;
+    // SemanticVisitor::setNativeBorrowCheck, for the workers too.
+    bool nativeBorrowCheck = false;
+    // The constants that the lifetime check did not accept or could not judge.
+    // Whoever asked may take the failure for a "no", or drop its message with
+    // the rest of an attempt. But it is no answer to any question of the
+    // language. So each one is an error of the request (see
+    // settleConstantRefusals).
+    struct Refusal {
+      Diagnostic diagnostic;
+      // What another error has to say to make this one superfluous.
+      std::string reason;
+      // Whether the lifetime check has an error to show, or only a reason.
+      bool proven = false;
+      // The bodies that were missing when it was made. With one it is no
+      // verdict yet: the request is repeated with them (see
+      // SemanticVisitor::bodiesMissingInConstants).
+      std::vector<const FunctionDecl *> missing;
+      [[nodiscard]] bool same(const Refusal &other) const {
+        return diagnostic == other.diagnostic && reason == other.reason &&
+               proven == other.proven;
+      }
+      [[nodiscard]] bool reportedBy(std::span<const Diagnostic> errors) const;
+    };
+    std::vector<Refusal> refusals;
+    // Changes with each of them, also with one whose attempt is repeated.
+    std::uint64_t refusalSerial = 0;
+    // The expressions that the request's analyzers are at, the innermost first.
+    struct Site {
+      const Expr *expression = nullptr;
+      const Site *outer = nullptr;
+    };
+    // If semantic analysis is ever parallelised, this moves to the analyzer.
+    const Site *site = nullptr;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
     unsigned proceduralBodyJobs = 1;
     std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
@@ -2576,9 +2672,49 @@ private:
     [[nodiscard]] static bool reusable(const ConstantValue &value);
   };
 
+  // Names the expression at work, for the place of a refusal.
+  class ConstantSiteScope {
+  public:
+    ConstantSiteScope(const Impl &analyzer, const Expr &expression)
+        : results(analyzer.nativeConstants()
+                      ? analyzer.requestSession.stagedConstants.get()
+                      : nullptr) {
+      if (!results)
+        return;
+      site = {&expression, results->site};
+      results->site = &site;
+    }
+    ~ConstantSiteScope() {
+      if (results)
+        results->site = site.outer;
+    }
+    ConstantSiteScope(const ConstantSiteScope &) = delete;
+    ConstantSiteScope &operator=(const ConstantSiteScope &) = delete;
+
+  private:
+    StagedConstantResults *results;
+    StagedConstantResults::Site site;
+  };
+
   struct ConstexprInterpreter {
     std::shared_ptr<ConstexprWorkBudget> work;
+    // Whoever asks is right without the value, which only makes something more
+    // exact. So a constant that the lifetime check refuses is no error here.
+    bool dispensable = false;
+    // What the lifetime check refused in the expression that is evaluated. It
+    // counts once the whole expression has no value.
+    struct Refused {
+      Token location;
+      std::string detail;
+      std::vector<Diagnostic> errors;
+      Token callSite;
+      std::vector<const FunctionDecl *> missing; // see Refusal
+    };
+    std::vector<Refused> refused;
     std::size_t callDepth = 0;
+    // Default arguments open around the current expression. They are evaluated
+    // in the caller, whose depth they must not change.
+    std::size_t defaultDepth = 0;
     bool requireMir = false;
     bool recordValues = true;
     bool allowVoidCompletion = false;
@@ -2597,6 +2733,13 @@ private:
     // compatibility evaluator keeps falling back to it; a context without
     // one reports this failure instead of an unexplained one.
     std::optional<ConstexprEvaluation> stagingRejection;
+    // Whether the lifetime check refused the program of the latest staged
+    // evaluation, and its errors.
+    bool lifetimeRefused = false;
+    std::vector<Diagnostic> lifetimeErrors;
+    // Whether the latest staged evaluation had a program that the checks
+    // accepted, even if the MIR interpreter could not finish it.
+    bool stagedProgramAccepted = false;
     const Expr *immediateRoot = nullptr;
     const Expr *expressionRoot = nullptr;
     bool expressionNeedsMir = false;
@@ -2662,6 +2805,8 @@ private:
       const GenericSubstitution &substitution,
       const std::optional<ConstantValue> &receiver, const Token &callSite,
       ConstexprInterpreter &context, const Expr *expressionRoot = nullptr);
+  // Records that the lifetime check did not accept what a constant runs.
+  void noteConstantRefusal(const ConstexprInterpreter::Refused &refused);
   // The reuse key of a staged evaluation, or none when it cannot be reused.
   [[nodiscard]] std::optional<StagedConstantResults::Key> stagedConstantKey(
       const std::variant<const FunctionDecl *, ResolvedConstructionInfo>
@@ -2779,6 +2924,10 @@ private:
                                const ConstexprInterpreter &context) const;
 
   [[nodiscard]] ConstexprEvaluation
+  evaluateConstexprDefaultArgument(const Expr &argument, const Token &callSite,
+                                   ConstexprInterpreter &context);
+
+  [[nodiscard]] ConstexprEvaluation
   evaluateConstexprCall(const Expr &source, const ResolvedCallInfo &resolved,
                         const Expr *receiver,
                         const std::vector<const Expr *> &explicitArguments,
@@ -2850,6 +2999,10 @@ private:
   completeConstructorBorrow(const ResolvedConstructionInfo &construction,
                             const SourceSpan &site);
   std::optional<FunctionBorrowDependencySummary> completeBorrowQuery(
+      const InstanceAnalysisKey &key, const SemanticType &result,
+      std::span<const SemanticType> parameters, const Token &name,
+      const SourceSpan &site, const ConstructorDecl *constructor = nullptr);
+  std::optional<FunctionBorrowDependencySummary> completeBorrowQueryOnce(
       const InstanceAnalysisKey &key, const SemanticType &result,
       std::span<const SemanticType> parameters, const Token &name,
       const SourceSpan &site, const ConstructorDecl *constructor = nullptr);
@@ -2947,6 +3100,10 @@ private:
   [[nodiscard]] bool
   nonDecreasingNominalRecurrence(const SemanticType &type,
                                  std::span<const SemanticType> active) const;
+
+  [[nodiscard]] bool
+  growingNominalRecurrence(const SemanticType &type,
+                           std::span<const SemanticType> active) const;
 
   [[nodiscard]] SemanticTypeTraits
   lambdaTraitsForCaptures(std::span<const SemanticType> captureTypes) const;
@@ -4105,7 +4262,9 @@ private:
   [[nodiscard]] std::vector<SemanticLoanPlace>
   loanPlaces(const ExprPtr &expression, bool transient = false);
 
-  [[nodiscard]] bool isUnionMember(SymbolId field) const;
+  [[nodiscard]] bool isUnionMember(SymbolId field) const {
+    return unionMemberSymbols.contains(field);
+  }
   [[nodiscard]] UnionMemberQuery unionMemberQuery() const {
     return [this](SymbolId field) { return isUnionMember(field); };
   }
@@ -5467,22 +5626,36 @@ private:
 
   [[nodiscard]] const ConstantValue *constantFor(const Symbol &symbol) const;
 
-  [[nodiscard]] std::optional<CompileTimeValue>
-  genericValueArgument(const TypeRef &argument) const;
+  // The value of a named integer constant, also where a signature is resolved
+  // and the binding has not been evaluated yet.
+  [[nodiscard]] std::optional<std::uint64_t>
+  namedUnsignedConstant(const Token &name,
+                        const std::vector<std::string> *fromScope) const;
+
+  [[nodiscard]] std::optional<CompileTimeValue> genericValueArgument(
+      const TypeRef &argument,
+      const std::vector<std::string> *fromScope = nullptr) const;
 
   [[nodiscard]] bool
   reportGenericValueArgumentFailure(const TypeRef &argument,
                                     std::string_view context);
 
-  [[nodiscard]] ArrayExtentEvaluation
-  evaluateResolvedArrayExtent(const ArrayExtentExpr &expression) const;
+  [[nodiscard]] ArrayExtentEvaluation evaluateResolvedArrayExtent(
+      const ArrayExtentExpr &expression,
+      const std::vector<std::string> *fromScope = nullptr) const;
 
-  [[nodiscard]] std::optional<CompileTimeValue>
-  resolvedArrayExtent(const ArrayExtentExprPtr &extent) const;
+  [[nodiscard]] std::optional<CompileTimeValue> resolvedArrayExtent(
+      const ArrayExtentExprPtr &extent,
+      const std::vector<std::string> *fromScope = nullptr) const;
 
   void validateArrayExtent(const ArrayExtentExprPtr &extent);
 
   void validateType(const TypeRef &type, bool allowNativeFunctionType = false);
+  // Reports a signature type whose named constant had no value, or another
+  // one, when the signature was resolved.
+  void validateSignatureConstants(const TypeRef &type,
+                                  const SemanticType &resolved,
+                                  const SemanticType &recorded);
   void validateTypeWithSyntax(const TypeRef &type,
                               bool allowNativeFunctionType = false);
 
@@ -5616,10 +5789,12 @@ private:
 
   struct GenericDefaultConstant {
     std::uint64_t value = 0;
+    bool uint64 = false;
     SourceUnitId sourceUnit = 0;
     bool internalLinkage = false;
     std::string qualifiedName;
     Token declaration;
+    const VariableDecl *variable = nullptr;
   };
 
   struct GenericDefaultConstantUse {
@@ -6262,6 +6437,10 @@ private:
   void narrowTaskSuppliers(const Call &call, ResolvedCallInfo &resolved) const;
   void checkTaskLambdaArguments(const Call &call);
   [[nodiscard]] bool lambdaHoldsText(const SemanticType &capture) const;
+  [[nodiscard]] bool storesCapturedText(const SemanticType &type,
+                                        std::size_t depth = 0) const;
+  [[nodiscard]] bool mayHideBorrowedArgument(const SemanticType &type,
+                                             std::size_t depth = 0) const;
   [[nodiscard]] bool storesTextLambda(const SemanticType &type,
                                       std::size_t depth = 0) const;
   // The parameters whose arguments a task of this signature borrows.
@@ -6632,6 +6811,16 @@ private:
   // interfaces, that instantiates class `base`.
   [[nodiscard]] std::optional<SemanticType>
   inheritedClassInstance(const SemanticType &derived, ClassId base) const;
+  // Reports a concrete class whose chain of bases, with the exact
+  // specializations that its arguments select, has one class twice, or whose
+  // virtual methods would come from another class than its generic form's.
+  [[nodiscard]] bool validateSelectedBases(const SemanticType &type,
+                                           const Token &location);
+  // Reports a member that a concrete class lacks, because its arguments
+  // select an exact specialization of the base that declares it.
+  [[nodiscard]] bool validateSelectedMember(const SemanticType &objectType,
+                                            const MemberInfo &member,
+                                            const Token &name);
 
   // The receiver's direct text field, or text payload of a payload-enum
   // field, that every returned reference to text designates, in a
@@ -7055,6 +7244,8 @@ private:
                               const SemanticType &subject) const;
   [[nodiscard]] bool
   metaHasStableDeclarations(const SemanticType &subject) const;
+  [[nodiscard]] bool mayNameLifetime(const SemanticType &type,
+                                     std::vector<SemanticType> &visiting) const;
   [[nodiscard]] std::string
   objectTypeIdentity(const SemanticType &subject) const;
   [[nodiscard]] std::optional<ConstantValue>
@@ -7915,6 +8106,7 @@ private:
 
   [[nodiscard]] PlaceKey placeKey(const SemanticPlace &place) const;
 
+  [[nodiscard]] static bool located(const SemanticPlace &place);
   [[nodiscard]] SemanticPlace semanticPlace(const Expr *expression);
 
   [[nodiscard]] SemanticPlace semanticPlace(const ExprPtr &expression);
@@ -8406,6 +8598,8 @@ private:
     // Field and payload symbols written `std::string_view<static>`
     // (staticTextDeclaration): they hold only ownerless text (L-OWN-02).
     std::unordered_set<SymbolId> staticTextSymbols;
+    // The members of every union. They share their storage.
+    std::unordered_set<SymbolId> unionMemberSymbols;
     std::unordered_set<const VariableDecl *> predeclaredVariables;
     std::unordered_map<const VariableDecl *, const Token *>
         mutableFieldGroupOrigins;
@@ -8835,8 +9029,13 @@ private:
         conditionalRelayReturns;
     ValueFlowState valueFlow;
     std::unordered_set<std::string> reportedCompilerPrivateAccess;
-    std::unordered_map<const Expr *, const ParameterDefault *>
-        defaultArgumentSyntax;
+    // Every default that is written once and expanded where it is omitted: the
+    // default of a parameter by its '=', the default of a field by its name.
+    struct DefaultSyntax {
+      Token location;
+      bool field = false;
+    };
+    std::unordered_map<const Expr *, DefaultSyntax> defaultArgumentSyntax;
     std::unordered_map<const Expr *, std::vector<const Expr *>>
         defaultArgumentDependencies;
     std::unordered_set<const Expr *> reportedDefaultArgumentCycles;
@@ -8955,6 +9154,9 @@ private:
     bool analyzingPackFoldElement = false;
     bool analyzingDependentConstantCondition = false;
     bool constantConditionGenericDependency = false;
+    // This worker analyses bodies for a question that needs no answer. See
+    // ConstexprInterpreter::dispensable.
+    bool dispensableQuestion = false;
     bool allowPayloadEnumeratorReference = false;
     bool currentStaticMemberFunction = false;
     bool allowPackTypeReference = false;
@@ -8972,6 +9174,8 @@ private:
     // every kind of concrete reanalysis. instanceBaseModel publishes the
     // same model to function and constructor bodies only.
     const SemanticModel *reanalysisBase = nullptr;
+    // The instance whose reanalysis is running, owned by its scope.
+    const InstanceAnalysisKey *reanalysisKey = nullptr;
     const FunctionDecl *currentFunctionDeclaration = nullptr;
     const ConstructorDecl *currentConstructorDeclaration = nullptr;
     std::optional<SemanticType> contextualInitializerType;
@@ -9157,7 +9361,7 @@ private:
       &genericDefaultConstants = requestSession.genericDefaultConstants;
   std::vector<GenericDefaultConstantUse> &genericDefaultConstantUses =
       requestSession.genericDefaultConstantUses;
-  std::unordered_map<const Expr *, const ParameterDefault *>
+  std::unordered_map<const Expr *, RequestSessionState::DefaultSyntax>
       &defaultArgumentSyntax = requestSession.defaultArgumentSyntax;
   std::unordered_map<const Expr *, std::vector<const Expr *>>
       &defaultArgumentDependencies = requestSession.defaultArgumentDependencies;
@@ -9193,6 +9397,8 @@ private:
   std::vector<EnumInfo> &enums = requestSession.catalog.enums;
   std::unordered_set<SymbolId> &staticTextSymbols =
       requestSession.catalog.staticTextSymbols;
+  std::unordered_set<SymbolId> &unionMemberSymbols =
+      requestSession.catalog.unionMemberSymbols;
   std::vector<std::unordered_map<std::string, SemanticType>>
       &typeParameterScopes = requestSession.typeParameterScopes;
   std::vector<std::unordered_map<std::string, CompileTimeValue>>
@@ -9555,9 +9761,18 @@ private:
   // not change the key (see StagedConstantResults).
   [[nodiscard]] std::vector<const FunctionDecl *>
   pendingConstexprDefinitions() const;
+  // It also counts the constants that the lifetime check refused: what was
+  // found out with one is no more a fact than what was found without a body.
   [[nodiscard]] std::uint64_t bodyNeedSerial() const {
-    return requestSession.bodyContext ? requestSession.bodyContext->needSerial()
-                                      : 0;
+    return (requestSession.bodyContext
+                ? requestSession.bodyContext->needSerial()
+                : 0) +
+           constantRefusalSerial();
+  }
+  [[nodiscard]] std::uint64_t constantRefusalSerial() const {
+    return requestSession.stagedConstants
+               ? requestSession.stagedConstants->refusalSerial
+               : 0;
   }
   // Whether the last withLateDemand result was computed with every needed
   // body available; only such a result may be retained across snapshots.
@@ -9672,6 +9887,7 @@ private:
   bool &instanceAnalysisActive = requestSession.instanceAnalysisActive;
   const SemanticModel *&instanceBaseModel = requestSession.instanceBaseModel;
   const SemanticModel *&reanalysisBase = requestSession.reanalysisBase;
+  const InstanceAnalysisKey *&reanalysisKey = requestSession.reanalysisKey;
   const FunctionDecl *&currentFunctionDeclaration =
       requestSession.currentFunctionDeclaration;
   const ConstructorDecl *&currentConstructorDeclaration =
@@ -9798,7 +10014,12 @@ private:
   };
   StagedWorker stagedWorker;
   [[nodiscard]] Impl &
-  stagedWorkerFor(const std::shared_ptr<ConstexprWorkBudget> &work);
+  stagedWorkerFor(const std::shared_ptr<ConstexprWorkBudget> &work,
+                  bool dispensable = false);
+  // Whether the constant depends on a parameter that has no concrete type or
+  // value, of its own code or of the body that asks for it.
+  [[nodiscard]] bool
+  openConstantInputs(const GenericSubstitution &substitution) const;
 };
 
 // The frozen analyzer of a trusted prefix (see semantic_preamble.h). It owns

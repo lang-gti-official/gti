@@ -1,0 +1,20 @@
+// Complete native proofs admit safe caller stores without becoming legacy receipts.
+env GTI_NATIVE_BORROW_CHECK=0
+$ gti main.gti --emit-mir -o ordinary.mir
+? 65
+stderr: GTI-S2045
+env GTI_NATIVE_BORROW_CHECK=1
+env GTI_COMPILER_VALIDATION=0
+$ gti main.gti -O0 -o app-O0
+$ ./app-O0
+$ gti main.gti -O3 -o app-O3
+$ ./app-O3
+$ gti expired.gti --emit-mir -o expired.mir
+? 65
+!stderr: GTI-B0001
+$ gti build app
+$ gti run app
+env GTI_NATIVE_BORROW_CHECK=0
+$ gti build app
+? 65
+stderr: GTI-S2045

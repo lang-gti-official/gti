@@ -1,0 +1,21 @@
+import std.io;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+class Keep<lifetime a> {
+public:
+  std::string_view<a> text;
+  Keep(std::string_view<a> text) : text(text) {}
+  std::string_view get() { return this.text; }
+};
+std::string_view<a> pass<lifetime a>(std::string_view<a> t) { return t; }
+void out<lifetime a>(std::string_view<a>& t, mut std::string_view<a>& o) { o = t; }
+void stat(std::string_view<static>& t) { slot = t; }
+Keep<a> keep<lifetime a>(std::string_view<a> t) { return Keep<a>(t); }
+int main() {
+  std::string owner{"a text that is long enough to live on the heap"};
+  mut std::string_view r = "x";
+  out(keep(owner.view()).get(), r);
+  std::println(r);
+  return 0;
+}

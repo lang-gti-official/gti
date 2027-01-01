@@ -1,0 +1,2 @@
+// Exact nonstatic caller text stores require complete native authority.
+$ python3 check.py "$GTI"

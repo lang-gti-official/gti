@@ -30,7 +30,7 @@ c_string viaLocal(c_string* items, int32_t index) {
   }
 }
 c_string first(Slots slots) { unsafe { return slots.items[0]; } }
-c_string viaReference(c_string*& items) { unsafe { return items[1]; } }
+c_string<a> viaReference<lifetime a>(c_string<a>*& items) { unsafe { return items[1]; } }
 std::string_view viewAt(std::string_view* item) { unsafe { return *item; } }
 std::string_view wordAt(std::string_view* items, int32_t index) {
   unsafe { return items[index]; }

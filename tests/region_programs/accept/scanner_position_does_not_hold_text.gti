@@ -1,0 +1,4 @@
+// Text that a scanner returns does not borrow the position it advances.
+import std.string;
+std::string_view next(std::string_view value, mut uint64_t& cursor) { cursor = cursor + 1; return value; }
+int main() { mut uint64_t c = 0; auto a = next("ab", c); auto b = next("ab", c); return a == b ? 0 : 1; }

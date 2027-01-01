@@ -26,8 +26,6 @@ public:
   std::string_view name() override { return text; }
 };
 
-mut std::string_view saved = "";
-
 std::size_t measure(Shape& shape) { return shape.name().size(); }
 
 int main() {
@@ -36,7 +34,7 @@ int main() {
   Shape& shape = named;
   std::println("{}", named.name());
   Named fixed{"literal"};
-  saved = fixed.name();
+  std::string_view saved = fixed.name();
   std::println("{}", saved);
   return measure(shape) == local.size() ? 0 : 1;
 }

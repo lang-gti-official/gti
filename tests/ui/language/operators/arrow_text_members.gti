@@ -23,12 +23,12 @@ public:
 // Paired receiver overloads: the step's use selects its form. A mutable
 // object takes the read-only step for a read such as `changing->size()`,
 // and the mutable step only when the use may mutate the referent.
-class Slot {
+class Slot<lifetime a> {
 public:
-  mut std::string_view text;
-  Slot(std::string_view text) : text(text) {}
+  mut std::string_view<a> text;
+  Slot(std::string_view<a> text) : text(text) {}
   std::string_view& operator->() { return this.text; }
-  mut std::string_view& operator->() mut { return this.text; }
+  mut std::string_view<a>&<this> operator->() mut { return this.text; }
 };
 
 // The same rule through a generic wrapper whose referent is an unrelated

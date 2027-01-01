@@ -35,8 +35,17 @@ Terms freeTerms(const RegionType &type) {
         for (const SchemeRegion region : part.regions)
           if (!bound.contains(region))
             add(region);
-        for (const RegionType &argument : part.arguments)
-          visit(argument);
+        // A closure holds what it captures, and a function holds nothing. What
+        // their calls take and give is no part of the value.
+        std::size_t first = 0;
+        if (part.erased.kind == SemanticType::Lambda)
+          first = 1 + part.erased.lambdaParameterCount;
+        else if (part.erased.kind == SemanticType::Function ||
+                 part.erased.kind == SemanticType::FunctionItem ||
+                 part.erased.kind == SemanticType::NativeFunction)
+          return;
+        for (std::size_t i = first; i < part.arguments.size(); ++i)
+          visit(part.arguments[i]);
       };
   visit(type);
   return terms;
@@ -91,35 +100,29 @@ void occurrences(const RegionType &owner, const SemanticType &type,
 // type shows: where it names the object's type, or in all of its slots. An
 // owner without slots can keep none.
 void retain(const RegionType &object, const RegionType &owner,
-            std::vector<SchemeOutlives> &relations) {
-  const Terms held = freeTerms(object);
-  if (held.empty())
-    return;
+            IntrinsicFlow &flow) {
   std::vector<const RegionType *> found;
   occurrences(owner, object.erased, found);
   for (const RegionType *place : found)
-    flowInto(object, *place, relations);
+    flow.moves.push_back({object, *place});
   if (!found.empty())
     return;
-  const Terms slots = freeTerms(owner);
-  for (const SchemeOutlives::Term &longer : held) {
-    if (slots.empty())
-      relate(longer, staticSchemeRegion, relations);
-    for (const SchemeOutlives::Term &slot : slots)
-      if (const auto *region = std::get_if<SchemeRegion>(&slot))
-        relate(longer, *region, relations);
-  }
+  IntrinsicFlow::Hidden &hidden = flow.hidden.emplace();
+  hidden.object = object;
+  for (const SchemeOutlives::Term &slot : freeTerms(owner))
+    if (const auto *region = std::get_if<SchemeRegion>(&slot))
+      hidden.slots.push_back(*region);
 }
 
 // The reverse: an object read from `owner`'s storage holds what the owner's
 // type says such an object holds. Where the type does not name it, the address
 // is all there is.
 void supply(const RegionType &owner, const RegionType &object,
-            std::vector<SchemeOutlives> &relations) {
+            IntrinsicFlow &flow) {
   std::vector<const RegionType *> found;
   occurrences(owner, object.erased, found);
   for (const RegionType *place : found)
-    flowInto(*place, object, relations);
+    flow.moves.push_back({*place, object});
 }
 
 const RegionType &referentOf(const RegionType &type) {
@@ -151,8 +154,10 @@ std::optional<SchemeOwner> declarationFor(RegionSchemeProvider &schemes,
   const RegionScheme *found = nullptr;
   for (const SchemeOwner &owner : schemes.intrinsicDeclarations(use.kind)) {
     const RegionScheme &scheme = schemes.regionScheme(owner);
+    // Nothing shows whether this is the one that the call means.
     if (scheme.incomplete)
-      continue;
+      throw std::out_of_range("a declaration without lifetimes: " +
+                              *scheme.incomplete);
     // Only the shapes matter here. An operand can be recorded without its
     // reference, so one position says nothing about a type in another.
     const auto fits = [&](const RegionType &open, const RegionType &actual) {
@@ -342,9 +347,9 @@ IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
       flow.basis = Basis::Operation;
       equate(pointee(0), use.result.arguments.at(0), flow.relations);
       relate(ownRegion(argument(1)), ownRegion(use.result), flow.relations);
-      supply(referent(1), pointee(0), flow.relations);
+      supply(referent(1), pointee(0), flow);
       if (use.kind == IntrinsicKind::RawBorrowMut)
-        retain(pointee(0), referent(1), flow.relations);
+        retain(pointee(0), referent(1), flow);
       break;
     case IntrinsicKind::AllocateUniqueOwner:
       flow.construction = {.object = use.result.arguments.at(0)};
@@ -357,21 +362,21 @@ IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
       break;
     case IntrinsicKind::ObjectConstructOwned:
       flow.construction = {.object = pointee(0), .firstArgument = 2};
-      retain(pointee(0), referent(1), flow.relations);
+      retain(pointee(0), referent(1), flow);
       break;
     case IntrinsicKind::ObjectInitializeOwned:
-      retain(pointee(0), referent(1), flow.relations);
+      retain(pointee(0), referent(1), flow);
       break;
     case IntrinsicKind::ObjectRelocateOwned:
-      supply(referent(3), pointee(2), flow.relations);
-      retain(pointee(0), referent(1), flow.relations);
+      supply(referent(3), pointee(2), flow);
+      retain(pointee(0), referent(1), flow);
       break;
     case IntrinsicKind::ObjectBorrowOwned:
-      supply(referent(1), pointee(0), flow.relations);
+      supply(referent(1), pointee(0), flow);
       break;
     case IntrinsicKind::ObjectBorrowOwnedMut:
-      supply(referent(1), pointee(0), flow.relations);
-      retain(pointee(0), referent(1), flow.relations);
+      supply(referent(1), pointee(0), flow);
+      retain(pointee(0), referent(1), flow);
       break;
     case IntrinsicKind::EraseReference:
     case IntrinsicKind::EraseReferenceMut:
@@ -420,6 +425,13 @@ IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
         flow.invocations.push_back(
             {.callee = task, .firstArgument = use.parameters.size()});
       break;
+    // The compiler writes the place in the source, or its text, into the
+    // program. The operand is only looked at.
+    case IntrinsicKind::SourceFileName:
+    case IntrinsicKind::SourceFunctionName:
+    case IntrinsicKind::SourceLine:
+    case IntrinsicKind::SourceColumn:
+    case IntrinsicKind::SourceExpressionText:
     case IntrinsicKind::SyntaxSize:
     case IntrinsicKind::SyntaxText:
     case IntrinsicKind::SyntaxKind:
@@ -456,11 +468,19 @@ IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
     case IntrinsicKind::MacroFileContents:
     case IntrinsicKind::MacroFilePath:
     case IntrinsicKind::MacroFileSpan:
-    case IntrinsicKind::SourceFileName:
-    case IntrinsicKind::SourceFunctionName:
-    case IntrinsicKind::SourceLine:
-    case IntrinsicKind::SourceColumn:
-    case IntrinsicKind::SourceExpressionText:
+      // The others execute inside procedural MIR; only the expansion is
+      // folded. Handles belong to that evaluation's syntax arena, and text
+      // results are owning strings copied by procedural_services. Neither
+      // borrows the body's inputs. TransientSyntax cannot cross the constant
+      // evaluator's publish/import boundary, and runtime uses are rejected.
+      flow.basis = Basis::Operation;
+      for (const SchemeOutlives::Term &term : freeTerms(use.result)) {
+        if (const auto *region = std::get_if<SchemeRegion>(&term))
+          relate(staticSchemeRegion, *region, flow.relations);
+        else
+          throw std::out_of_range("a constant result with an unknown type");
+      }
+      break;
     case IntrinsicKind::MetaFieldCount:
     case IntrinsicKind::MetaFieldName:
     case IntrinsicKind::MetaFieldIsPublic:

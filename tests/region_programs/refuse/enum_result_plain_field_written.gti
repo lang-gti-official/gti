@@ -1,0 +1,32 @@
+// The result keeps the object of the caller borrowed.
+//! overlapping borrow may still be live
+//! native
+import std.utility;
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  mut int count;
+  Own(int&<a> link) : link(link), count(link) {}
+};
+enum class Slot<lifetime a> {
+  none,
+  some(int&<a> value)
+};
+Slot<a> of<lifetime a>(int&<a> value) { return Slot<_>::some(value); }
+int read<lifetime a>(Slot<a>& slot) {
+  switch (slot) {
+  case Slot::none: return 1;
+  case Slot::some(auto& value): return value;
+  }
+}
+Slot<b> part<lifetime a, lifetime b>(Own<a>&<b> own) {
+  auto r = of(own.count);
+  return std::move(r);
+}
+int main() {
+  int n = 4;
+  mut Own<_> own{n};
+  Slot<_> slot = part(own);
+  own.count = 9;
+  return read(slot) - 4;
+}

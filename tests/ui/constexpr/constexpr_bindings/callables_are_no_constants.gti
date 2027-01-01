@@ -1,0 +1,46 @@
+// A constant cannot hold a callable. The lifetime check relies on it: it does not
+// ask which texts the callables of a constant take, because there are none. A
+// form that becomes valid needs that check first.
+//@ check-fail
+import std.functional;
+import std.optional;
+import std.string_view;
+
+mut std::string_view<static> kept = "a";
+void keep(std::string_view<static> text) { kept = text; }
+
+using Any = std::function_ptr<void(std::string_view)>;
+
+class Has<T> {
+public:
+  T call;
+  constexpr Has(T call) : call(call) {}
+};
+struct Field { Any call; };
+enum Choice<T> { none, some(T call) };
+
+// No constexpr constructor makes one.
+constexpr Any object{keep}; //~ ERROR GTI-S2057 The selected constructor is not an available constexpr constructor.
+constexpr Any lambda{[](std::string_view<static> text) { kept = text; }}; //~ ERROR GTI-S2057 The selected constructor is not an available constexpr constructor.
+constexpr Field field{.call = Any(keep)}; //~ ERROR GTI-S2057 The selected constructor is not an available constexpr constructor.
+constexpr Has<Any> generic{Any(keep)}; //~ ERROR GTI-S2057 The selected constructor is not an available constexpr constructor.
+constexpr Any array[1] = {Any(keep)}; //~ ERROR GTI-S2057 The selected constructor is not an available constexpr constructor.
+constexpr std::optional<Any> optional{Any(keep)}; //~ ERROR GTI-S2057 The selected constructor is not an available constexpr constructor.
+struct Holder {
+  static constexpr Any object{keep}; //~ ERROR GTI-S2057 The selected constructor is not an available constexpr constructor.
+};
+constexpr Choice<Any> payload = Choice<Any>::some(Any(keep)); //~ ERROR GTI-S2057 bounded constexpr evaluator
+constexpr Any copied = object; //~ ERROR GTI-S2057 reads a binding that is not constexpr
+
+// Nor does a function that runs while compiling.
+constexpr Any make() { return Any(keep); } constexpr Any made = make(); //~ ERROR GTI-S2057 bounded constexpr evaluator
+
+// A constant pointer leads to constants only.
+Any changing{[](std::string_view text) {}};
+constexpr const Any* pointer = &changing; //~ ERROR GTI-S2057 bounded constexpr evaluator
+
+int main() {
+  static Any local{keep}; //~ ERROR GTI-S2057 The selected constructor is not an available constexpr constructor.
+  constexpr auto closure = [](std::string_view<static> text) { kept = text; }; //~ ERROR GTI-S2057 is not supported yet.
+  return 0;
+}

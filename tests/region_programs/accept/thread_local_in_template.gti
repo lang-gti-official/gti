@@ -1,0 +1,7 @@
+// A template copies a `thread_local` that is named with its namespace.
+namespace detail {
+struct Dec { mut uint64_t id = 0; mut bool stopped = false; Dec() = default; };
+thread_local mut Dec decisions{};
+}
+detail::Dec take<T>(T& v) { if (detail::decisions.stopped) { return detail::Dec(); } auto result = detail::decisions; return result; }
+int main() { int x = 1; auto r = take(x); return r.stopped ? 1 : 0; }

@@ -1,0 +1,12 @@
+// A macro's variable in the initializer of a global says that it holds for the
+// whole program, and borrows another variable of the macro.
+//! the end of its storage
+class View<lifetime a> { public: int&<a> number; View(int&<a> number) : number(number) {} };
+using Always = View<static>;
+#macro int look(int x) {
+  int own = x;
+  Always view = View<_>(own);
+  return view.number;
+}
+int first = look!(3);
+int main() { return first - 3; }

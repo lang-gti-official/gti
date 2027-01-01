@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gti/borrow_check_options.h"
 #include "gti/diagnostic.h"
 #include "gti/driver/native_toolchain.h"
 #include "gti/driver/project.h"
@@ -20,6 +21,7 @@ struct BuildScriptExecutionOptions {
   std::optional<ToolchainLayout> hostToolchain;
   unsigned jobs = 1;
   bool verbose = false;
+  BorrowCheckOptions borrowCheck = BorrowCheckOptions::fromEnvironment();
 };
 
 struct BuildScriptOutcome {

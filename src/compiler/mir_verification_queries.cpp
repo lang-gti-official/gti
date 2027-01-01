@@ -2832,10 +2832,17 @@ const MirLoan *rawBorrowResultLoan(const MirBody &body,
       loan->producedBy != instruction.hirValue || loan->entry ||
       loan->escapes || loan->lifecycleBound ||
       (witness.kind == MirOperandKind::Loan &&
-       (!parent || loan->parent != witness.loan ||
-        (mutableBorrow && parent->access != AccessMode::Mutable))))
+       (!parent || (mutableBorrow && parent->access != AccessMode::Mutable))))
     return nullptr;
   return loan;
+}
+
+bool rawBorrowNamesWitness(const MirBody &body,
+                           const MirInstruction &instruction) {
+  const MirLoan *const loan = rawBorrowResultLoan(body, instruction);
+  const auto &witness = instruction.operands[1];
+  return loan &&
+         (witness.kind != MirOperandKind::Loan || loan->parent == witness.loan);
 }
 
 bool ownedContentEntry(const MirBody &entryBody, const MirLoan &entryLoan,
@@ -3435,6 +3442,28 @@ bool callerTextResult(const MirBody &body, const MirInstruction &call) {
   return std::ranges::all_of(path, [](const auto &part) {
     return part.kind == MirProjectionKind::Field;
   });
+}
+
+bool overrideKeepsRootBorrow(const MirFunctionInstance &target,
+                             const MirFunctionInstance &root) {
+  if (root.returnBorrowAccess != target.returnBorrowAccess)
+    return false;
+  if (target.returnBorrowOrigin == BorrowOriginKind::None &&
+      root.returnBorrowOrigin == BorrowOriginKind::Receiver)
+    return root.returnBorrowAccess == AccessMode::ReadOnly &&
+           root.returnType.kind == SemanticType::StringView;
+  if (root.returnBorrowOrigin != target.returnBorrowOrigin)
+    return false;
+  if (root.returnBorrowOrigin != BorrowOriginKind::Argument)
+    return root.returnBorrowParameter == target.returnBorrowParameter &&
+           root.returnBorrowParameters == target.returnBorrowParameters;
+  const auto kept = [&](std::size_t supplier) {
+    return supplier == root.returnBorrowParameter ||
+           std::ranges::find(root.returnBorrowParameters, supplier) !=
+               root.returnBorrowParameters.end();
+  };
+  return kept(target.returnBorrowParameter) &&
+         std::ranges::all_of(target.returnBorrowParameters, kept);
 }
 
 bool textFieldResult(const SemanticType &returnType, BorrowOriginKind origin,

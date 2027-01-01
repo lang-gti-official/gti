@@ -1,0 +1,14 @@
+// The destructor hands the text to a callable that keeps it.
+//! main: a destructor
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+mut std::vector<std::string_view<static>> kept{};
+void keep(std::string_view<static> text) { kept.push_back(text); }
+struct A<F, lifetime v> { F f; mut std::string_view<v> v; A(F f, std::string_view<v> v) : f(f), v(v) {} ~A() { this.f(this.v); } };
+int main() {
+  { std::function_ptr<void(std::string_view<static>)> p{keep}; std::string t{"a text that is long enough to live on the heap"}; mut A<std::function_ptr<void(std::string_view<static>)>, _> d{p, "lit"}; d.v = t.view(); }
+  std::string other{"another text that is long enough to live there"};
+  return kept.size() > 0u64 && kept[0u64] != "lit" ? 1 : 0;
+}

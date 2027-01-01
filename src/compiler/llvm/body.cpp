@@ -418,6 +418,8 @@ private:
                               function.getEntryBlock().begin());
       scratch = entry.CreateAlloca(session.abi().failureChannel());
       failureChannelStorage.push_back(scratch);
+      session.observeFailureChannelAllocation(
+          *llvm::cast<llvm::AllocaInst>(scratch), function);
     }
     return scratch;
   }
@@ -4828,12 +4830,14 @@ private:
         break;
       case AbiChannel::FailureDestination:
         failureDestination = argument;
+        session.observeFailureAbiArgument(function, abi, index);
         break;
       case AbiChannel::CallerSite:
         callerSite = argument;
         break;
       case AbiChannel::CallerArtifact:
         callerArtifact = argument;
+        session.observeFailureAbiArgument(function, abi, index);
         break;
       case AbiChannel::Argument: {
         if (input.kind == MirBodyKind::HostedStartup) {
@@ -5044,6 +5048,8 @@ private:
       if (slot == nullptr) {
         slot = ir.CreateAlloca(session.abi().failureChannel());
         failureChannelStorage.push_back(slot);
+        session.observeFailureChannelAllocation(
+            *llvm::cast<llvm::AllocaInst>(slot), function);
       }
       channels.at(record.id) = slot;
     }
@@ -5976,7 +5982,7 @@ void Bodies::emitAsyncReport() {
       awaits.push_back(llvm::ConstantStruct::get(
           awaitType, {text(program.failureMetadata()
                                .findSource(location->sourceUnit)
-                               ->logicalName),
+                               ->printedName()),
                       llvm::ConstantInt::get(
                           i64, static_cast<std::uint64_t>(location->line))}));
     }

@@ -1,0 +1,30 @@
+std::move_constructible<T> true
+  requires true
+std::movable<T> true
+  requires true
+std::relocatable<T> false
+std::bitwise_relocatable<T> false
+std::transferable<T> false
+std::shareable<T> false
+std::copy_constructible<T> true
+  requires true
+std::copyable<T> true
+  requires true
+std::default_initializable<T> false
+std::equality_comparable<T> false
+std::totally_ordered<T> false
+std::ordered<T> false
+std::numeric<T> false
+std::signed_numeric<T> false
+std::integral<T> false
+std::integral_enum<T> false
+std::signed_integral<T> false
+std::unsigned_integral<T> false
+std::floating_point<T> false
+std::tryable<T> false
+std::cloneable<T> true
+  requires true
+std::member_cloneable<T> false
+std::once_action<T> false
+std::hashing<T> false
+std::hashable<T> false

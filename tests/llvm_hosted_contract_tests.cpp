@@ -7,6 +7,7 @@
 #include "gti/mir_editor.h"
 #include "gti/mir_verifier.h"
 #include "lowered_program_test_support.h"
+#include "verified_mir_test_access.h"
 
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/GlobalAlias.h>
@@ -229,7 +230,7 @@ void unsafeReferenceLoadContract(const std::filesystem::path &repository,
     mutations[index](invalid, block, load, call, place, loan);
     auto built = LoweredProgramBuilder().build(
         frontend.program, frontend.semantics, frontend.hir, invalid, invalid,
-        {}, TargetInfo::host());
+        {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
     bool rejected = !built.valid();
     if (built.valid()) {
       auto verified = verifiedLoweredProgram(std::move(*built.program), issues);
@@ -436,7 +437,7 @@ void unsafeReferenceReturnContract(
     mutate(invalid, body, block, transfer, call, from, to);
     auto built = LoweredProgramBuilder().build(
         frontend.program, frontend.semantics, frontend.hir, invalid, invalid,
-        {}, TargetInfo::host());
+        {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
     bool rejected = !built.valid();
     if (built.valid()) {
       auto verified = verifiedLoweredProgram(std::move(*built.program), issues);
@@ -525,7 +526,7 @@ void classOwnerRawReferenceContract(const std::filesystem::path &repository,
                 SemanticType::rawPointerTo(SemanticType::Char);
             break;
           }
-          require(!mir_detail::rawBorrowResultLoan(invalidBody, invalid),
+          require(!mir_detail::rawBorrowNamesWitness(invalidBody, invalid),
                   "forged parent/source/access/formal/address loses its proof");
         }
         const auto transfer = std::find_if(
@@ -606,7 +607,8 @@ void classOwnerRawReferenceContract(const std::filesystem::path &repository,
           }
           auto built = LoweredProgramBuilder().build(
               frontend.program, frontend.semantics, frontend.hir, invalidMir,
-              invalidMir, {}, TargetInfo::host());
+              invalidMir, {}, TargetInfo::host(), {},
+              frontend.nativeRegionProof());
           bool rejected = !built.valid();
           if (built.valid()) {
             auto verified =
@@ -1012,7 +1014,7 @@ void scalarReturnContracts() {
   for (const auto &test : positives) {
     const auto frontend = Frontend().analyze(test.name, test.source);
     require(
-        frontend.canGenerateCode() && verifyMirProgram(frontend.mir).valid(),
+        frontend.canGenerateCode() && gti_test::verifyMir(frontend.mir).valid(),
         std::string("legal scalar/non-scalar return verifies: ") + test.name);
     bool seen = false;
     for (const auto &hir : frontend.hir.functionInstances()) {
@@ -1102,11 +1104,11 @@ void scalarReturnContracts() {
               "the owning return invariant rejects the forged constant");
       changed = true;
     }
-  require(changed && !verifyMirProgram(invalid).valid(),
+  require(changed && !gti_test::verifyMir(invalid).valid(),
           "forged scalar return fails whole-program verification");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, invalid, invalid, {},
-      TargetInfo::host());
+      TargetInfo::host(), {}, frontend.nativeRegionProof());
   std::vector<LoweredProgramIssue> issues;
   require(
       !lowered.valid() ||
@@ -1147,13 +1149,24 @@ void scalarReturnPlaceContracts() {
   for (const auto &test : sources) {
     const auto frontend = Frontend().analyze(test.name, test.text);
     require(frontend.canGenerateCode() &&
-                verifyMirProgram(frontend.mir).valid(),
+                gti_test::verifyMir(frontend.mir).valid(),
             "place-return source has verified parameter/field storage");
     HirFunctionInstanceId id = 0;
     for (const auto &hir : frontend.hir.functionInstances())
       if (hir.source && hir.source->name().lexeme == "source")
         id = hir.id;
     require(id != 0, "place-return test has its exact function identity");
+    {
+      auto lowered = LoweredProgramBuilder().build(
+          frontend.program, frontend.semantics, frontend.hir, frontend.mir,
+          frontend.mir, {}, TargetInfo::host(), {},
+          frontend.nativeRegionProof());
+      std::vector<LoweredProgramIssue> issues;
+      require(lowered.valid() &&
+                  verifiedLoweredProgram(std::move(*lowered.program), issues)
+                      .has_value(),
+              "the unedited place return crosses sealing with its own proof");
+    }
     for (const auto carrier : {MirOperandKind::Copy, MirOperandKind::Move}) {
       // A field may have additional independent move/ownership restrictions.
       // Its matching copy proves selected projection typing without changing
@@ -1206,7 +1219,7 @@ void scalarReturnPlaceContracts() {
                 "copy/move return proof binds the claimed type before "
                 "exact/conversion selection");
         const auto bodyVerification = verifyMirBody(function->body, id);
-        const auto programVerification = verifyMirProgram(program);
+        const auto programVerification = gti_test::verifyMir(program);
         if (matching) {
           require(
               bodyVerification.valid() && programVerification.valid(),
@@ -1225,15 +1238,22 @@ void scalarReturnPlaceContracts() {
         }
         auto lowered = LoweredProgramBuilder().build(
             frontend.program, frontend.semantics, frontend.hir, program,
-            program, {}, TargetInfo::host());
+            program, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
         std::vector<LoweredProgramIssue> issues;
         const bool sealed =
             lowered.valid() &&
             verifiedLoweredProgram(std::move(*lowered.program), issues)
                 .has_value();
-        require(sealed == matching,
-                "matching place returns cross sealing and mismatched claims "
-                "reject before publication");
+        // A borrow proof belongs to the exact program it was made for. With
+        // one, an edited program is refused even where its claim is right.
+        if (frontend.nativeRegionProof() != nullptr)
+          require(program != frontend.mir && !sealed,
+                  "a program edited after its borrow proof cannot cross "
+                  "sealing with that proof");
+        else
+          require(sealed == matching,
+                  "matching place returns cross sealing and mismatched claims "
+                  "reject before publication");
       }
     }
   }
@@ -1285,7 +1305,8 @@ void hostedArgumentsContract(const std::filesystem::path &repository) {
   const auto frontend = Frontend(options).analyze(
       repository / "tests/fixtures/llvm_hosted_arguments.gti", std::nullopt,
       {repository / "stdlib/prelude.gti"}, {}, {repository / "stdlib"});
-  require(frontend.canGenerateCode() && verifyMirProgram(frontend.mir).valid(),
+  require(frontend.canGenerateCode() &&
+              gti_test::verifyMir(frontend.mir).valid(),
           "hosted arguments have a real verified source startup plan");
   const auto &body = *frontend.mir.hostedStartup();
   const auto &startup = *frontend.mir.hostedStartupPlan();
@@ -1322,7 +1343,7 @@ void hostedArgumentsContract(const std::filesystem::path &repository) {
       commit.operands.clear();
       commit.operation = MirOperation::PreIncrement;
     }
-    require(!verifyMirProgram(invalid).valid(),
+    require(!gti_test::verifyMir(invalid).valid(),
             "hosted index cannot change step, direction, commit or use legacy "
             "mutation");
   }
@@ -1393,7 +1414,7 @@ void hostedArgumentsContract(const std::filesystem::path &repository) {
           break;
         }
         require(
-            !verifyMirProgram(invalid).valid(),
+            !gti_test::verifyMir(invalid).valid(),
             "malformed hosted identity, site or edge cannot cross MIR sealing");
       }
     }
@@ -1553,7 +1574,7 @@ void sourceMetadataContract(const std::filesystem::path &repository) {
           instruction.sourceLocation.reset();
           removed = true;
         }
-  require(removed && !verifyMirProgram(invalid).valid(),
+  require(removed && !gti_test::verifyMir(invalid).valid(),
           "missing source metadata is rejected by the owning MIR verifier");
 }
 
@@ -1571,7 +1592,7 @@ void run(const std::filesystem::path &repository,
     for (const auto &diagnostic : frontend.diagnostics)
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
   require(frontend.canGenerateCode(), "hosted source produces valid MIR");
-  require(verifyMirProgram(frontend.mir).valid(), "hosted MIR verifies");
+  require(gti_test::verifyMir(frontend.mir).valid(), "hosted MIR verifies");
   if (test.fixture == "llvm_hosted_union_first_field.gti") {
     const auto rejectsUnion = [&](auto mutation) {
       auto invalid = frontend.mir;
@@ -1588,11 +1609,11 @@ void run(const std::filesystem::path &repository,
                     "malformed union cannot retain the first-field proof");
             changed = true;
           }
-      require(changed && !verifyMirProgram(invalid).valid(),
+      require(changed && !gti_test::verifyMir(invalid).valid(),
               "malformed union proof fails before artifact publication");
       auto lowered = LoweredProgramBuilder().build(
           frontend.program, frontend.semantics, frontend.hir, invalid, invalid,
-          {}, TargetInfo::host());
+          {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
       std::vector<LoweredProgramIssue> rejectedIssues;
       require(!lowered.valid() ||
                   !verifiedLoweredProgram(std::move(*lowered.program),
@@ -1624,7 +1645,7 @@ void run(const std::filesystem::path &repository,
     auto invalid = frontend.mir;
     MirProgramTestAccess::hostedPlan(invalid)->kind =
         ProgramEntryKind::OwnedArguments;
-    require(!verifyMirProgram(invalid).valid(),
+    require(!gti_test::verifyMir(invalid).valid(),
             "an unsupported argument shape cannot forge the no-argument plan");
     invalid = frontend.mir;
     auto &operations = MirProgramTestAccess::hostedPlan(invalid)->operations;
@@ -1636,7 +1657,7 @@ void run(const std::filesystem::path &repository,
     require(drain != operations.end(),
             "startup has an explicit drain operation");
     operations.erase(drain);
-    require(!verifyMirProgram(invalid).valid(),
+    require(!gti_test::verifyMir(invalid).valid(),
             "missing hosted teardown authority fails MIR verification");
   }
   const LlvmBackendOptions backendOptions{.optimization = optimization};

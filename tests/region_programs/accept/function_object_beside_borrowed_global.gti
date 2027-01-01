@@ -1,0 +1,11 @@
+// The function in a `std::function` leaves the borrowed global alone.
+import std.functional;
+import std.string;
+mut std::string name = std::string("a name that is long enough for the heap");
+int change(int v) { return v; }
+int main() {
+    std::string_view seen = name.view();
+    std::function<int(int)> f = std::function<int(int)>(change);
+    int a = f(1);
+    return a + int(seen.size());
+}

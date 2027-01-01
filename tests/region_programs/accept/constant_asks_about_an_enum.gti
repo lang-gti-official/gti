@@ -1,0 +1,18 @@
+// A constexpr function can ask about an enum whose payload is a class that
+// constant code has no objects of. The function names the enum and has no value.
+//! native
+import std.meta;
+struct Base {
+  int n;
+  Base(int n) : n(n) {}
+};
+struct Big : public Base {
+  Big(int n) : Base(n) {}
+};
+enum class Slot { None, Some(Big big) };
+constexpr bool asks<T>() {
+  return std::meta::is_enum<T>() && !std::meta::is_integral<T>();
+}
+static_assert(asks<Slot>());
+
+int main() { return 0; }

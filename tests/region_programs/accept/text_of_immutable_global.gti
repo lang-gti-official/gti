@@ -1,0 +1,6 @@
+// A global that never changes lends for the whole program.
+import std.string;
+import std.io;
+std::string text = std::string("a name long enough to live on the heap");
+std::string_view look() { return text.view(); }
+int main() { std::string_view v = look(); std::println(v); return 0; }

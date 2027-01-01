@@ -335,8 +335,11 @@ The region checker can translate a judgment of the current HIR and MIR into
 structured diagnostics. A live borrow conflict uses `GTI-S2017`, an escape
 uses `GTI-S2045`, and a missing lifetime relation uses `GTI-S2127`. Each
 diagnostic identifies the conflicting use, the origin and the shortest
-reported path between them. A missing judgment is `GTI-S2145`. A solver
-answer refused by its independent verifier remains an internal error.
+reported path between them. A callable for one lifetime in an object that can
+call it with others is also `GTI-S2127`: the error is where the object takes the
+callable, and a note is where the callable is made. A missing judgment is
+`GTI-S2145`. A solver answer refused by its independent verifier remains an
+internal error.
 
 This conversion is for validation while the existing checker decides
 compilation. With proof hints requested, a diagnostic also identifies the
@@ -1371,7 +1374,9 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   operation used its permission. It carries group `unused-unsafe`, the
   `Unnecessary` tag, and a keyword-only removal fix that retains lexical scope.
   Nested unsafe blocks and lambda safety contexts do not use the outer block's
-  permission. Deferred, symbolic generic, compiler-trusted, and invalid bodies
+  permission. A call of a C function always uses it, because the block also
+  vouches for what the C code does with callbacks and stored borrows. Deferred,
+  symbolic generic, compiler-trusted, and invalid bodies
   are excluded from speculative advice.
 - `GTI-S2055` also owns calls to `unsafe` GTI functions outside lexical
   unsafe context. Point at the call's closing parenthesis and relate the
@@ -1401,8 +1406,9 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   not need a native-callback, confined-callable or thread-task context merely
   to be formed or stored.
 - `GTI-S2077` owns a syntactically valid but semantically invalid parameter
-  default. Point at the `=` for an unsupported declaration/type or recursive
-  expansion, at the first following required parameter for a non-trailing
+  default, and a field default that a designated initializer would expand
+  without end. Point at the `=` for an unsupported declaration/type or recursive
+  expansion (at the field's name for a field default), at the first following required parameter for a non-trailing
   default suffix, and at the offending expression for an invalid reference or
   type. Relate the start of a non-trailing suffix or the other defaults in a
   cycle, and give a correction-oriented hint. Do not attach a fix-it: moving

@@ -1,0 +1,21 @@
+// The temporary ends before the constructor's body starts.
+//! Derived::constructor: the end of its storage
+import std.string;
+import std.string_view;
+
+class Base<lifetime a> {
+public:
+  mut std::string_view<a> v;
+  Base(std::string_view<a> v) : v(v) {}
+};
+
+class Derived<lifetime a> : public Base<a> {
+public:
+  Derived()
+      : Base<a>(std::string("a text that is long enough to live on the heap").view()) {}
+};
+
+int main() {
+  Derived<_> d{};
+  return d.v.size() > 0u64 ? 0 : 1;
+}

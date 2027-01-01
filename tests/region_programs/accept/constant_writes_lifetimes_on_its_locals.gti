@@ -1,0 +1,43 @@
+// What runs during compilation can write a lifetime on a local, on a type
+// parameter as well as on a class.
+//! native
+struct View<lifetime a> {
+  int&<a> number;
+  constexpr View(int&<a> number) : number(number) {}
+};
+constexpr int read<T>(T& item) { return int(sizeof(T)) > 0 ? 1 : 0; }
+constexpr int every<T, lifetime a>(T<a> item) {
+  T<a> copy = item;
+  T<a>& view = item;
+  return read(copy) + read(view);
+}
+constexpr int shorter<lifetime a, lifetime b>(int&<a> x, int&<b> y)
+  requires outlives<a, b>
+{
+  View<a> longer = View<a>(x);
+  View<b> view = longer;
+  return view.number + y;
+}
+consteval int first(int x) {
+  int y = 2;
+  return shorter(x, y) + every(x) + every(View<_>(y));
+}
+static_assert(first(1) == 7);
+// Without a written lifetime the borrow ends before the change.
+constexpr int change<lifetime a>(mut int&<a> x) {
+  View<_> view = View<_>(x);
+  int before = view.number;
+  x = 2;
+  return before + x;
+}
+constexpr int changed() {
+  mut int x = 1;
+  return change(x);
+}
+static_assert(changed() == 3);
+
+int main() {
+  int x = 1;
+  int y = 2;
+  return shorter(x, y) + every(View<_>(x)) + first(1) + changed() - 15;
+}

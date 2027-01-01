@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/backend.h"
+#include "gti/borrow_check_options.h"
 #include "gti/compile_limits.h"
 #include "gti/configuration_flags.h"
 #include "gti/cpp_standard.h"
@@ -193,6 +194,17 @@ public:
     result.resolvedCompileLimits = limits;
     return result;
   }
+  // Which borrow checker decides. Every analysis, cache key and shortcut of
+  // this compilation asks here.
+  [[nodiscard]] const BorrowCheckOptions &borrowCheck() const {
+    return borrowCheckOptions;
+  }
+  [[nodiscard]] CompilationRequest
+  withBorrowCheck(BorrowCheckOptions options) const {
+    auto result = *this;
+    result.borrowCheckOptions = std::move(options);
+    return result;
+  }
   [[nodiscard]] const FrontendReuse &frontendReuse() const {
     return sharedFrontend;
   }
@@ -231,6 +243,7 @@ private:
   RawPointerAuditMode rawPointerAuditMode = RawPointerAuditMode::Off;
   bool reportLibraryAuditFindings = false;
   CompileLimits resolvedCompileLimits;
+  BorrowCheckOptions borrowCheckOptions = BorrowCheckOptions::fromEnvironment();
   FrontendReuse sharedFrontend;
 };
 
@@ -272,9 +285,23 @@ struct CompilationInputs {
   [[nodiscard]] bool succeeded() const { return sourceValid; }
 };
 
+// A full-source comparison tied to the actual ordered native object bytes.
+// Pending owners are evidence gaps, never a successful final-link proof.
+struct ApplicationRegionLinkSelection {
+  RegionLinkInventory inventory;
+  PackageRelations rows;
+  std::vector<std::string> objectDigests;
+  std::string recordsDigest;
+  bool ownersComplete = false;
+  std::vector<std::string> pendingOwners;
+  std::vector<LlvmMaterializedDefinition> generatedAbiOwners;
+  std::vector<LlvmNativeRequirement> pendingNativeRequirements;
+};
+
 struct CompilationResult {
   CompilationStatus status = CompilationStatus::FrontendFailure;
   std::optional<BackendArtifact> artifact;
+  std::optional<ApplicationRegionLinkSelection> applicationRegionLinkSelection;
   SourceManager sources;
   std::vector<Diagnostic> diagnostics;
   std::vector<std::string> testCases;
@@ -291,6 +318,11 @@ struct CompilationResult {
     return status == CompilationStatus::Success && artifact.has_value();
   }
 };
+
+// Revalidate at final native selection, after all artifact substitution. A
+// pending observation, changed bytes or changed records yields no evidence.
+[[nodiscard]] const ApplicationRegionLinkSelection *
+selectedApplicationRegionLinkRecords(const CompilationResult &);
 
 enum class CheckStatus {
   Success,

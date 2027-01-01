@@ -1,0 +1,13 @@
+// The result of the callable says `static`, so what a call is given can end.
+//! native
+import std.functional;
+class B<lifetime a> { public: int&<a> n; B(int&<a> n) : n(n) {} };
+int g = 7;
+B<static> fixed(B<_> x) { return B<static>(g); }
+int main() {
+  int one = 1;
+  mut std::function<B<static>(B<_>)> f{fixed};
+  mut B<_> k = B<_>(one);
+  { int t = 9; k = f(B<_>(t)); }
+  return k.n - 7;
+}

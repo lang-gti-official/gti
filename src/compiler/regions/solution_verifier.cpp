@@ -5,16 +5,94 @@
 // closed: every need, borrow, flow and step of control flow it should account
 // for is in it, and every loan it finds held at a conflicting access was
 // reported or has a proof that it cannot get there. An answer that is closed
-// accepts nothing it should reject. Only problem.h is shared with the solver.
+// accepts nothing it should reject. Only problem.h is shared with the solver:
+// which accesses touch a borrowed place is decided here once more.
 
 #include "problem.h"
 
 #include <algorithm>
 #include <map>
 #include <set>
+#include <span>
 
 namespace lang::regions {
 namespace {
+
+using Step = Projection::Kind;
+
+// Two steps from the same storage.
+enum class Meeting {
+  // They lead to memory that is never the same.
+  Apart,
+  // They can lead to the same place, so the next steps decide.
+  Together,
+  // They lead to the same memory, seen in two ways. What follows on one side
+  // says nothing about the other.
+  Mixed,
+};
+
+Meeting meet(const Projection &one, const Projection &other) {
+  const bool same = one.id == other.id;
+  switch (one.kind) {
+  case Step::Part:
+    return other.kind == Step::Part && !same ? Meeting::Apart
+                                             : Meeting::Together;
+  case Step::ConstantElement:
+    return other.kind == Step::ConstantElement && !same ? Meeting::Apart
+                                                        : Meeting::Together;
+  case Step::UnionMember:
+    return other.kind == Step::UnionMember && !same ? Meeting::Mixed
+                                                    : Meeting::Together;
+  case Step::Element:
+  case Step::SharedReference:
+  case Step::MutableReference:
+  case Step::Owner:
+  case Step::Raw:
+    return Meeting::Together;
+  }
+  return Meeting::Together;
+}
+
+// Whether an access to a place also touches what lies one step further.
+bool reaches(AccessKind access, Step step) {
+  switch (step) {
+  case Step::Part:
+  case Step::UnionMember:
+  case Step::ConstantElement:
+  case Step::Element:
+    // The step stays inside the storage.
+    return true;
+  case Step::Owner:
+    // What a place owns goes where the place goes.
+    return true;
+  case Step::MutableReference:
+    // Reading or taking the only reference uses what it refers to. Replacing
+    // or ending it leaves that alone.
+    return access == AccessKind::Read || access == AccessKind::Exclusive;
+  case Step::SharedReference:
+  case Step::Raw:
+    return false;
+  }
+  return true;
+}
+
+// Whether the access touches the borrowed place. `borrowed` and `accessed`
+// start at the same storage.
+bool touches(std::span<const Projection> borrowed, AccessKind access,
+             std::span<const Projection> accessed) {
+  while (!borrowed.empty() && !accessed.empty()) {
+    const Meeting met = meet(borrowed.front(), accessed.front());
+    if (met == Meeting::Apart)
+      return false;
+    if (met == Meeting::Mixed)
+      break;
+    borrowed = borrowed.subspan(1);
+    accessed = accessed.subspan(1);
+  }
+  return std::ranges::all_of(borrowed, [&](const Projection &step) {
+    return reaches(access, step.kind);
+  });
+}
 
 class Checker {
 public:
@@ -314,7 +392,8 @@ private:
             const LoanIndex loan = batch.sources[bit];
             if ((holding.loans >> bit & 1) == 0 ||
                 problem.accesses[access].through == loan ||
-                !conflicts(problem.loans[loan], problem.accesses[access]) ||
+                !verifierConflicts(problem.loans[loan],
+                                   problem.accesses[access]) ||
                 reported.contains({loan, access}))
               continue;
             const auto proof = dismissed.find({loan, access});
@@ -394,15 +473,17 @@ private:
       if (solved[l])
         continue;
       const Loan &loan = problem.loans[l];
+      if (loan.observe)
+        return fail("an observed borrow was not solved");
       if (loan.exclusive && accessed.contains(loan.place.root))
         return fail("an exclusive borrow was not solved");
       for (const std::uint32_t access : bodyEnds)
-        if (conflicts(loan, problem.accesses[access]))
+        if (verifierConflicts(loan, problem.accesses[access]))
           return fail("a borrow of a local was not solved");
       if (const auto found = changes.find(loan.place.root);
           found != changes.end())
         for (const std::uint32_t access : found->second)
-          if (conflicts(loan, problem.accesses[access]))
+          if (verifierConflicts(loan, problem.accesses[access]))
             return fail("a borrow was not solved");
     }
   }
@@ -427,6 +508,10 @@ private:
       return fail("a batch is too large");
     for (std::size_t bit = 0; bit < batch.sources.size(); ++bit) {
       const Region caller = batch.sources[bit];
+      if (problem.regions[caller].observe)
+        for (const Block &block : problem.blocks)
+          if ((heldAt(caller, block.first) >> bit & 1) == 0)
+            return fail("an observed caller source is not accounted for");
       for (const FlowIndex f : flowsFrom[caller])
         if ((heldAt(caller, problem.flows[f].at) >> bit & 1) == 0)
           return fail("a caller lifetime is not accounted for");
@@ -449,6 +534,8 @@ private:
       if (!problem.regions[caller].universal || solved[caller] ||
           caller == staticRegion)
         continue;
+      if (problem.regions[caller].observe)
+        return fail("an observed caller lifetime was not solved");
       std::set<Region> reached{caller};
       std::vector<Region> pending{caller};
       while (!pending.empty()) {
@@ -465,6 +552,18 @@ private:
 };
 
 } // namespace
+
+bool verifierConflicts(const Loan &loan, const Access &access) {
+  if (access.kind == AccessKind::EndBody)
+    // All storage of the body ends, whatever the access names.
+    return loan.local && touches(loan.place.projections, AccessKind::End, {});
+  if (loan.place.root != access.place.root)
+    return false;
+  // Any number of read-only uses can share a place.
+  const bool changes = access.kind != AccessKind::Read;
+  return (loan.exclusive || changes) &&
+         touches(loan.place.projections, access.kind, access.place.projections);
+}
 
 std::optional<std::string> verifySolution(const Problem &problem,
                                           const Solution &solution) {

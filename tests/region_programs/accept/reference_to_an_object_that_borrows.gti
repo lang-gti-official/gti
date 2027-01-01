@@ -1,0 +1,23 @@
+// What is lent lives longer than its last use.
+//! native
+import std.string_view;
+import std.vector;
+struct Item {
+  int& value;
+  Item(int& value) : value(value) {}
+};
+struct Slot {
+  Item& item;
+  Slot(Item& item) : item(item) {}
+};
+void object(mut Slot& slot, Item& item) {
+  slot = Slot(item);
+}
+struct ViewSlot {
+  std::string_view& view;
+  ViewSlot(std::string_view& view) : view(view) {}
+};
+void view(mut std::vector<ViewSlot>& slots, std::string_view& text) {
+  slots.push_back(ViewSlot(text));
+}
+int main() { int a = 1; int b = 7; Item i{a}; Item j{b}; mut Slot s{i}; object(s, j); return s.item.value - 7; }

@@ -1,0 +1,6 @@
+// RFC 0021: A view of an element of a local list is returned.
+//@ check-fail
+import std.vector;
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} int get() { return this.value; } };
+View<a> first<lifetime a>(int&<a> anchor) { mut std::vector<int> items{}; items.push_back(1); mut View<_> v{anchor}; for (int& e : items) { v = View<_>(e); } return v; }  //~ ERROR GTI-S2017
+int main() { int n = 1; View<_> v = first(n); return v.get() - 1; }

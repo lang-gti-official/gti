@@ -1,0 +1,14 @@
+// The temporary ends with its full expression. The variable of the macro
+// borrows something else.
+struct Held<lifetime a> { int&<a> item; Held(int&<a> item) : item(item) {} int read() { return this.item; } };
+struct Num { int v; Num(int v) : v(v) {} };
+int peek(int& n) { return n; }
+#macro int look(int x) {
+  int y = x;
+  Held h{y};
+  return h.read();
+}
+thread_local int g = look!(3) + peek(Num(3).v);
+int global = look!(3) + peek(Num(3).v);
+class Kept { public: static int field = look!(3) + peek(Num(3).v); };
+int main() { return g + global + Kept::field - 18; }

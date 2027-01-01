@@ -1,0 +1,67 @@
+import std.format;
+import std.io;
+import std.json;
+import std.ostream;
+import std.string;
+import std.tcp;
+
+using size_t = uint64_t;
+using ptrdiff_t = int64_t;
+
+enum class Way { near, far(int n) };
+
+int json_files() {
+  mut int n = 0;
+  std::string path{"/nonexistent/file"};
+  int value = 1;
+  n += std::json::write_file(path.view(), value).has_value() ? 1 : 0;
+  n += std::json::write_file_pretty(path.view(), value).has_value() ? 1 : 0;
+  n += std::json::read_file<int>(path.view()).has_value() ? 1 : 0;
+  return n;
+}
+
+int address_format() {
+  mut int n = 0;
+  auto a = std::tcp::ipv4_address(uint8_t(127), uint8_t(0), uint8_t(0), uint8_t(1));
+  std::tcp::socket_address s{a, uint16_t(80)};
+  n += int(std::format("{} {}", a, s).size());
+  return n;
+}
+
+int address_json() {
+  mut int n = 0;
+  auto a = std::tcp::ipv4_address(uint8_t(127), uint8_t(0), uint8_t(0), uint8_t(1));
+  std::string t = std::json::encode(a).value();
+  auto b = std::json::decode<std::tcp::ipv4_address>(t.view());
+  n += b.has_value() ? 1 : 0;
+  return n;
+}
+
+int socket_json() {
+  mut int n = 0;
+  auto a = std::tcp::ipv4_address(uint8_t(127), uint8_t(0), uint8_t(0), uint8_t(1));
+  std::tcp::socket_address s{a, uint16_t(80)};
+  std::string t = std::json::encode(s).value();
+  auto b = std::json::decode<std::tcp::socket_address>(t.view());
+  n += b.has_value() ? 1 : 0;
+  return n;
+}
+
+int enum_json() {
+  mut int n = 0;
+  Way w = Way::far(1);
+  std::string t = std::json::encode(w).value();
+  auto b = std::json::decode<Way>(t.view());
+  n += b.has_value() ? 1 : 0;
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += json_files();
+  sum += address_format();
+  sum += address_json();
+  sum += socket_json();
+  sum += enum_json();
+  return sum >= 0 ? 0 : 1;
+}

@@ -1,0 +1,27 @@
+// A constant that was not judged must not leave the call to the other overload.
+//! The constexpr call depth exceeded
+//! native
+struct Endless {
+  int m;
+  int n = visit({.m = 1});
+};
+constexpr int visit(Endless e) { return 0; }
+constexpr int go(bool now) {
+  if (now)
+    return 2;
+  Endless e = {.m = 1};
+  return e.n;
+}
+constexpr bool two<T>() { return go(true) == 2; }
+concept twice<T> = std::numeric<T> && two<T>();
+class Other {
+public:
+  implicit Other(int32_t v) {}
+};
+int pick<T>(T& v, int32_t at) requires twice<T> { return 0; }
+int pick<T>(T& v, Other at) { return 1; }
+
+int main() {
+  int k = 1;
+  return pick(k, 1);
+}

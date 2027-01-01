@@ -1,0 +1,4 @@
+int& same(int& x) { return x; }
+int main() {
+  int a = 0; return same(a);
+}

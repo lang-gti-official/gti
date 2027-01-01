@@ -97,6 +97,37 @@ bool exactDataInitializer(const MirThreadLocalStorage &storage) {
   return false;
 }
 
+// Whether the text that an initializer returns borrows nothing. Text of an
+// owner carries the owner's loan to where it is returned, whatever calls and
+// conversions it went through. Text without a loan is static. This is a second
+// line: the native check judges the returned text itself, and refuses text of
+// an owner without it as well.
+bool returnsOwnerlessText(const MirBody &body) {
+  std::unordered_map<MirValueId, const MirInstruction *> definitions;
+  for (const auto &block : body.blocks)
+    for (const auto &instruction : block.instructions)
+      if (!instruction.tombstone && instruction.result)
+        definitions.emplace(*instruction.result, &instruction);
+  bool returned = false;
+  for (const auto &block : body.blocks) {
+    if (block.terminator.kind != MirTerminatorKind::Return)
+      continue;
+    const auto &text = block.terminator.value;
+    if (!text || text->kind != MirOperandKind::Value || text->loan != 0)
+      return false;
+    const auto *value = body.findValue(text->value);
+    const auto definition = definitions.find(text->value);
+    if (value == nullptr || definition == definitions.end() ||
+        definition->second->loan ||
+        std::ranges::any_of(body.loans, [&](const MirLoan &loan) {
+          return loan.producedBy == value->sourceValue || loan.escapes;
+        }))
+      return false;
+    returned = true;
+  }
+  return returned;
+}
+
 } // namespace
 
 MirVerificationResult verifyMirThreadLocalStorage(const MirProgram &program) {
@@ -121,7 +152,9 @@ MirVerificationResult verifyMirThreadLocalStorage(const MirProgram &program) {
       borrowedRepresentation |= enumeration->traits.containsBorrowedState;
     if ((storage.type.kind == SemanticType::StringView ||
          storage.type.kind == SemanticType::CString) &&
-        !storage.dataInitializer)
+        !storage.dataInitializer &&
+        !(program.requiresNativeBorrowProof() &&
+          returnsOwnerlessText(storage.initializer)))
       borrowedRepresentation = true;
     if (!storage.symbol ||
         !inventory.emplace(storage.symbol, &storage).second ||

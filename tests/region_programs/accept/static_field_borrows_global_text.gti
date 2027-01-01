@@ -1,0 +1,13 @@
+// A static field keeps text that borrows an immutable global (#1629).
+//! native
+import std.string;
+import std.string_view;
+std::string name = std::string("a text that is long enough for the heap");
+struct Held { std::string_view<static> text; };
+struct Names {
+  static std::string_view<static> first = name.view();
+  static Held second = {.text = name.view()};
+};
+int main() {
+  return Names::first == name.view() && Names::second.text == name.view() ? 0 : 1;
+}

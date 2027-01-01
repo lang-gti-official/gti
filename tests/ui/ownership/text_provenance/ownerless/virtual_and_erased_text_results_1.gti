@@ -4,25 +4,25 @@ import std.functional;
 import std.polymorphic;
 import std.string;
 interface Labeler {
-  std::string_view label();
+  std::string_view<static> label();
 };
 class Fixed : public Labeler {
 public:
   Fixed() {}
-  std::string_view label() override { return "fixed"; }
+  std::string_view<static> label() override { return "fixed"; }
 };
 class Wrapped<F> : public Labeler {
   F fn;
 public:
   Wrapped(F fn) : fn(fn) {}
-  std::string_view label() override { return this.fn(); }
+  std::string_view<static> label() override { return this.fn(); }
 };
 class Erased {
   mut std::inline_polymorphic<Labeler, 32, 8> target{};
 public:
   Erased() {}
   void set<F>(F fn) mut { this.target.replace(Wrapped<F>(fn)); }
-  std::string_view operator()() { return this.target.get().label(); }
+  std::string_view<static> operator()() { return this.target.get().label(); }
 };
 class Echo<R> {
 public:
@@ -34,14 +34,14 @@ public:
 mut std::string_view kept = "";
 
 int main() {
-  auto lit = []() -> std::string_view { return "lit"; };
+  auto lit = []() -> std::string_view<static> { return "lit"; };
   mut Erased erased{};
   erased.set(std::move(lit));
   kept = erased();
   mut std::inline_polymorphic<Labeler, 32, 8> slot{};
   slot.replace(Fixed());
   std::println(slot.get().label());
-  auto word = []() -> std::string_view { return "word"; };
+  auto word = []() -> std::string_view<static> { return "word"; };
   std::function<std::string_view()> fn{word};
   std::string_view held = fn();
   Echo<std::string_view> echo{};

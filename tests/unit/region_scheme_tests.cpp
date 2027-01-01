@@ -872,6 +872,10 @@ int main() {
   auto f = [held](std::string_view other) -> std::string_view { return held; };
   return 0;
 }
+void open<T>(T one) {
+  std::string_view held = "x";
+  auto f = [held](T other) -> std::string_view { return held; };
+}
 )",
       {{"function run",
         "call: (std::function_ref<for<'1> int32_t&<'1>(int32_t&<'1>), '2>) -> "
@@ -885,7 +889,11 @@ int main() {
        {"lambda at line 9",
         "receiver: [string_view<'1>] for<'5, '6 where '6: '5, '1: '5> "
         "string_view<'5>(string_view<'6>)&<'this>"},
-       {"lambda at line 9", "capture held: string_view<'1>"}});
+       {"lambda at line 9", "capture held: string_view<'1>"},
+       // What fills a type parameter can lend the result, too.
+       {"lambda at line 14",
+        "receiver: [string_view<'1>] for<'4 where '1: '4, T: '4> "
+        "string_view<'4>(T)&<'this>"}});
 }
 
 // What must borrow nothing says so in its scheme: the declared parameter of a
@@ -1303,11 +1311,27 @@ GTI_UNIT_TEST(region_scheme_destructor_facts) {
       {"Watch", {.written = true, .unobserved = false}},
       {"Quiet", {.written = false, .unobserved = false}},
       {"std::ref_cell", {.written = true, .unobserved = true}},
+      // What the compiler owns is destroyed without a destructor to read.
+      {"std::task", {.written = true, .unobserved = false}},
+      {"gti_internal::mutex_storage", {.written = true, .unobserved = true}},
+      {"gti_internal::mutex_lock_token",
+       {.written = false, .unobserved = false}},
+      {"gti_internal::polymorphic_storage",
+       {.written = true, .unobserved = true}},
+      {"gti_internal::shared_owner", {.written = true, .unobserved = true}},
+      {"gti_internal::thread_result_handle",
+       {.written = true, .unobserved = true}},
+      {"gti_internal::uninitialized_storage",
+       {.written = false, .unobserved = false}},
   };
   std::map<std::string, SchemeDestructor> found;
   const int failures = !analyze(
       R"(
+import std.memory;
+import std.mutex;
+import std.polymorphic;
 import std.ref_cell;
+import std.thread;
 class Watch {
   int& r;
 public:
@@ -2590,15 +2614,25 @@ GTI_UNIT_TEST(region_scheme_written_in_bodies) {
       const auto start = text.find("type: ") + 6;
       return text.substr(start, text.find('\n', start) - start);
     };
+    const auto boundsOf = [&](const std::vector<SchemeOutlives> &bounds) {
+      std::string text;
+      for (const SchemeOutlives &bound : bounds)
+        text += std::holds_alternative<GenericParameterId>(bound.longer)
+                    ? " with T: '" + names.regions[bound.shorter].name
+                    : " with another bound";
+      return text;
+    };
     for (const HirBinding &binding : body.bindings) {
       if (binding.variable == nullptr)
         continue;
-      const RegionTypes type =
+      const WrittenLocal local =
           semantics.writtenLocalType(owner, *binding.variable, reset());
-      found[prefix + "local " + binding.variable->name().lexeme] =
-          type.incomplete      ? "incomplete: " + *type.incomplete
-          : type.types.empty() ? "nothing"
-                               : spell(type.types.front());
+      std::string &told =
+          found[prefix + "local " + binding.variable->name().lexeme];
+      told = local.incomplete ? "incomplete: " + *local.incomplete
+             : !local.type    ? "nothing"
+                              : spell(*local.type);
+      told += boundsOf(local.bounds);
     }
     for (const HirValue &value : body.values) {
       if (value.source == nullptr)
@@ -2630,6 +2664,7 @@ GTI_UNIT_TEST(region_scheme_written_in_bodies) {
         text +=
             " '" + (region < names.regions.size() ? names.regions[region].name
                                                   : std::string("?"));
+      text += boundsOf(written.bounds);
       found[prefix + "call " + name] = text.empty() ? "nothing" : text;
     }
   };
@@ -2650,6 +2685,7 @@ public:
   Both(int&<a> x, int&<b> y) : x(x), y(y) {}
 };
 class Box<T> { public: T value; Box(T value) : value(value) {} };
+class Case<T> { public: T value; Case(T value) : value(value) {} };
 using Fixed = View<static>;
 using Plain = View;
 using Same<lifetime s> = Both<s, s>;
@@ -2690,8 +2726,10 @@ void unwritten<lifetime a>(View<a> x) {
 int longer<lifetime b>(int&<b> y) { return View<static>::read(y); }
 int shorter<lifetime b>(int&<b> y) { return View<_>::read(y); }
 void owned<T, lifetime a>(View<a> x, T value) {
-  Box<T> open = Box<T>(value);
+  Case<T> open = Case<T>(value);
   Box<T, a> bounded = Box<T>(value);
+  T<a> shorter = value;
+  auto inside = Box<T<a>>(value);
   [[discard]] View<a>::make(x.value);
 }
 enum class Slot<lifetime s> { none, some(View<s> view) };
@@ -2727,6 +2765,7 @@ void closures<lifetime a>(View<a> x) {
     View<_> open = x;
     std::string_view<static> text = "t";
     View<a> outer = x;
+    View<this> none = x;
     return 1;
   };
   [[discard]] inner();
@@ -2793,9 +2832,11 @@ int main() {
            {"unwritten local made", "Box<View<'a>>"},
            {"unwritten call Box", "Box<View<'a>>"},
            {"owned local open", "nothing"},
-           {"owned call Box", "nothing"},
-           {"owned local bounded",
-            "incomplete: a lifetime in the body bounds a type parameter"},
+           {"owned call Case", "nothing"},
+           {"owned call Box", "Box<T> with T: 'a"},
+           {"owned local bounded", "Box<T> with T: 'a"},
+           {"owned local shorter", "T with T: 'a"},
+           {"owned local inside", "nothing"},
            {"owned call make", "View<'a>"},
            {"longer call read", "View<'static>"},
            {"shorter call read", "nothing"},
@@ -2812,8 +2853,10 @@ int main() {
            {"Holder::outside local one", "View<'m>"},
            {"Holder::outside local two", "View<'n>"},
            {"closure local open", "nothing"},
-           {"closure local outer",
-            "incomplete: lifetime 'a' is not declared here"},
+           // The function around it has no `this`, and its own is no name.
+           {"closure local none",
+            "incomplete: lifetime 'this' is not declared here"},
+           {"closure local outer", "View<'a>"},
            {"closure local text", "string_view<'static>"},
            {"main call View", "nothing"},
            {"main call owned", "nothing"}}) {

@@ -1,0 +1,31 @@
+// An accepted export cannot qualify a producer whose private body was rejected.
+$ cd producer
+env GTI_REGION_CHECK=all,records
+$ gti build meter --release
+stderr: region-check record: rejected use (
+stderr: region-check record: accepted get (
+$ sh -c "cp build/gti/release/*/meter.gtilib .."
+$ cd ..
+env GTI_REGION_CHECK=off
+env GTI_REQUIRE_REGIONS=1
+$ gti build app --release
+? 65
+stderr: incompatible library configuration
+$ cp main.gti used.gti
+$ cp unused.gti main.gti
+$ gti build app --release
+? 65
+stderr: incompatible library configuration
+$ cd producer
+$ gti build meter --release
+? 65
+stderr: GTI-S2127
+$ sh -c "sed 's/outlives<b, a>/outlives<a, b>/' library.gti > fixed.gti"
+$ mv fixed.gti library.gti
+$ gti build meter --release
+!stderr: region-check
+$ sh -c "cp build/gti/release/*/meter.gtilib .."
+$ cd ..
+$ cp used.gti main.gti
+$ gti run app --release
+!stderr: region-check

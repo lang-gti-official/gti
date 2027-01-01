@@ -1,0 +1,12 @@
+// The copy's field is copied, but the other constructor changes the global.
+//! main: a called body's access to global storage
+mut int count = 1;
+class Snapshot { int v; public: Snapshot(int v) : v(v) { count = v; } int get() { return this.v; } };
+int main() {
+  Snapshot base{2};
+  mut int& kept = count;
+  Snapshot made = Snapshot(3);
+  Snapshot copied = Snapshot(base);
+  kept = kept + made.get() + copied.get();
+  return count - 3;
+}

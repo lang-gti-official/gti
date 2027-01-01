@@ -6,7 +6,7 @@ import std.string;
 // A view or c_string field holds only an ownerless view, so returning one
 // copies that independent value rather than borrowing the receiver.
 struct Label {
-  std::string_view text = "label";
+  std::string_view<static> text = "label";
   c_string native = nullptr;
 public:
   Label() = default;
@@ -20,16 +20,16 @@ public:
 };
 
 class Catalog {
-  std::string_view title = "catalog";
+  std::string_view<static> title = "catalog";
   Label label;
-  std::string_view aliases[2] = {"first", "second"};
+  std::string_view<static> aliases[2] = {"first", "second"};
   std::string owned{"owned"};
   mut int32_t touches = 0;
 public:
   Catalog() = default;
-  std::string_view Title() { return title; }
-  std::string_view Nested() { return (this.label.text); }
-  std::string_view Alias(uint64_t index) { return this.aliases[index]; }
+  std::string_view<static> Title() { return title; }
+  std::string_view<static> Nested() { return (this.label.text); }
+  std::string_view<static> Alias(uint64_t index) { return this.aliases[index]; }
   c_string Native() { return this.label.native; }
   std::string_view Fallback(bool empty) {
     if (empty) { return ""; }
@@ -58,7 +58,7 @@ int main() {
   std::println(named.read());
 
   mut Catalog catalog{};
-  std::string_view title = catalog.Title();
+  std::string_view<static> title = catalog.Title();
   std::string_view nested = catalog.Nested();
   std::string_view alias = catalog.Alias(uint64_t(1));
   // Ownerless results do not retain the receiver, so it stays mutable.

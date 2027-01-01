@@ -1,0 +1,29 @@
+// The base has the lifetimes of the class the other way round.
+//! main: a mutable borrow
+import std.string;
+import std.string_view;
+
+class Root<lifetime a, lifetime b> {
+public:
+  std::string_view<a> x;
+  std::string_view<b> y;
+  Root(std::string_view<a> x, std::string_view<b> y) : x(x), y(y) {}
+};
+
+class Leaf<lifetime a, lifetime b> : public Root<b, a> {
+public:
+  Leaf(std::string_view<a> p, std::string_view<b> q) : Root<b, a>(q, p) {}
+};
+
+std::string_view<a> get<lifetime a, lifetime b>(Leaf<a, b>& l) {
+  return l.y;
+}
+
+int main() {
+  mut std::string t{"a text that is long enough to live on the heap"};
+  std::string u{"another text that is long enough to live there"};
+  Leaf<_, _> l{t.view(), u.view()};
+  std::string_view k = l.y;
+  t.push_back('x');
+  return k.size() > 0u64 ? 0 : 1;
+}

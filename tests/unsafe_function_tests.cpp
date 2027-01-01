@@ -3,6 +3,7 @@
 #include "gti/language_queries.h"
 #include "gti/mir_printer.h"
 #include "gti/mir_verifier.h"
+#include "verified_mir_test_access.h"
 
 #include "llvm_backend_test_support.h"
 
@@ -189,7 +190,7 @@ int main() {
       }
     }
   }
-  expect(changed && !lang::verifyMirProgram(forgedMir).valid(),
+  expect(changed && !gti_test::verifyMir(forgedMir).valid(),
          "MIR rejects an unsafe call with an erased marker");
 
   forgedMir = frontend.mir;
@@ -200,11 +201,11 @@ int main() {
       break;
     }
   }
-  expect(!lang::verifyMirProgram(forgedMir).valid(),
+  expect(!gti_test::verifyMir(forgedMir).valid(),
          "MIR rejects an unsafe call whose target lost its contract");
   const auto drift = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, forgedMir, forgedMir,
-      {}, lang::TargetInfo::host());
+      {}, lang::TargetInfo::host(), {}, frontend.nativeRegionProof());
   expect(!drift.valid(),
          "lowered construction rejects unsafe declaration drift");
 }
@@ -414,7 +415,7 @@ void testCallbackMutation() {
       function.requiresUnsafe = true;
     }
   }
-  expect(!lang::verifyMirProgram(forged).valid(),
+  expect(!gti_test::verifyMir(forged).valid(),
          "MIR rejects a forged unsafe native callback target");
 }
 
@@ -590,7 +591,7 @@ int main() {
         break;
       }
     }
-    expect(changed && !lang::verifyMirProgram(erased).valid(),
+    expect(changed && !gti_test::verifyMir(erased).valid(),
            "MIR rejects erasure of an unsafe member target's contract");
   }
   const auto formatted = lang::Formatter().format(source);
@@ -734,7 +735,7 @@ int main() {
             instruction.unsafeOperation = lang::UnsafeOperationKind::None;
             changed = true;
           }
-    expect(changed && !lang::verifyMirProgram(erased).valid(),
+    expect(changed && !gti_test::verifyMir(erased).valid(),
            "MIR rejects erasure of a constructor's unsafe contract");
     const auto hover = lang::LanguageQueries().hover(
         frontend, frontend.sourceGraph.entryUnit(),

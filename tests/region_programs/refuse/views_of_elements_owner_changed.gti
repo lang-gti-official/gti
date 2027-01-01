@@ -1,0 +1,29 @@
+// The list can move its elements while the result still refers to one.
+//! Mutable method cannot use move-only storage while a reference borrowed from it
+//! native
+import std.vector;
+class Reading<lifetime a> {
+  int&<a> value;
+public:
+  Reading(int&<a> value) : value(value) {}
+  int read() { return this.value; }
+};
+class Wrapper<lifetime a, lifetime b> {
+  Reading<a>&<b> reading;
+public:
+  Wrapper(Reading<a>&<b> reading) : reading(reading) {}
+  int read() { return this.reading.read(); }
+};
+std::vector<Wrapper<a, b>> wrap<lifetime a, lifetime b>(std::vector<Reading<a>>&<b> items) {
+  mut std::vector<Wrapper<a, b>> out{};
+  out.push_back(Wrapper<a, b>(items[0u64]));
+  return out;
+}
+int main() {
+  int n = 41;
+  mut std::vector<Reading<_>> source{};
+  source.push_back(Reading<_>(n));
+  std::vector<Wrapper<_, _>> wrapped = wrap(source);
+  source.push_back(Reading<_>(n));
+  return wrapped[0u64].read() - 41;
+}

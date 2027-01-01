@@ -3,6 +3,7 @@
 #include "gti/mir_verifier.h"
 #include "llvm_backend_test_support.h"
 #include "private_stdlib_fixture.h"
+#include "verified_mir_test_access.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -68,7 +69,7 @@ int main() {
         }
       }
     }
-    expect(found && !lang::verifyMirProgram(forged).valid(),
+    expect(found && !gti_test::verifyMir(forged).valid(),
            "forged storage failure family rejected");
   }
   for (const char *operation : {"owner.destroy(uint64_t(0));", "owner.clear();",

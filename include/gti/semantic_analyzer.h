@@ -55,6 +55,12 @@ public:
     return std::nullopt;
   }
 
+  // A type with known arguments can name one that only the declarations of a
+  // program decide, such as that of a reflected field. This is that type.
+  [[nodiscard]] virtual SemanticType computedType(SemanticType type) const {
+    return type;
+  }
+
   // Cleanup which can use/release checked dependencies retains them through
   // destruction. Implementations refine this conservative fallback using
   // source destructors and recursively borrowed fields/bases; unrelated owned
@@ -147,6 +153,11 @@ public:
   // an earlier build saved is then used in place of an evaluation. Set before
   // check().
   void setConstantInstanceRecording(bool record);
+  // BorrowCheckOptions::enforce: the lifetime check judges what a
+  // constant or a macro runs, before it runs. Set before check() and before a
+  // preamble is built or adopted.
+  void setNativeBorrowCheck(bool native);
+  [[nodiscard]] bool nativeBorrowCheck() const;
   [[nodiscard]] const HirConstantInstances *constantInstances() const override;
   [[nodiscard]] std::vector<GenericBody> genericBodies() const override;
   using MacroUnitObserver =
@@ -201,6 +212,11 @@ public:
 
   [[nodiscard]] bool hadError() const;
   [[nodiscard]] const std::vector<SemanticDiagnostic> &errors() const;
+  // The constants that the lifetime check refused and `reported` does not
+  // mention. An analysis that ends reports its own; others can follow while
+  // concrete instances are made.
+  [[nodiscard]] std::vector<Diagnostic>
+  constantRefusals(std::span<const Diagnostic> reported) const;
   [[nodiscard]] SemanticType expressionType() const;
   [[nodiscard]] const SemanticModel &model() const;
   [[nodiscard]] SemanticModel takeModel();
@@ -213,6 +229,7 @@ public:
   lifecycleBoundBorrowCarrierFor(const SemanticType &type) const override;
   [[nodiscard]] std::optional<EnumTypeInfo>
   enumTypeFor(const SemanticType &type) const override;
+  [[nodiscard]] SemanticType computedType(SemanticType type) const override;
 
   // Semantic type/entry selection only; callers still need a represented
   // invocation loan and join-all lifetime proof before executable admission.
@@ -248,6 +265,15 @@ public:
   // Deferred bodies a compile-time path needed where they could not be made
   // available; a Reachable request repeats with them required (#398).
   [[nodiscard]] std::vector<const FunctionDecl *> unmetBodyDemands() const;
+  // The bodies that a constant lacked when the lifetime check refused it. The
+  // refusal is an error only if the request can't be repeated with new ones.
+  [[nodiscard]] std::vector<const FunctionDecl *>
+  bodiesMissingInConstants() const;
+
+  [[nodiscard]] std::optional<RegionStorageDeclaration>
+  storageDeclaration(SymbolId symbol) const override;
+  [[nodiscard]] std::optional<std::string>
+  storageMemberIdentity(SymbolId symbol) const override;
 
   // RFC 0021 lifetime schemes, built when asked for. Valid after check()
   // succeeded and until takeModel().
@@ -262,14 +288,19 @@ public:
                         const RegionSource &fresh) override;
   [[nodiscard]] RegionTypes freshRegionType(const SemanticType &type,
                                             const RegionSource &fresh) override;
+  [[nodiscard]] RegionTypes
+  instanceRegionType(const SemanticType &type,
+                     const RegionSource &fresh) override;
   [[nodiscard]] const RegionScheme &
   lambdaScheme(const SemanticType &type) override;
-  [[nodiscard]] RegionTypes
+  [[nodiscard]] WrittenLocal
   writtenLocalType(const SchemeOwner &body, const VariableDecl &local,
                    const RegionSource &fresh) override;
   [[nodiscard]] WrittenRegions
   writtenRegions(const SchemeOwner &body, const Expr &expression,
                  const RegionSource &fresh) override;
+  [[nodiscard]] std::optional<std::vector<std::optional<WrittenLocal>>>
+  typeDefaults(const SchemeOwner &function, const RegionSource &fresh) override;
   [[nodiscard]] std::vector<SchemeOwner>
   intrinsicDeclarations(IntrinsicKind kind) override;
   [[nodiscard]] std::vector<const Stmt *> declarations() override;

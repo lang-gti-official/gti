@@ -1,0 +1,16 @@
+// #1202: The guard has no destructor.
+//@ check-pass
+class Guard<lifetime a> {
+public:
+  mut int&<a> owner;
+  Guard(mut int&<a> owner) : owner(owner) {}
+};
+int&<a> f<lifetime a>(mut int&<a> s) {
+  Guard<a> v = Guard<a>(s);
+  return v.owner;
+}
+int main() {
+  mut int x = 7;
+  int& r = f(x);
+  return r - 7;
+}

@@ -135,6 +135,7 @@ auto SemanticVisitor::Impl::adoptPreambleState() -> void {
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
   requestSession.stagedConstants->instances = constantInstances;
+  requestSession.stagedConstants->nativeBorrowCheck = nativeBorrowCheck;
   requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
   requestSession.stagedConstants->proceduralVerificationCache =
       proceduralVerificationCache;
@@ -279,15 +280,18 @@ auto SemanticVisitor::Impl::checkResumed(const Program &program) -> bool {
       .firstLambda = requestSession.preambleFirstLambda};
   auto *const enclosingJournal = semanticModel.setCallJournal(&calls);
   lateAnalyzedBodies = &analyzed;
+  std::vector<const FunctionDecl *> required(requiredFunctionBodies.begin(),
+                                             requiredFunctionBodies.end());
+  const bool complete = trustedBodies == TrustedBodyAnalysis::Complete;
+  // A constant that was refused without them is asked for again.
+  if (nativeConstants())
+    (void)reachPreambleBodies(required, complete);
   analyzeBodies(resumeDeclarations, &scope);
   recordLifetimeNames(program);
   lateAnalyzedBodies = nullptr;
   semanticModel.setCallJournal(enclosingJournal);
   // Required bodies are reached outright; complete analysis reaches all.
-  std::vector<const FunctionDecl *> required(requiredFunctionBodies.begin(),
-                                             requiredFunctionBodies.end());
-  (void)reachPreambleBodies(required,
-                            trustedBodies == TrustedBodyAnalysis::Complete);
+  (void)reachPreambleBodies(required, complete);
   if (workMetrics != nullptr) {
     workMetrics->semanticBodyMicroseconds += static_cast<std::size_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
@@ -342,6 +346,7 @@ auto SemanticVisitor::Impl::checkResumed(const Program &program) -> bool {
   // As in check(): no worker copied mid-analysis serves concrete requests.
   stagedWorker = {};
   lateDemandReady = trustedBodies == TrustedBodyAnalysis::Reachable;
+  settleConstantRefusals();
   settleOmittedRefusals();
   return !hadError();
 }

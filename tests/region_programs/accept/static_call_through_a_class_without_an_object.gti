@@ -1,0 +1,37 @@
+// No object of the classes that the calls name exists, so the program has no
+// instance of them. Each writes `static` for a base.
+//! native
+class Keep<lifetime a> {
+public:
+  int&<a> held;
+  Keep(int&<a> held) : held(held) {}
+  static int put(int&<a> value) { return value; }
+  static Keep<a> make(int&<a> value) { return Keep<a>(value); }
+};
+class Under : public Keep<static> {
+public:
+  Under(int&<static> value) : Keep(value) {}
+};
+class Middle<lifetime m> : public Keep<m> {
+public:
+  Middle(int&<m> value) : Keep(value) {}
+  static int put(int&<m> value, int more) { return value + more; }
+};
+class Below : public Middle<static> {
+public:
+  Below(int&<static> value) : Middle(value) {}
+};
+class Of<T> : public Keep<static> {
+public:
+  Of(int&<static> value) : Keep(value) {}
+};
+class OfInt : public Of<int> {
+public:
+  OfInt(int&<static> value) : Of<int>(value) {}
+};
+int one = 1;
+int main() {
+  return Under::put(one) + Under::make(one).held + Below::put(one) +
+         Below::put(one, 1) + Below::make(one).held + OfInt::put(one) +
+         OfInt::make(one).held - 8;
+}

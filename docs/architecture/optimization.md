@@ -166,7 +166,30 @@ when every instance has the same value.
 ## Owned MIR Path
 
 `run(OptimizationRequest)` takes ownership of a `MirProgram` and returns an `OptimizedProgram` containing both the unchanged canonical
-`sourceMir` snapshot and the possibly transformed `mir`.
+`sourceMir()` snapshot and the possibly transformed `mir`.
+The source is privately owned and exposed only as const. Consumers can share
+its owner without copying the MIR graph. Sharing grants no verification
+authority. Returning source MIR to a retained frontend moves its storage only
+when it has never published a shared owner and no other optimizer result owns
+it; otherwise the return is an independent copy. Publication permanently
+freezes the source, including for weak observers. Moving an optimizer result
+keeps its source accessible in both objects while moving the mutable output.
+
+The shared `MirSource` owner is also used by the private native-region
+proof producer. An optimizer request with such a proof must exactly match its
+source before it can adopt the compatibility MIR as the working graph. It
+shares the certified source instead of copying another graph. Ordinary
+non-retained codegen therefore needs two graphs; returning a mutable source to
+a retained frontend can require an additional copy while the proof remains
+alive. Early-copy peak memory and this retained path require measurement.
+Source adoption does not bypass existing checks. When a native proof is
+provided, the lowered-program builder checks exact source correspondence and
+replays all transformation claims; immutable lowered-program admission repeats
+that content check on its owned value. Compiler-validation settings and caller
+verification hints cannot skip this proof lineage. The proof and records are
+retained by the lowered program. This optional path still does not delegate
+legacy rules or make missing native proofs acceptable for native-required
+execution; that policy must be introduced before the checker switch.
 
 The frontend verifies the source MIR of every program it accepts: that is the
 borrow checker, and it always runs. Everything this document says the optimizer

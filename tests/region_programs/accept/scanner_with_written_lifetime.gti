@@ -1,0 +1,4 @@
+// The same with the lifetime written.
+import std.string;
+std::string_view<a> next<lifetime a>(std::string_view<a> value, mut uint64_t& cursor) { cursor = cursor + 1; return value; }
+int main() { mut uint64_t c = 0; std::string_view a = next("ab", c); std::string_view b = next("ab", c); return a == b ? 0 : 1; }

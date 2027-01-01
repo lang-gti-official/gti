@@ -70,6 +70,12 @@ inline bool runtimeOnly(const MirFunctionInstance &fn, bool macro) {
          (!fn.constexprFunction && !(macro && fn.proceduralFunction)) ||
          fn.linkage != LanguageLinkage::Gti;
 }
+// The same for a constructor that is not constexpr. Its class can still name
+// it on a path that the evaluation doesn't take.
+inline bool runtimeOnly(const MirConstructorInstance &constructor) {
+  return constructor.definitionKind != MirDefinitionKind::Source &&
+         !constructor.constexprConstructor && !constructor.generatedDefault;
+}
 // Compile-time construction needs a complete verified initialization
 // schedule. The interpreter additionally records declaration-backed text
 // values. Native execution checks the same schedule on entry.

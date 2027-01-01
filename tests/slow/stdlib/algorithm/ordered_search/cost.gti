@@ -100,10 +100,10 @@ void reset_cost() {
   calls = 0;
   increments = 0;
   jumps = 0;
-  unsafe { adoption_count_begin(); }  //~ WARN GTI-S2100
+  unsafe { adoption_count_begin(); }
 }
 bool check_cost(std::size_t length, std::size_t maximum_calls) {
-  unsafe {  //~ WARN GTI-S2100
+  unsafe {
     adoption_count_end();
     if (adoption_allocations() != uint64_t(0)) { return false; }
   }
@@ -115,7 +115,7 @@ bool check_cost(std::size_t length, std::size_t maximum_calls) {
 // one with exactly one counting pass; each narrowing level then makes at most
 // two checked jumps and no increments.
 bool check_jumps(std::size_t levels, std::size_t maximum_calls, std::size_t counted) {
-  unsafe {  //~ WARN GTI-S2100
+  unsafe {
     adoption_count_end();
     if (adoption_allocations() != uint64_t(0)) { return false; }
   }

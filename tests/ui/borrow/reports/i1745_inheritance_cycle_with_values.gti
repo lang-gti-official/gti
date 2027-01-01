@@ -1,0 +1,7 @@
+// #1745: The same with a value that changes at each step. The compiler never ended.
+class L<uint64_t N> : public Y<N - 1> { public: L() : Y<N - 1>() {} };
+class Y<uint64_t N> : public L<N> { public: Y() : L<N>() {} };
+//~^ ERROR GTI-S2040 Inheritance cycle
+//~^^ ERROR GTI-S2000
+//~^^^ ERROR GTI-S2012
+int main() { return 0; }

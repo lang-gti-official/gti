@@ -1,0 +1,18 @@
+// The reference borrows the owner of the number, not the containers.
+//! overlapping borrow may still be live
+//! native
+import std.vector;
+struct View<lifetime a> {
+  int&<a> number;
+  View(int&<a> number) : number(number) {}
+};
+int main() {
+  mut int owner = 1;
+  mut std::vector<std::vector<View<_>>> rows{};
+  mut std::vector<View<_>> first{};
+  first.push_back(View<_>(owner));
+  rows.push_back(std::move(first));
+  int& number = rows[0u64][0u64].number;
+  owner = 4;
+  return number - 1;
+}

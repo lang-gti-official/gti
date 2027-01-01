@@ -1,0 +1,3 @@
+import std.string;
+enum class M { none, two(std::string_view a, std::string_view b) };
+int main() { std::string o{"abc"}; std::string p{"de"}; M m = M::two(o.view(), p.view()); switch (m) { case M::none: return 1; case M::two(auto& a, auto& b): return int(a.size() + b.size()); } }

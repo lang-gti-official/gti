@@ -1,0 +1,28 @@
+// Each interface keeps its own promise, in whatever order the class names them.
+//@ check-fail
+import std.string;
+import std.string_view;
+interface Own {
+  std::string_view<this> name();
+};
+interface Fixed {
+  std::string_view<static> name();
+};
+interface Unwritten {
+  std::string_view name();
+};
+class First : public Own, public Fixed {
+  std::string own;
+
+public:
+  First() : own("abc") {}
+  std::string_view<this> name() override { return this.own.view(); }  //~ ERROR GTI-S2042 Override reference lifetime must use the same borrow origin
+};
+class Second : public Own, public Unwritten {
+  std::string own;
+
+public:
+  Second() : own("abc") {}
+  std::string_view<this> name() override { return this.own.view(); }  //~ ERROR GTI-S2042 Override reference lifetime must use the same borrow origin
+};
+int main() { return 0; }

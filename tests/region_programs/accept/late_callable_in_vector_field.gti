@@ -1,0 +1,12 @@
+// The object gets a callable for any text through a field after it was made.
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+void fine(std::string_view text) { }
+struct C<std::vector_element F> { mut std::vector<F> c{}; C() = default; ~C() { if (!this.c.empty()) { F f = this.c[0u64]; std::string text{"a text that is long enough to live on the heap"}; f(text.view()); } } };
+int main() {
+  { std::function_ptr<void(std::string_view)> p{fine}; mut C<std::function_ptr<void(std::string_view)>> d{}; d.c.push_back(p); }
+  return 0;
+}

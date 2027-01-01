@@ -7,10 +7,10 @@ using Callback = std::move_only_function<void(mut int&)>;
 
 void increment(mut int& value) { value++; }
 
-class Guard {
-  int& value;
+class Guard<lifetime a> {
+  int&<a> value;
 public:
-  Guard(int& value) : value(value) {}
+  Guard(int&<a> value) : value(value) {}
 };
 
 class Tag<T> {
@@ -25,7 +25,7 @@ std::vector<Callback> callbacks(int& unused) {
   return out;
 }
 
-Tag<Guard> tag(int& unused) { return Tag<Guard>(); }
+Tag<Guard<static>> tag(int& unused) { return Tag<Guard<static>>(); }
 
 int main() {
   mut int n = 1;

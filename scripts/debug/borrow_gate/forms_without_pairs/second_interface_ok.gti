@@ -1,0 +1,16 @@
+interface First { int first(); };
+interface Second { int& second(); };
+class Both<lifetime a> : public First, public Second {
+  int&<a> at;
+public:
+  Both(int&<a> at) : at(at) {}
+  int first() override { return 1; }
+  int& second() override { return this.at; }
+};
+int main() {
+  mut int n = 1;
+  Both<_> both{n};
+  Second& seen = both;
+  int& kept = seen.second();
+  return kept - 1;
+}

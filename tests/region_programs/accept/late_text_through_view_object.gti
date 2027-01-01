@@ -1,0 +1,15 @@
+// Another object puts the text into the one that only looks at it.
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+void fine(std::string_view text) { }
+struct A<F, lifetime v> { F f; mut std::string_view<v> v; A(F f, std::string_view<v> v) : f(f), v(v) {} ~A() { this.f(this.v); } };
+struct M<F, lifetime v> { mut A<F, v>& a; M(mut A<F, v>& a) : a(a) {} void put(std::string_view<v> n) mut { this.a.v = n; } };
+int main() {
+  {
+    std::function_ptr<void(std::string_view)> p{fine}; std::string t{"a text that is long enough to live on the heap"};
+    mut A<std::function_ptr<void(std::string_view)>, _> d{p, "lit"}; mut M<std::function_ptr<void(std::string_view)>, _> e{d}; e.put(t.view());
+  }
+  return 0;
+}

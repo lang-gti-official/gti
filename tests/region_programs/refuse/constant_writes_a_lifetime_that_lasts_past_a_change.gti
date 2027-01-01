@@ -1,0 +1,21 @@
+// Only the lifetime written on `view` makes this wrong: with `View<_>` the
+// borrow would end before the change.
+//! GTI-S2017
+//! native
+struct View<lifetime a> {
+  int&<a> number;
+  constexpr View(int&<a> number) : number(number) {}
+};
+constexpr int change<lifetime a>(mut int&<a> x) {
+  View<a> view = View<a>(x);
+  int before = view.number;
+  x = 2;
+  return before + x;
+}
+constexpr int go() {
+  mut int x = 1;
+  return change(x);
+}
+static_assert(go() == 3);
+
+int main() { return 0; }

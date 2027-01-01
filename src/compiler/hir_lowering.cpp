@@ -46,6 +46,7 @@ public:
         expressionCache(scope.expressionCache), reuse(scope.reuse),
         packageGraph(scope.packageGraph), packageSources(scope.packageSources),
         packageConstructors(scope.packageConstructors),
+        constantSignatures(scope.constantSignatures),
         inspectsApart(scope.inspectsApart),
         beforeInspected(std::move(scope.beforeInspected)),
         overlook(std::move(scope.overlook)),
@@ -178,10 +179,11 @@ public:
     }
     auto parameters = function->parameterTypes;
     for (auto &type : parameters)
-      type = substitute(type, substitution);
+      type = provider.computedType(substitute(type, substitution));
     if (enqueueFunction(*function, ownerTypes, ownerValues, std::move(types),
                         std::move(values),
-                        substitute(function->returnType, substitution),
+                        provider.computedType(
+                            substitute(function->returnType, substitution)),
                         std::move(parameters)) == 0) {
       output.program.valid_ = false;
       return std::move(output);
@@ -329,10 +331,19 @@ private:
     auto *const expressions = std::exchange(expressionCache, nullptr);
     auto *const lowerings = std::exchange(reuse, nullptr);
     const bool demanded = std::exchange(recordDemands, false);
+    // The program is within its limit. This adds what nothing calls and what
+    // each constant ran under a limit of its own, so it gets a larger one,
+    // which still ends an endless expansion.
+    const std::size_t limit = maximumDiscoveredInstances;
+    maximumDiscoveredInstances = discoveredGenericInstances + 4 * limit;
     inspectsEveryBody = true;
     const StmtList &declarations = source.declarations();
-    if (completeDeclarations)
-      for (const auto &[first, count] : *completeDeclarations)
+    // An editor judges the other files where they are open themselves.
+    const auto scope = entryDeclarations
+                           ? std::optional(std::vector{*entryDeclarations})
+                           : completeDeclarations;
+    if (scope)
+      for (const auto &[first, count] : *scope)
         for (std::size_t index = first;
              index < std::min(declarations.size(), first + count); ++index)
           seedDeclaration(declarations[index], std::nullopt);
@@ -340,6 +351,8 @@ private:
       seedDeclarations(declarations, std::nullopt);
     processPendingInstances();
     lowerConstantInstances();
+    finishSourceDebugInventory();
+    maximumDiscoveredInstances = limit;
     inspectsEveryBody = false;
     recordDemands = demanded;
     reuse = lowerings;
@@ -352,19 +365,25 @@ private:
       std::swap(output.program, made.program);
       return counts;
     }();
+    const auto plans = verifyHirProgramPlans(*baseModel, made.program);
     const bool complete =
         lifecycleValid && made.requiredSemanticBodies.empty() &&
-        !hasErrorDiagnostics(made.diagnostics) &&
-        verifyHirProgramPlans(*baseModel, made.program).valid();
+        !hasErrorDiagnostics(made.diagnostics) && plans.valid();
     lifecycleValid = true;
     if (before == after && complete)
       return;
+    // The frontend analyzes these library bodies and lowers again.
+    for (const FunctionDecl *body : made.requiredSemanticBodies)
+      if (std::ranges::find(output.requiredSemanticBodies, body) ==
+          output.requiredSemanticBodies.end())
+        output.requiredSemanticBodies.push_back(body);
     if (complete)
       output.inspected = std::move(made.program);
     else
-      output.inspectionGap = made.diagnostics.empty()
-                                 ? "they could not be lowered"
-                                 : made.diagnostics.front().message;
+      output.inspectionGap = !made.diagnostics.empty()
+                                 ? made.diagnostics.front().message
+                             : !plans.valid() ? plans.errors.front()
+                                              : "they could not be lowered";
   }
 
   // With what they call, which can be more than an evaluation needed. What
@@ -648,13 +667,15 @@ private:
       finishInitializerSourceDebug(output.program.moduleBody);
     }
     finishSourceDebugInventory();
-    output.program.valid_ = output.requiredSemanticBodies.empty() &&
-                            !hasErrorDiagnostics(output.diagnostics) &&
-                            lifecycleValid && output.program.lambdas.empty();
-    // The staged constant profile has no lambda bodies. Name the first one
-    // the closure reached, so a context that cannot fall back says why.
+    output.program.valid_ =
+        output.requiredSemanticBodies.empty() &&
+        !hasErrorDiagnostics(output.diagnostics) && lifecycleValid &&
+        (constantSignatures || output.program.lambdas.empty());
+    // Without the lifetime check of the whole program, a constant has no lambda
+    // bodies. Name the first one the closure reached, so a context that cannot
+    // fall back says why.
     for (const HirLambda &lambda : output.program.lambdas)
-      if (lambda.source != nullptr) {
+      if (lambda.source != nullptr && !constantSignatures) {
         output.constantRejection = HirLoweringResult::ConstantRejection{
             lambda.source->bracket(),
             "Compile-time evaluation does not support lambda expressions in "
@@ -711,6 +732,7 @@ private:
     constantFunctions.clear();
     constantConstructors.clear();
     constantUnavailableFunctions.clear();
+    constantUnavailableConstructors.clear();
     instanceIndex = HirInstanceIndex();
     nextValueId = 1;
     nextBindingId = 1;
@@ -740,6 +762,7 @@ private:
     constructorAnalyses.clear();
     retainedSourceStatements.clear();
     activeDefaultArguments.clear();
+    conditionalOperands = 0;
     activeDefaultSourceLocation.reset();
     currentSourceFunctionName.clear();
     collectionResults.clear();
@@ -971,12 +994,16 @@ private:
     // constant executor checks their concrete operations and cleanup recipes;
     // staging never turns arbitrary runtime capabilities into constant ones.
     // Checked erasure needs the opaque type's identity to verify its loans.
-    if (constantClosure &&
+    const bool capability =
+        declaration->compilerCapability != CompilerCapabilityTypeKind::None &&
+        declaration->compilerCapability !=
+            CompilerCapabilityTypeKind::ErasedObject;
+    // Where the lifetime check judges the whole program, the constant can name
+    // every class, and the executor refuses the objects that it meets.
+    if (constantClosure && !constantSignatures &&
         (declaration->kind == ClassKind::Union || declaration->polymorphic ||
          !declaration->bases.empty() || lifecycleBoundBorrowCarrier ||
-         (declaration->compilerCapability != CompilerCapabilityTypeKind::None &&
-          declaration->compilerCapability !=
-              CompilerCapabilityTypeKind::ErasedObject))) {
+         capability)) {
       lifecycleValid = false;
       return std::nullopt;
     }
@@ -1366,7 +1393,14 @@ private:
     // Designated construction selects a generated constructor that only stores
     // its inputs. No source body has to complete before it can run.
     const bool designated = !construction.designatedArguments.empty();
-    if (constantClosure && !implicitTransfer &&
+    // As for a function: the evaluator stops where such a constructor is
+    // reached, and its body is never lowered.
+    const bool signatureOnly =
+        constantClosure && constantSignatures && !constant && !defaulted &&
+        !designated && !construction.generatedDefault &&
+        construction.kind == ConstructorKind::Ordinary &&
+        construction.declaration != nullptr && construction.constructor != 0;
+    if (constantClosure && !signatureOnly && !implicitTransfer &&
         !construction.generatedDefault &&
         (!constant ||
          (!defaulted && !designated &&
@@ -1443,7 +1477,8 @@ private:
          .id = id,
          .sourceUnit = output.program.classes[*owner - 1].sourceUnit,
          .declaration = identity,
-         .source = generatedBody ? nullptr : construction.declaration,
+         .source = generatedBody || signatureOnly ? nullptr
+                                                  : construction.declaration,
          .generatedDefault = generatedBody,
          .constexprConstructor = constant,
          .requiresUnsafe =
@@ -1462,6 +1497,8 @@ private:
                                ? declaration->declaredStores
                                : std::vector<DeclaredStore>{},
          .instantiationSite = std::move(site)});
+    if (signatureOnly)
+      constantUnavailableConstructors.emplace(id, construction.declaration);
     instanceIndex.recordConstructor(identity, *owner,
                                     construction.typeArguments,
                                     construction.valueArguments, id);
@@ -1989,7 +2026,8 @@ private:
             (info != nullptr && !info->genericParameters.empty());
         if (info != nullptr && !emittedAsTemplate &&
             (info->cAbiRecord || info->cOpaqueHandle)) {
-          (void)enqueueClass(SemanticType::classType(info->id));
+          (void)enqueueClass(
+              SemanticType::classType(info->id, info->genericArgumentPatterns));
         }
         if (info != nullptr && emittedAsTemplate) {
           for (const ClassBaseTypeInfo &base : info->bases) {
@@ -2088,7 +2126,9 @@ private:
         }
       }
       if (classInfo != nullptr && classInfo->genericParameters.empty()) {
-        (void)enqueueClass(SemanticType::classType(classInfo->id));
+        // A class for one form of argument, as `Box<int>`, is named by it.
+        (void)enqueueClass(SemanticType::classType(
+            classInfo->id, classInfo->genericArgumentPatterns));
       }
       seedDeclarations(classDeclaration->members(),
                        classInfo == nullptr
@@ -2121,6 +2161,7 @@ private:
         if (owner == nullptr || !owner->genericParameters.empty()) {
           return;
         }
+        classArguments = owner->genericArgumentPatterns;
       }
       (void)enqueueFunction(*info, classArguments, {}, {}, {}, info->returnType,
                             info->parameterTypes);
@@ -2983,6 +3024,9 @@ private:
     for (const ClassFieldTypeInfo &field : declaration->staticFields) {
       const SemanticType type = substitute(field.type, substitution);
       (void)enqueueClass(type);
+      const BindingInfo *recorded = field.declaration != nullptr
+                                        ? model->findBinding(*field.declaration)
+                                        : nullptr;
       BindingInfo info{.type = type,
                        .access = field.declaration != nullptr &&
                                          field.declaration->isMutable()
@@ -2991,8 +3035,7 @@ private:
                        .traits = instanceProvider->traitsFor(type),
                        .staticStorage = true};
       if (field.declaration != nullptr) {
-        if (const BindingInfo *recorded =
-                model->findBinding(*field.declaration)) {
+        if (recorded) {
           info.symbol = recorded->symbol;
           info.constant = recorded->constant;
         }
@@ -3035,6 +3078,10 @@ private:
           }
         } else {
           lowered = found->second;
+          // The program's plan owns this storage. Its record also knows what
+          // the initializer borrows, which the type alone does not tell.
+          if (recorded)
+            info = *recorded;
         }
       }
       staticFields.push_back(
@@ -3962,6 +4009,13 @@ private:
   void processConstructor(std::size_t index) {
     const DemandScope demandScope(*this, DemandKind::Constructor, index + 1);
     (void)demand(DemandKind::Class, output.program.constructors[index].owner);
+    if (const auto unavailable =
+            constantUnavailableConstructors.find(index + 1);
+        unavailable != constantUnavailableConstructors.end()) {
+      lowerSignatureOnly(output.program.constructors[index],
+                         unavailable->second->parameters());
+      return;
+    }
     if (bindPackageConstructor(index))
       return;
     const HirConstructorInstance snapshot = output.program.constructors[index];
@@ -6570,7 +6624,8 @@ private:
     if (expression == nullptr) {
       return std::nullopt;
     }
-    if (!activeDefaultArguments.insert(expression).second) {
+    if (!activeDefaultArguments.emplace(expression, conditionalOperands)
+             .second) {
       lifecycleValid = false;
       return std::nullopt;
     }
@@ -8074,7 +8129,9 @@ private:
       kind = payload != nullptr ? HirValueKind::PayloadConstruction
              : construction != nullptr && constructedClass != nullptr &&
                      constructedClass->kind == ClassKind::Union &&
-                     construction->constructor == 0
+                     construction->constructor == 0 &&
+                     (resolved == nullptr ||
+                      resolved->intrinsic == IntrinsicKind::None)
                  ? HirValueKind::DirectInitializer
              : resolved != nullptr && resolved->intrinsic == IntrinsicKind::Move
                  ? HirValueKind::Move
@@ -8132,8 +8189,10 @@ private:
     } else if (const auto *conditional = exprAs<ConditionalExpr>(raw)) {
       kind = HirValueKind::Conditional;
       lowerOperand(conditional->condition());
+      ++conditionalOperands;
       lowerOperand(conditional->thenExpression());
       lowerOperand(conditional->elseExpression());
+      --conditionalOperands;
     } else if (const auto *conversion = exprAs<Conversion>(raw)) {
       kind = HirValueKind::Conversion;
       lowerOperand(conversion->value());
@@ -8163,6 +8222,11 @@ private:
                                       tokenSpan(initializer->brace()),
                                       discoveryOrigin);
           }
+          if (const auto active = activeDefaultArguments.find(argument);
+              constantClosure && !output.endlessDefault &&
+              active != activeDefaultArguments.end() &&
+              active->second == conditionalOperands)
+            output.endlessDefault = initializer->brace();
           if (auto lowered = lowerDefaultArgument(
                   argument,
                   declarationDefault && defaults ? defaults->model : model,
@@ -8343,7 +8407,9 @@ private:
       kind = HirValueKind::Logical;
       operation = logical->oper().kind;
       lowerOperand(logical->left());
+      ++conditionalOperands;
       lowerOperand(logical->right());
+      --conditionalOperands;
     } else if (const auto *fold = exprAs<PackFold>(raw)) {
       kind = HirValueKind::PackFold;
       if (const auto *pattern = exprAs<Call>(fold->pattern().get())) {
@@ -8504,6 +8570,7 @@ private:
                    .kind = kind,
                    .source = raw,
                    .unsafeOperation = model.unsafeOperation(*raw),
+                   .vouchedForeignCall = model.vouchedForeignCall(*raw),
                    .symbol = model.findResolvedSymbol(*raw),
                    .operands = std::move(operands),
                    .operation = operation,
@@ -8820,7 +8887,15 @@ private:
           value.place =
               qualifyBorrowPlace(*value.borrowPlace, body.placeDomain);
         }
-        value.callableArguments = resolved->callableArguments;
+        if (constantSignatures) {
+          // The analysis enters the contracts of a callee into its calls at
+          // its end. A constant is lowered before that.
+          ResolvedCallInfo contracts = *resolved;
+          model.finalizeCallableArguments(contracts);
+          value.callableArguments = std::move(contracts.callableArguments);
+        } else {
+          value.callableArguments = resolved->callableArguments;
+        }
         if (resolved->intrinsic == IntrinsicKind::ThreadScope) {
           ensurePlaceDomain(body);
           if (resolved->scopedThreadTasks.size() !=
@@ -9775,6 +9850,7 @@ private:
   const SourceGraph *packageGraph;
   const std::unordered_set<const FunctionDecl *> *packageSources;
   bool packageConstructors = false;
+  bool constantSignatures = false;
   // While `inspected` is made.
   bool inspectsEveryBody = false;
   bool inspectsApart = false;
@@ -9833,6 +9909,8 @@ private:
   // Signature-only instances of callees outside the completed constant
   // closure; see enqueueFunction.
   std::vector<HirFunctionInstanceId> constantUnavailableFunctions;
+  std::unordered_map<HirConstructorInstanceId, const ConstructorDecl *>
+      constantUnavailableConstructors;
   std::size_t processedClasses = 0;
   HirInstanceIndex instanceIndex;
   std::size_t processedFunctions = 0;
@@ -9860,7 +9938,9 @@ private:
                      std::unique_ptr<SemanticInstanceAnalysis>>
       constructorAnalyses;
   std::unordered_set<const Stmt *> retainedSourceStatements;
-  std::unordered_set<const Expr *> activeDefaultArguments;
+  // Each with the number of conditions around it.
+  std::unordered_map<const Expr *, std::size_t> activeDefaultArguments;
+  std::size_t conditionalOperands = 0;
   std::optional<SourceLocationLiteral> activeDefaultSourceLocation;
   // The initializer whose own value is being lowered beneath its contextual
   // construction.

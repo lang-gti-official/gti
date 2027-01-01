@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -21,6 +22,7 @@
 namespace lang {
 
 class LoweredProgramBuilder;
+class NativeRegionProof;
 struct LoweredProgramTestAccess;
 
 using LoweredDeclarationId = std::size_t;
@@ -920,6 +922,9 @@ public:
   [[nodiscard]] bool compiledNativeProducer() const {
     return compiledScalarProducer() || compiledModuleProducer();
   }
+  // The functions that certainly touch no global storage.
+  [[nodiscard]] std::unordered_set<LoweredFunctionInstanceId>
+  functionsWithoutAmbientStorage() const;
   [[nodiscard]] bool compiledScalarProducer() const {
     return compiledScalarProducer_;
   }
@@ -1028,6 +1033,10 @@ private:
 
   TargetInfo target_;
   MirProgram mir_;
+  // Source authority and its untrusted rewrite claims travel together.
+  // Contents verification replays them independently of construction seals.
+  std::shared_ptr<const NativeRegionProof> nativeProof_;
+  std::vector<MirTransformRecord> nativeTransformations_;
   ProgramKind programKind_ = ProgramKind::Executable;
   std::optional<LoweredEmbeddingPlan> embeddingPlan_;
   std::vector<LoweredBody> bodies_;

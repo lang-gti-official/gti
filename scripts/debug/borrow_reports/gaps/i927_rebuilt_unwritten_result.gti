@@ -1,0 +1,14 @@
+// #927: The unwritten result of `get` borrows its parameter, a local of `put`, which stores it.
+import std.vector;
+class Point { public: int y; Point(int y) : y(y) {} };
+class Holder<lifetime a> { public: Point&<a> p; Holder(Point&<a> p) : p(p) {} };
+Point& get(Holder& s) { return s.p; }
+void put(mut Holder& h, Holder src) { h = Holder(get(src)); }
+int main() {
+  mut std::vector<Point> owners{};
+  owners.push_back(Point(0));
+  Point other{1};
+  mut Holder v{other};
+  put(v, Holder(owners[0u64]));
+  return v.p.y;
+}

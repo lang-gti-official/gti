@@ -1,0 +1,7 @@
+// The task of a method that is not async borrows what its body ties it to.
+//! main: an assignment
+import std.async;
+import std.utility;
+async int32_t look(int32_t& n) { await std::async::yield_now(); return n; }
+class R { public: R() = default; std::task<int32_t> run(int32_t& a, int32_t& b) { return look(a); } };
+int main() { mut int32_t x = 0; mut int32_t y = 1; mut R r{}; auto t = r.run(x, y); y = 5; x = 5; return std::async::run(std::move(t)); }

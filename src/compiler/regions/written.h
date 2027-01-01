@@ -17,10 +17,10 @@
 namespace lang::regions {
 
 // The lifetimes that one body writes where the analyzer can say what they mean:
-// in the type of a local, and in what an expression names. Those of a closure's
-// text are the closure's own.
+// in the type of a local, and in what an expression names. In a closure, one of
+// the function around it stands for any lifetime.
 struct BodyWrites {
-  std::unordered_map<const VariableDecl *, RegionType> locals;
+  std::unordered_map<const VariableDecl *, WrittenLocal> locals;
   std::unordered_map<const Expr *, WrittenRegions> expressions;
   // Optional type identities, separate from mandatory written lifetimes.
   std::unordered_map<const Expr *,
@@ -32,11 +32,14 @@ struct BodyWrites {
   std::unordered_set<const void *> judged;
 };
 
-// Lifetimes that are not written get numbers beyond those of every scheme.
-// `closure` is the one that `body` belongs to, if it is a closure's.
+inline constexpr SchemeRegion firstUnwritten = SchemeRegion{1} << 28;
+// Lifetimes that are not written get numbers beyond those of every scheme, from
+// `*next` on. `closure` is the one that `body` belongs to, if it is a
+// closure's.
 [[nodiscard]] BodyWrites
 findWrites(const HirBody &body, const SchemeOwner &owner, const HirProgram &hir,
-           RegionSchemeProvider &schemes, const HirLambda *closure = nullptr);
+           RegionSchemeProvider &schemes, const HirLambda *closure = nullptr,
+           SchemeRegion *next = nullptr);
 
 // Which types a body can write without a lifetime that MIR would lose. MIR has
 // no lifetimes, so the check takes each one in a body's types for unwritten.
@@ -46,11 +49,13 @@ findWrites(const HirBody &body, const SchemeOwner &owner, const HirProgram &hir,
 // associated type with a harmless target, all with harmless arguments. Any
 // other spelling, one that nobody thought of here included, leaves the body
 // unjudged (LC-10). Names are compared by their last part, and one that several
-// declarations share is as harmful as the worst of them.
+// declarations share is as harmful as the worst of them. What the analyzer
+// resolved is not asked by its name: a field, and a call of a function whose
+// own defaults are known.
 class WrittenTypes {
 public:
   WrittenTypes(const std::vector<const Stmt *> &declarations,
-               const HirBody &module, const TargetInfo &target);
+               const HirProgram &program, const TargetInfo &target);
   ~WrittenTypes();
   WrittenTypes(const WrittenTypes &) = delete;
   WrittenTypes &operator=(const WrittenTypes &) = delete;
@@ -73,9 +78,10 @@ public:
                                                   const HirBody &body,
                                                   const Judged &judged) const;
   // The same for a body that runs initializers. The types of the variables
-  // are not part of it.
+  // are not part of it. `fields` says that they are the fields of an object.
   [[nodiscard]] std::optional<std::string>
-  initializerReason(const ClassDecl *owner, const HirBody &body) const;
+  initializerReason(const ClassDecl *owner, bool fields, const HirBody &body,
+                    const Judged &judged) const;
 
 private:
   struct Names;

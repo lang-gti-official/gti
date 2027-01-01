@@ -1,0 +1,11 @@
+// The same where the macro of the initializer calls another one.
+//! the end of its storage
+class View<lifetime a> { public: int&<a> number; View(int&<a> number) : number(number) {} };
+using Always = View<static>;
+#macro void inner(int x) {
+  int own = x;
+  Always view = View<_>(own);
+}
+#macro int look(int x) { inner!(x); return x; }
+int first = look!(3);
+int main() { return first - 3; }

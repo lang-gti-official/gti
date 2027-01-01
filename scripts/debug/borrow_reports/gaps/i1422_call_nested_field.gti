@@ -1,0 +1,30 @@
+// #1422: The reference field of a member makes the call.
+import std.string;
+import std.vector;
+class Guard<lifetime a> {
+  std::string&<a> value;
+public:
+  Guard(std::string&<a> value) : value(value) {}
+  ~Guard() { int n = int(this.value.size()); }
+};
+interface Bin { int flush() mut; };
+class Sink<lifetime a, lifetime b> : public Bin {
+  mut std::vector<Guard<a>>&<b> out;
+  std::string&<a> s;
+public:
+  Sink(mut std::vector<Guard<a>>&<b> out, std::string&<a> s) : out(out), s(s) {}
+  int flush() mut override { this.out.push_back(Guard<a>(this.s)); return 0; }
+};
+struct Inner { mut Bin& y; Inner(mut Bin& y) : y(y) {} int fl() mut { return this.y.flush(); } };
+struct Nested { mut Inner i; Nested(mut Bin& y) : i(Inner(y)) { int d = this.i.y.flush(); } };
+int main() {
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element"));
+  mut std::vector<Guard<_>> out{};
+  {
+    mut Sink<_, _> b{out, xs[0u64]};
+    Nested n{b};
+  }
+  xs.clear();
+  return 0;
+}

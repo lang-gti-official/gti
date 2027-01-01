@@ -1,0 +1,21 @@
+// The caller of `fixed` borrows `one` through the object. It is an `int` there too.
+//! native
+int one = 1;
+class P<lifetime a> {
+public:
+  int&<a> n;
+  P(int&<a> n) : n(n) {}
+  int use(int&<a> x) { return this.n + x; }
+};
+P<static> fixed() { return P<static>(one); }
+int both<lifetime a>(P<a>& p, int&<a> x) { return p.n + x; }
+int main() {
+  P<static> k = fixed();
+  int y = one;
+  mut int sum = 0;
+  for (mut int i = 0; i < 2; i++) {
+    P<static> again = fixed();
+    sum += again.use(one);
+  }
+  return k.use(one) + both(k, one) + fixed().use(one) + y + sum - 11;
+}

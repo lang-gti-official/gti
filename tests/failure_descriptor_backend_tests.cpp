@@ -111,8 +111,8 @@ void testExactDescriptorEmission(const std::filesystem::path &fixture) {
     const lang::OptimizedProgram optimized =
         gti_test::optimizeProgram(frontend, level);
     const lang::LoweredProgram lowered = gti_test::lowerProgram(
-        frontend, optimized.sourceMir, optimized.mir, lang::TargetInfo::host(),
-        optimized.report.transformations);
+        frontend, optimized.sourceMir(), optimized.mir,
+        lang::TargetInfo::host(), optimized.report.transformations);
     expect(sameFailureMetadata(optimized.mir.failureMetadata(), metadata) &&
                sameFailureMetadata(lowered.mir().failureMetadata(), metadata),
            "O0/O1/O3 must lower byte-identical failure descriptors");

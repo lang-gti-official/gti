@@ -1,0 +1,9 @@
+// A loop replaces an element whose destructor changes a borrowed global.
+//! main: a called body's access to global storage
+import std.map;
+mut int changes = 0;
+struct Loud { int v; Loud(int v) : v(v) {} ~Loud() { changes = changes + 1; } };
+int main() { mut std::map<int, Loud> m{}; m.insert_or_assign(1, Loud(2));
+ int& seen = changes;
+ for (mut auto& e : m) { e.second() = Loud(3); }
+ return seen; }

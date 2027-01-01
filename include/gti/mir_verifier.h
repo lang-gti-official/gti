@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -41,10 +42,6 @@ enum class MirBorrowRejectionKind {
   ErasedRetention,
   // An override keeps text that a call through its base cannot account for.
   DispatchedRetention,
-  // A guard stores a borrow in an object that outlives the guard.
-  GuardedRetention,
-  // A stored value has an external owner where a boundary requires none.
-  OwnerlessRequirement,
   // What an awaited result borrows cannot be followed to its owners.
   AwaitedBorrow,
   // Storage that outlives a body keeps text borrowed within it.
@@ -75,6 +72,33 @@ enum class MirBorrowRejectionKind {
   // An enum payload is an object whose owners it cannot name completely, such
   // as a reference and text assigned later; a payload records one group.
   PayloadUnresolvedBorrows,
+  // As PayloadUnresolvedBorrows, for text that may view several owners.
+  PayloadTextOwners,
+};
+
+// AwaitedBorrow: where following the result's borrows ends.
+enum class MirAwaitedBorrow {
+  // The await takes a task that no call right before it started, such as one
+  // out of a container.
+  Task,
+  // The task borrows an object that holds borrows of its own; the result may
+  // be one of those.
+  Object,
+  // The same for an object that holds text.
+  Text,
+};
+
+// The exact caller-store rule that rejected retained text or references. This
+// is a witness of an unmet obligation, never permission to suppress the
+// rejection. Persistent/captured writes diagnosed by another rule have no such
+// witness.
+struct MirCallerStoreTarget {
+  MirPlaceRootKind root = MirPlaceRootKind::Binding;
+  std::size_t identity = 0;
+  std::optional<std::size_t> packElement;
+
+  friend bool operator==(const MirCallerStoreTarget &,
+                         const MirCallerStoreTarget &) = default;
 };
 
 struct MirBorrowRejection {
@@ -89,6 +113,7 @@ struct MirBorrowRejection {
   // Conflict: the access is a destructor's, which may write what an exclusive
   // reference in its object reaches.
   bool cleanupWrite = false;
+  MirAwaitedBorrow awaited = MirAwaitedBorrow::Task;
   // The function returns a value that depends on the loan.
   bool returned = false;
   MirLoanId loan = 0;
@@ -101,6 +126,12 @@ struct MirBorrowRejection {
   // UndeclaredStore: the inputs, numbered as in DeclaredStore.
   std::size_t storeDestination = 0;
   std::size_t storeSource = 0;
+
+  // CallerReference from the exact caller-store rule only. The enclosing
+  // verification error supplies the body/block/instruction; loan identifies
+  // the retained dependency group rejected here, with sources in that body.
+  // This is not an inventory of every store or retained group.
+  std::optional<MirCallerStoreTarget> callerStore;
 
   friend bool operator==(const MirBorrowRejection &,
                          const MirBorrowRejection &) = default;
@@ -130,6 +161,14 @@ struct MirVerificationResult {
 verifyMirBody(const MirBody &body, std::size_t owner = 0,
               mir_detail::VerificationSession *reuse = nullptr,
               const MirProgram *program = nullptr);
+
+// The same for a client that reads or rewrites one body of a program. A
+// program that needs the native borrow proof cannot give it for one body, so
+// there the body is judged on its own, with every borrow conflict still an
+// error; only the program's union members are known.
+[[nodiscard]] MirVerificationResult
+verifyMirBodyWithin(const MirBody &body, std::size_t owner,
+                    const MirProgram *program);
 
 // Whole-program verification can share converged helper summaries across its
 // body checks. The session supplies the immutable program it was created for.

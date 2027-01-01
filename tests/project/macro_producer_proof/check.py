@@ -14,7 +14,9 @@ proofs = home / ".gti-macro-producers-v1" / namespace
 libraries = home / ".gti-macro-libraries-v1" / namespace
 assert not proofs.exists() and not libraries.exists()
 env = dict(os.environ, GTI_MACRO_ENGINE="aot", GTI_TRACE_MACRO_UNITS="1",
-           GTI_MACRO_DISABLE_REPLAY="1", GTI_MACRO_CACHE_NAMESPACE=namespace)
+           GTI_MACRO_DISABLE_REPLAY="1", GTI_MACRO_CACHE_NAMESPACE=namespace,
+           # A build that enforces the lifetime check saves no proof.
+           GTI_NATIVE_BORROW_CHECK="0")
 
 
 def check(state, image, expected, *args, **settings):

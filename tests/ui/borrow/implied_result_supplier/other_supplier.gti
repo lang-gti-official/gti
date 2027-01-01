@@ -1,0 +1,14 @@
+// Where a parameter is written in the result's region, only that one lends it.
+//@ check-fail
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+mut int&<a> keep<lifetime a, lifetime b>(mut int&<b> x, View<b>&<a> hint,
+                                         mut int&<a> k) {
+  return x; //~ ERROR GTI-S2017 Returned reference must derive from mutable reference parameter 'k'.
+}
+
+int main() { return 0; }

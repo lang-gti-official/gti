@@ -1,0 +1,19 @@
+// The signature lets the result live only as long as the borrow of the shelf.
+//! GTI-S2017
+//! native
+struct View<lifetime a> { int&<a> number; View(int&<a> number) : number(number) {} };
+struct Shelf<T> {
+  mut T kept;
+  Shelf(T kept) : kept(kept) {}
+  T& last() { return this.kept; }
+  mut T& edit() mut { return this.kept; }
+};
+int&<b> number<lifetime a, lifetime b>(Shelf<View<a>>&<b> shelf) { return shelf.last().number; }
+int main() {
+  int four = 4;
+  int nine = 9;
+  mut Shelf<View<_>> shelf{View(four)};
+  int& read = number(shelf);
+  shelf.edit() = View(nine);
+  return read - 4;
+}

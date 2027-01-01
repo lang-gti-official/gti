@@ -1,0 +1,10 @@
+struct H<int&<s>> {
+  int&<s> v;
+  H(int&<s> v) : v(v) {}
+  int&<s> get() { return this.v; }
+};
+int main() {
+  int n = 1;
+  H<int&> h{n};
+  return h.get() - 1;
+}

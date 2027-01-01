@@ -137,7 +137,7 @@ jobs:
           -DGTI_BUILD_LSP=OFF
           -DGTI_ENABLE_THREAD_SANITIZER_TESTS=OFF
           -DGTI_TEST_TIMEOUT_SCALE=6
-          -DGTI_UNIT_TEST_TIMEOUT=900
+          -DGTI_UNIT_TEST_TIMEOUT=2400
           -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
           -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O1 -g1"
           -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"

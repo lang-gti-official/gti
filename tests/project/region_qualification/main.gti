@@ -1,0 +1,14 @@
+struct Link<lifetime a> {
+  int&<a> link;
+  Link(int&<a> link) : link(link) {}
+};
+struct Seen<lifetime b> {
+  int&<b> value;
+  Seen<lifetime a>(Link<a>& o, int&<b> x)
+    requires outlives<a, b> : value(x) {}
+};
+Seen<b> use<lifetime a, lifetime b>(Link<a>& o, int&<b> x)
+    requires outlives<b, a> {
+  return Seen<_>(o, x);
+}
+int main() { return 0; }

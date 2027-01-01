@@ -467,9 +467,19 @@ TestFile parseTestFile(const std::filesystem::path &path, std::string display) {
         test.errors.push_back("line " + std::to_string(index + 1) + ": " +
                               message);
       };
+      if (name == "env") {
+        const std::size_t equals = value.find('=');
+        if (equals == std::string::npos || equals == 0)
+          error("env is written `//@ env: NAME=value`");
+        else
+          test.serverEnvironment.emplace_back(value.substr(0, equals),
+                                              value.substr(equals + 1));
+        continue;
+      }
       if (!serverOption(name, value, test.serverArguments, error))
-        error("a transcript takes only `//@ execution-profile:` and "
-              "`//@ raw-pointer-audit:` (the server's options), not '" +
+        error("a transcript takes only `//@ execution-profile:`, "
+              "`//@ raw-pointer-audit:` (the server's options) and "
+              "`//@ env:`, not '" +
               name + "'");
     }
     return test;

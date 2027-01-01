@@ -1,0 +1,7 @@
+// RFC 0021: One of two arms makes a view of a temporary.
+//@ check-fail
+import std.string;
+import std.string_view;
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+bool yes() { return true; }
+int main() { std::string keep = long_text(); std::string_view v = yes() ? long_text().view() : keep.view(); return int(v.size()) - 36; }  //~ ERROR GTI-S2045

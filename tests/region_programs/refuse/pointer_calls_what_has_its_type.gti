@@ -1,0 +1,14 @@
+// A pointer can run the functions that were made into one of its type,
+// and not those that were made into one of another type.
+//! read: a called body's access to global storage
+import std.functional;
+import std.string;
+mut std::string name = std::string("a long text that needs the heap, surely");
+void clobber() { name = std::string("another"); }
+int plain(int x) { return x; }
+int read(std::function_ptr<void()> change) {
+  std::string_view v = name.view();
+  change();
+  return int(v.size());
+}
+int main() { std::function_ptr<void()> a{clobber}; std::function_ptr<int(int)> b{plain}; return read(a) + b(0) - 7; }

@@ -1,0 +1,5 @@
+import "m.gti";
+import std.vector;
+void put<T, U = observed<H>::element>(T x, U y) {}
+void f<lifetime b>(V<b> y) { put(1, y); }
+int main() { return 0; }

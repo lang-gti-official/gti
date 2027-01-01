@@ -1,0 +1,11 @@
+// #1578: A field keeps a reference to a field of a temporary.
+class V<lifetime a> { public: int&<a> p; V(int&<a> p) : p(p) {} };
+struct Plain { mut int n; Plain(int n) : n(n) {} };
+class W<lifetime a> { public: mut V<a> v; W(V<a> v) : v(v) {} };
+
+int main() {
+  int one = 1;
+  mut W<_> kept = W<_>(V<_>(one));
+  kept.v = V<_>(Plain(4).n);
+  return kept.v.p - 4;
+}

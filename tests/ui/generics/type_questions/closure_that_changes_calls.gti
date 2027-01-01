@@ -1,0 +1,80 @@
+// What the concepts of callables, ranges and operands say about a closure that changes a local,
+// in a generic body and, where the answer is yes, in a call. Both lifetime checks
+// have to give the same answers.
+//@ run-pass
+import std.format;
+import std.functional;
+import std.io;
+import std.iterator;
+import std.vector;
+bool taker(int32_t& v) { return v > 0; }
+using Taker = std::function_ptr<bool(int32_t&)>;
+
+bool in_body_45<T>(mut T& value) { bool got = value(1); if constexpr (std::read_callable<T, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_body_46<T>(mut T& value) { bool got = value(1); if constexpr (std::mut_callable<T, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_body_47<T>(mut T& value) { bool got = value(1); if constexpr (std::once_callable<T, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_body_48<T>(mut T& value) { bool got = value(1); if constexpr (std::read_binary_callable<T, int32_t, int32_t, bool>) { return true; } else { return false; } }
+bool in_body_49<T>(mut T& value) { bool got = value(1); if constexpr (std::mut_binary_callable<T, int32_t, int32_t, bool>) { return true; } else { return false; } }
+bool in_body_50<T>(mut T& value) { bool got = value(1); if constexpr (std::once_binary_callable<T, int32_t, int32_t, bool>) { return true; } else { return false; } }
+bool in_body_51<T>(mut T& value) { bool got = value(1); if constexpr (std::predicate<T, int32_t>) { return true; } else { return false; } }
+bool in_call_51<T>(mut T& value) requires std::predicate<T, int32_t> { bool got = value(1); return true; }
+bool in_body_52<T>(mut T& value) { bool got = value(1); if constexpr (std::binary_predicate<T, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_body_53<T>(mut T& value) { bool got = value(1); if constexpr (std::operation<T, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_body_54<T>(mut T& value) { bool got = value(1); if constexpr (std::binary_operation<T, int32_t, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_body_55<T>(mut T& value) { bool got = value(1); if constexpr (std::comparator<T, int32_t>) { return true; } else { return false; } }
+bool in_body_56<T>(mut T& value) { bool got = value(1); if constexpr (std::indirect_predicate<T, std::vector<int32_t>::iterator>) { return true; } else { return false; } }
+bool in_call_56<T>(mut T& value) requires std::indirect_predicate<T, std::vector<int32_t>::iterator> { bool got = value(1); return true; }
+bool in_body_57<T>(mut T& value) { bool got = value(1); if constexpr (std::range_predicate<T, std::vector<int32_t>>) { return true; } else { return false; } }
+bool in_call_57<T>(mut T& value) requires std::range_predicate<T, std::vector<int32_t>> { bool got = value(1); return true; }
+bool in_body_58<T>(mut T& value) { bool got = value(1); if constexpr (std::range_operation<T, std::vector<int32_t>, int32_t>) { return true; } else { return false; } }
+bool in_body_59<T>(mut T& value) { bool got = value(1); if constexpr (std::range_predicate<Taker, T>) { return true; } else { return false; } }
+bool in_body_60<T>(mut T& value) { bool got = value(1); if constexpr (std::range_of<T, int32_t>) { return true; } else { return false; } }
+bool in_body_61<T>(mut T& value) { bool got = value(1); if constexpr (std::mutable_range_of<T, int32_t>) { return true; } else { return false; } }
+bool in_body_62<T>(mut T& value) { bool got = value(1); if constexpr (std::from<T, int32_t>) { return true; } else { return false; } }
+bool in_body_63<T>(mut T& value) { bool got = value(1); if constexpr (std::from<int32_t, T>) { return true; } else { return false; } }
+bool in_body_64<T>(mut T& value) { bool got = value(1); if constexpr (std::sentinel_for<T, T>) { return true; } else { return false; } }
+bool in_body_65<T>(mut T& value) { bool got = value(1); if constexpr (std::sized_sentinel_for<T, T>) { return true; } else { return false; } }
+bool in_body_66<T>(mut T& value) { bool got = value(1); if constexpr (std::dereferences_to<T, int32_t>) { return true; } else { return false; } }
+bool in_body_67<T>(mut T& value) { bool got = value(1); if constexpr (std::writes_to<T, int32_t>) { return true; } else { return false; } }
+bool in_body_68<T>(mut T& value) { bool got = value(1); if constexpr (std::addable<T>) { return true; } else { return false; } }
+bool in_body_69<T>(mut T& value) { bool got = value(1); if constexpr (std::subtractable<T>) { return true; } else { return false; } }
+bool in_body_70<T>(mut T& value) { bool got = value(1); if constexpr (std::negatable<T>) { return true; } else { return false; } }
+bool in_body_71<T>(mut T& value) { bool got = value(1); if constexpr (std::scalable_by<T, int32_t>) { return true; } else { return false; } }
+bool in_body_72<T>(mut T& value) { bool got = value(1); if constexpr (std::vector_space<T, int32_t>) { return true; } else { return false; } }
+bool in_body_73<T>(mut T& value) { bool got = value(1); if constexpr (std::enum_underlying<T, int32_t>) { return true; } else { return false; } }
+int main() {
+  mut int32_t kept = 3; mut auto value = [mut &kept](int32_t v) -> bool { kept = v; return true; };
+  std::println("std::read_callable<T, int32_t, int32_t> {}", in_body_45(value));
+  std::println("std::mut_callable<T, int32_t, int32_t> {}", in_body_46(value));
+  std::println("std::once_callable<T, int32_t, int32_t> {}", in_body_47(value));
+  std::println("std::read_binary_callable<T, int32_t, int32_t, bool> {}", in_body_48(value));
+  std::println("std::mut_binary_callable<T, int32_t, int32_t, bool> {}", in_body_49(value));
+  std::println("std::once_binary_callable<T, int32_t, int32_t, bool> {}", in_body_50(value));
+  std::println("std::predicate<T, int32_t> {}", in_body_51(value));
+  std::println("  requires {}", in_call_51(value));
+  std::println("std::binary_predicate<T, int32_t, int32_t> {}", in_body_52(value));
+  std::println("std::operation<T, int32_t, int32_t> {}", in_body_53(value));
+  std::println("std::binary_operation<T, int32_t, int32_t, int32_t> {}", in_body_54(value));
+  std::println("std::comparator<T, int32_t> {}", in_body_55(value));
+  std::println("std::indirect_predicate<T, std::vector<int32_t>::iterator> {}", in_body_56(value));
+  std::println("  requires {}", in_call_56(value));
+  std::println("std::range_predicate<T, std::vector<int32_t>> {}", in_body_57(value));
+  std::println("  requires {}", in_call_57(value));
+  std::println("std::range_operation<T, std::vector<int32_t>, int32_t> {}", in_body_58(value));
+  std::println("std::range_predicate<Taker, T> {}", in_body_59(value));
+  std::println("std::range_of<T, int32_t> {}", in_body_60(value));
+  std::println("std::mutable_range_of<T, int32_t> {}", in_body_61(value));
+  std::println("std::from<T, int32_t> {}", in_body_62(value));
+  std::println("std::from<int32_t, T> {}", in_body_63(value));
+  std::println("std::sentinel_for<T, T> {}", in_body_64(value));
+  std::println("std::sized_sentinel_for<T, T> {}", in_body_65(value));
+  std::println("std::dereferences_to<T, int32_t> {}", in_body_66(value));
+  std::println("std::writes_to<T, int32_t> {}", in_body_67(value));
+  std::println("std::addable<T> {}", in_body_68(value));
+  std::println("std::subtractable<T> {}", in_body_69(value));
+  std::println("std::negatable<T> {}", in_body_70(value));
+  std::println("std::scalable_by<T, int32_t> {}", in_body_71(value));
+  std::println("std::vector_space<T, int32_t> {}", in_body_72(value));
+  std::println("std::enum_underlying<T, int32_t> {}", in_body_73(value));
+  return 0;
+}

@@ -1,0 +1,44 @@
+// The address of a place that is lent for reading, that lies beside a lent one or whose borrow is over.
+//@ run-pass
+struct Pair { mut int32_t left = 1; mut int32_t right = 2; Pair() = default; };
+bool shared() {
+  mut int32_t x = 1;
+  int32_t& lent = x;
+  int32_t* at = &x;
+  return lent == 1 && at == &x;
+}
+bool sibling() {
+  mut Pair p{};
+  mut int32_t& lent = p.left;
+  int32_t* at = &p.right;
+  lent = 2;
+  return at == &p.right;
+}
+bool done() {
+  mut int32_t x = 1;
+  mut int32_t& lent = x;
+  lent = 2;
+  int32_t* at = &x;
+  unsafe { return *at == 2; }
+}
+bool through(mut Pair& p) {
+  int32_t* at = &p.left;
+  p.left = 5;
+  unsafe { return *at == 5; }
+}
+// Unsafe code answers for what is borrowed out of a pointer.
+bool pointee() {
+  mut Pair p{};
+  Pair* to = &p;
+  int32_t* at = nullptr;
+  unsafe {
+    mut int32_t& lent = to->left;
+    int32_t* again = &to->left;
+    lent = 7;
+    return *again == 7;
+  }
+}
+int main() {
+  mut Pair p{};
+  return shared() && sibling() && done() && through(p) && pointee() ? 0 : 1;
+}

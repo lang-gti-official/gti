@@ -1,0 +1,31 @@
+// A mutable reference to an object that holds a borrow, without a name for how
+// long the object holds it. Through it a caller could store a shorter borrow.
+// The Rust twin is refused as well ("mutable references are invariant over
+// their type parameter"), and accepted with `-> &mut Session<'a>`:
+//   struct App<'a> { session: Session<'a> }
+//   fn session(&mut self) -> &mut Session { &mut self.session }
+//! App::session: the result's lifetime must outlive a lifetime in the type of 'this'
+class Store {
+  mut int value = 0;
+public:
+  Store() {}
+  void add(int amount) mut { this.value += amount; }
+};
+class Session {
+  mut Store& store;
+public:
+  Session(mut Store& store) : store(store) {}
+  void bump() mut { this.store.add(1); }
+};
+class App {
+  mut Session current;
+public:
+  App(Session session) : current(std::move(session)) {}
+  mut Session& session() mut { return this.current; }
+};
+int main() {
+  mut Store store{};
+  mut App app{Session(store)};
+  app.session().bump();
+  return 0;
+}

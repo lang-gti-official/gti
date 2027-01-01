@@ -1,0 +1,22 @@
+// A function_ref names a callable that keeps an enum with a reference in one
+// alternative only.
+//! native
+import std.functional;
+enum class Wrap<lifetime a> { none, some(int&<a> number) };
+class Reader<lifetime a> {
+  Wrap<a> seen;
+public:
+  Reader(Wrap<a> seen) : seen(seen) {}
+  int operator()() {
+    switch (this.seen) {
+      case Wrap::some(number): return number;
+      case Wrap::none: return 9;
+    }
+  }
+};
+int main() {
+  int number = 1;
+  Reader<_> reader{Wrap<_>::some(number)};
+  std::function_ref<int()> call{reader};
+  return call() - 1;
+}

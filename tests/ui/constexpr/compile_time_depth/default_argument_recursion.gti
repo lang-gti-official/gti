@@ -1,0 +1,14 @@
+// A default argument that calls its own function stops at the call-depth limit, not when the compiler's stack ends (#1623).
+//@ check-fail
+constexpr int f(int x = f()) { return x; }  //~ ERROR GTI-S2077 Default arguments form a recursive expansion cycle
+//~^ ERROR GTI-S2057 call depth exceeded
+constexpr int all = f();
+
+class Made {
+public:
+  int value;
+  constexpr Made(int x = Made().value) : value(x) {}  //~ ERROR GTI-S2077 Default arguments form a recursive expansion cycle
+  //~^ ERROR GTI-S2057 call depth exceeded
+};
+constexpr int made = Made().value;
+int main() { return 0; }

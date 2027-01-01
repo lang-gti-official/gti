@@ -1,0 +1,8 @@
+// A `function_ref` refers to a closure that changes a variable.
+import std.functional;
+int main() {
+  mut int left = 2;
+  mut auto callback = [mut &left]() -> int { left += 1; return left; };
+  mut std::function_ref<int() mut> view{callback};
+  return view() - 3;
+}

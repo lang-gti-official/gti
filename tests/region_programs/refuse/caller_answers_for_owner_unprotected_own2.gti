@@ -1,0 +1,35 @@
+// The caller ends or changes what the call left borrowed.
+//! main: a mutable borrow
+import std.string;
+import std.vector;
+void keep<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string&<a> owner) { list.push_back(owner.view()); }
+
+void temporary(mut std::vector<std::string_view>& unused) {
+  mut std::vector<std::string_view> list{};
+  keep(list, std::string("text"));
+}
+void element() {
+  mut std::vector<std::string> owners{};
+  owners.push_back(std::string("text"));
+  mut std::vector<std::string_view> list{};
+  keep(list, owners[0u64]);
+}
+void mutable_reference(mut std::string& owner) {
+  mut std::vector<std::string_view> list{};
+  keep(list, owner);
+}
+class Pair {
+  mut std::string owner;
+  mut std::vector<std::string_view> list;
+public:
+  Pair() : owner("text"), list(std::vector<std::string_view>()) {}
+  void own_field() mut {
+    keep(this.list, this.owner);
+  }
+};
+int main(){
+  mut Pair p{};
+  p.own_field();
+  p.own_field();
+  return 0;
+}

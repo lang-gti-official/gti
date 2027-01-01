@@ -1,0 +1,398 @@
+// Cursors of std::vector<int>, with a borrowed number as the element.
+import std.vector;
+
+/// A number that is borrowed. It compares and hashes like a number.
+class Num<lifetime a> {
+public:
+  int&<a> of;
+  Num(int&<a> of) : of(of) {}
+  bool operator==(Num<_>& other) { return this.of == other.of; }
+  bool operator!=(Num<_>& other) { return this.of != other.of; }
+  bool operator<(Num<_>& other) { return this.of < other.of; }
+  bool operator<=(Num<_>& other) { return this.of <= other.of; }
+  bool operator>(Num<_>& other) { return this.of > other.of; }
+  bool operator>=(Num<_>& other) { return this.of >= other.of; }
+  uint64_t hash() { return uint64_t(this.of); }
+};
+
+int worth(int value) { return value; }
+int worth(Num<_>& value) { return value.of; }
+
+int read() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  mut auto at = c.begin();
+  auto end = c.end();
+  if (at != end) { n += 1; }
+  if (at == end) { n += 1; }
+  auto& value = *at;
+  ++at;
+  return n;
+}
+
+int arrow() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  auto at = c.begin();
+
+  return n;
+}
+
+int same() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  auto one = c.cbegin();
+  auto two = c.begin();
+  if (one == two) { n += 1; }
+  if (one != two) { n += 1; }
+  if (one != c.cend()) { n += 1; }
+  return n;
+}
+
+int back() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  mut auto at = c.end_iterator();
+  --at;
+  auto& value = *at;
+  return n;
+}
+
+int reverse() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  mut auto at = c.rbegin();
+  if (at != c.rend()) { n += 1; }
+  auto& value = *at;
+  ++at;
+  --at;
+  return n;
+}
+
+int reverse_const() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  auto at = c.crbegin();
+  if (at != c.crend()) { n += 1; }
+  return n;
+}
+
+int jump() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  mut auto at = c.begin();
+  at += 1;
+  at -= 1;
+  auto& value = at[0];
+  return n;
+}
+
+int apart() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  auto at = c.begin();
+  auto start = c.begin();
+  if (at - start == 0) { n += 1; }
+  if (at - c.end() != 0) { n += 1; }
+  return n;
+}
+
+int mut_steps() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  mut auto at = c.begin_mut();
+  ++at;
+  --at;
+  at += 1;
+  at -= 1;
+  return n;
+}
+
+int mut_ends() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  auto end = c.end();
+  mut auto at = c.begin_mut();
+  if (at != end) { n += 1; }
+  if (at == end) { n += 1; }
+  if (at - end != 0) { n += 1; }
+  return n;
+}
+
+int mut_ends_direct() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  auto count = c.size();
+  mut auto at = c.end_mut();
+  --at;
+  mut auto& value = *at;
+  return n;
+}
+
+int mut_value() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  int n5 = 5;
+  Num<_> v5{n5};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  mut auto at = c.begin_mut();
+  mut auto& value = *at;
+
+  return n;
+}
+
+int mut_read() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  auto at = c.begin_mut();
+  auto& value = *at;
+  return n;
+}
+
+int mut_index() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  int n5 = 5;
+  Num<_> v5{n5};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  mut auto at = c.begin_mut();
+  mut auto& value = at[0];
+
+  return n;
+}
+
+int mut_index_read() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  auto at = c.begin_mut();
+  auto& value = at[0];
+  return n;
+}
+
+int mut_reverse() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  int n5 = 5;
+  Num<_> v5{n5};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  mut auto at = c.rbegin_mut();
+  ++at;
+  mut auto& value = *at;
+
+  return n;
+}
+
+int mut_reverse_end() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  auto at = c.rend_mut();
+  return n;
+}
+
+int loop() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+  for (auto& value : c) { n += 1; }
+  return n;
+}
+
+int loop_mut() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  int n3 = 3;
+  Num<_> v3{n3};
+  int n5 = 5;
+  Num<_> v5{n5};
+  mut std::vector<Num<_>> c{};
+  c.push_back(v3);
+  c.push_back(v1);
+  c.push_back(v2);
+  mut int n = 0;
+
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += read();
+  sum += arrow();
+  sum += same();
+  sum += back();
+  sum += reverse();
+  sum += reverse_const();
+  sum += jump();
+  sum += apart();
+  sum += mut_steps();
+  sum += mut_ends();
+  sum += mut_ends_direct();
+  sum += mut_value();
+  sum += mut_read();
+  sum += mut_index();
+  sum += mut_index_read();
+  sum += mut_reverse();
+  sum += mut_reverse_end();
+  sum += loop();
+  sum += loop_mut();
+  return sum >= 0 ? 0 : 1;
+}

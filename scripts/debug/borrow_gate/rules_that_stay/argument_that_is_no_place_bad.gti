@@ -1,0 +1,6 @@
+int run<F>(F& f) { return f(1); }
+F& pass<F>(F& f) { return f; }
+int next(int v) { return v + 1; }
+int main() {
+  auto& f = pass(next); return f(1) - 2;
+}

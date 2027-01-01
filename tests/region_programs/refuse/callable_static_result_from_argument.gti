@@ -1,0 +1,15 @@
+//! This call can keep the borrow for the whole program
+//! native
+// The function returns its argument, which the signature calls `static`.
+import std.functional;
+class B<lifetime a> { public: int&<a> n; B(int&<a> n) : n(n) {} };
+B<a> same<lifetime a>(B<a> x) { return x; }
+std::function<B<static>(B<_>)> widen(std::function<B<_>(B<_>)> f) { return std::move(f); }
+int main() {
+  int one = 1;
+  mut std::function<B<_>(B<_>)> h{same};
+  mut std::function<B<static>(B<_>)> f = widen(std::move(h));
+  mut B<_> k = B<_>(one);
+  { int t = 7; k = f(B<_>(t)); }
+  return k.n - 7;
+}

@@ -1,0 +1,13 @@
+// RFC 0021: Text read through a raw pointer outlives its owner.
+import std.string;
+import std.string_view;
+std::string_view at(std::string_view* item) { unsafe { return *item; } }
+int main() {
+  mut std::string_view out = "n";
+  {
+    std::string s = "a string on the heap that is long enough";
+    mut std::string_view v = s.view();
+    unsafe { out = at(&v); }
+  }
+  return out[0u64] == 'a' ? 0 : 1;
+}

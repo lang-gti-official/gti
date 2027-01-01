@@ -1,0 +1,12 @@
+// A task with a written lifetime borrows the text it is given.
+//! native
+import std.async;
+import std.string;
+async int32_t length(std::string_view text) { await std::async::yield_now(); return int32_t(text.size()); }
+async int32_t fill(mut int32_t& n) { await std::async::yield_now(); n = 4; return n; }
+interface M { std::task<int32_t, a> size<lifetime a>(std::string_view<a> text); std::task<int32_t, a> put<lifetime a>(mut int32_t&<a> n); };
+class A : public M { public: A() = default;
+  std::task<int32_t, a> size<lifetime a>(std::string_view<a> text) override { return length(text); }
+  std::task<int32_t, a> put<lifetime a>(mut int32_t&<a> n) override { return fill(n); } };
+int main() { A a{}; M& m = a; std::string s{"abc"}; mut int32_t n = 0;
+  int32_t got = std::async::run(m.size(s.view())); int32_t put = std::async::run(m.put(n)); return got + put + n - 11; }

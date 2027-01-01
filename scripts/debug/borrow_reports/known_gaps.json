@@ -98,7 +98,7 @@
   {
    "name": "i1092_erased_swap_beside_unsafe_ok",
    "got": "reject",
-   "report": "#1489"
+   "report": "RFC 0021 accepts it"
   },
   {
    "name": "i1101_push_back_ok",
@@ -151,11 +151,6 @@
    "report": "#1307"
   },
   {
-   "name": "i1103_call_on_object_element",
-   "got": "ice",
-   "report": "#1103"
-  },
-  {
    "name": "i1187_uncalled_constructor",
    "got": "accept",
    "report": "#1187"
@@ -177,13 +172,13 @@
   },
   {
    "name": "i1303_payload_lifetimes_swapped",
-   "got": "accept",
-   "report": "#1303"
+   "got": "reject",
+   "report": "#1303: it is refused, and the new checker names both parameters, with two errors on the line. tests/ui can hold only one of the two answers"
   },
   {
    "name": "i1303_payload_lifetimes_swapped_named",
-   "got": "accept",
-   "report": "#1303"
+   "got": "reject",
+   "report": "#1303: it is refused, and the new checker names both parameters, with two errors on the line. tests/ui can hold only one of the two answers"
   },
   {
    "name": "i1303_list_enum_lifetimes_swapped",
@@ -266,24 +261,9 @@
    "report": "#1343"
   },
   {
-   "name": "i1344_held_reference_via_local",
-   "got": "ice",
-   "report": "#1344"
-  },
-  {
-   "name": "i1344_held_reference",
-   "got": "reject",
-   "report": "#1344"
-  },
-  {
    "name": "i1346_elided_text_of_parameter",
    "got": "ice",
    "report": "#1346"
-  },
-  {
-   "name": "pr513_own_lifetime_in_base",
-   "got": "other",
-   "report": "RFC 0021 accepts it"
   },
   {
    "name": "pr521_same_lifetime",
@@ -417,12 +397,12 @@
   },
   {
    "name": "reviewer/lc1_raw_owner_holder_dead",
-   "got": "other",
+   "got": "restricted",
    "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
   },
   {
    "name": "reviewer/lc1_raw_owner_holder_ok",
-   "got": "other",
+   "got": "restricted",
    "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
   },
   {
@@ -511,11 +491,6 @@
    "report": "RFC 0021 accepts it"
   },
   {
-   "name": "reviewer/lc8_erased_looker_ok",
-   "got": "ice",
-   "report": "#1363"
-  },
-  {
    "name": "reviewer/lc7_own_storage_unwritten_dead",
    "got": "accept",
    "report": "#1369"
@@ -539,43 +514,1443 @@
    "name": "i1317_list_of_enums_nested",
    "got": "ice",
    "report": "#1317"
+  },
+  {
+   "name": "i1092_erased_assigned_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_captured_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_function_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_in_field_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_in_vector_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_named_swap_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_push_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_returns_int_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_std_swap_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_swap_after_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1092_erased_through_function_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1433_view_in_closure_beside_unsafe_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1387_untyped_address",
+   "got": "accept",
+   "report": "#1387"
+  },
+  {
+   "name": "i1389_function_returns_argument_ok",
+   "got": "reject",
+   "report": "#1389"
+  },
+  {
+   "name": "review_temporary_arrow_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1399_override_keeps_text_class",
+   "got": "accept",
+   "report": "#1399"
+  },
+  {
+   "name": "i1399_override_keeps_text_through_interface",
+   "got": "accept",
+   "report": "#1399"
+  },
+  {
+   "name": "i1400_constructor_payload_owner_replaced",
+   "got": "accept",
+   "report": "#1400"
+  },
+  {
+   "name": "i1400_constructor_payload_owner_dies",
+   "got": "accept",
+   "report": "#1400"
+  },
+  {
+   "name": "i1399_override_keeps_text_through_interface_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1401_view_of_local_holder",
+   "got": "ice",
+   "report": "#1401"
+  },
+  {
+   "name": "i1409_result_through_local_guard",
+   "got": "accept",
+   "report": "#1409"
+  },
+  {
+   "name": "i1409_result_through_guard_parameter_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1411_callable_copies_enum",
+   "got": "accept",
+   "report": "#1411"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override",
+   "got": "accept",
+   "report": "#1411"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override_from_callable",
+   "got": "accept",
+   "report": "#1411"
+  },
+  {
+   "name": "i1411_callable_copies_enum_in_override_from_callable_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1351_callable_keeps_enum",
+   "got": "accept",
+   "report": "#1351"
+  },
+  {
+   "name": "i1351_callable_keeps_text",
+   "got": "accept",
+   "report": "#1351"
+  },
+  {
+   "name": "i1351_callable_keeps_reference_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1417_base_gets_text",
+   "got": "accept",
+   "report": "#1417"
+  },
+  {
+   "name": "i1417_base_gets_reference_ok",
+   "got": "ice",
+   "report": "#1417"
+  },
+  {
+   "name": "i1417_base_arguments_conflict",
+   "got": "accept",
+   "report": "#1417"
+  },
+  {
+   "name": "i1422_constructor_calls_interface",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_calls_itself",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "k1_b10_bad_text_base_other_lifetime",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c01_bad_own_destructor_uses_other",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c11_bad_loop_return",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c12_rust_rejects_empty_destructor",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c17_bad_guard_member_of_class_method",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c18_bad_two_level_nested_guard",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_c19_bad_moved_guard_then_field",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_f11_bad_pointer_to_view_of_local",
+   "got": "accept",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_h07_ok_reads_arms",
+   "got": "reject",
+   "report": "RFC 0021"
+  },
+  {
+   "name": "k1_h08_ok_guard_only_in_condition",
+   "got": "ice",
+   "report": "RFC 0021: today's checker accepts it, and the lowering ends with GTI-B0001, with main as well (d7d56b750)"
+  },
+  {
+   "name": "k1_h01_bad_plain_temporary_guard",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h02_bad_nested_arms",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h03_bad_branches",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h04_bad_arm_into_local_then_returned",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h05_bad_two_calls",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h06_bad_arm_inside_argument_of_arm",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h09_bad_short_circuit_arm",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h13_bad_switch_arms",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "k1_h14_bad_loop_with_join",
+   "got": "reject",
+   "report": "only by a false rejection of `list_of`"
+  },
+  {
+   "name": "i1422_constructor_base",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_bound_local",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_braced",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_called",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_derived_member_init",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_lambda",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_member",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_member_init",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_method",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_nested_construction",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_nested_member",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_relayed",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_returned",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_returned_twice",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_static_factory",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_constructor_temporary",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_recursive",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_mutually_recursive",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_lambda_argument",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_lambda_capture",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_lambda_in_caller",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_base_field",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_base_field_ok",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_member_method",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_member_method_ok",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_nested_field",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_call_nested_field_ok",
+   "got": "ice",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_through_helper",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_through_virtual_argument",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_through_relay",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_result_view",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_result_text",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_result_numbers",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_result_point",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_result_maybe",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_element",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_front",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_pointee",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_cleared_after",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_guard_local_through_virtual_argument",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1422_one_lifetime_for_list_and_elements",
+   "got": "accept",
+   "report": "#1422"
+  },
+  {
+   "name": "i1409_result_of_guard_method",
+   "got": "accept",
+   "report": "#1409"
+  },
+  {
+   "name": "i1409_result_of_lambda_given_guard",
+   "got": "accept",
+   "report": "#1409"
+  },
+  {
+   "name": "pr1202_object_through_guard_ok",
+   "got": "ice",
+   "report": "#1202"
+  },
+  {
+   "name": "pr1202_list_through_guard_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_record_through_guard_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_reference_through_guard_inside_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_object_through_guard_inside_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_list_through_guard_inside_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_record_through_guard_inside_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_payload_through_guard_inside_object_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_reference_through_guard_changed",
+   "got": "accept",
+   "report": "#1202"
+  },
+  {
+   "name": "pr1202_object_through_guard_changed_ok",
+   "got": "ice",
+   "report": "#1202"
+  },
+  {
+   "name": "pr1202_list_through_guard_changed_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_record_through_guard_changed_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "pr1202_payload_through_guard_changed_ok",
+   "got": "ice",
+   "report": "#1202"
+  },
+  {
+   "name": "i1433_view_in_list_beside_unsafe",
+   "got": "accept",
+   "report": "#1433"
+  },
+  {
+   "name": "i1433_view_in_generic_beside_unsafe",
+   "got": "accept",
+   "report": "#1433"
+  },
+  {
+   "name": "i1433_view_in_function_beside_unsafe",
+   "got": "accept",
+   "report": "#1433"
+  },
+  {
+   "name": "i1433_view_in_interface_beside_unsafe",
+   "got": "accept",
+   "report": "#1433"
+  },
+  {
+   "name": "i1433_view_in_closure_beside_unsafe",
+   "got": "accept",
+   "report": "#1433"
+  },
+  {
+   "name": "i927_rebuilt_unwritten_result",
+   "got": "accept",
+   "report": "RFC 0021 follows Rust: an unwritten result borrows the parameter"
+  },
+  {
+   "name": "i1092_exchange_unwritten_result",
+   "got": "accept",
+   "report": "RFC 0021 follows Rust: an unwritten result borrows the parameter"
+  },
+  {
+   "name": "i1092_exchange_written_ok",
+   "got": "ice",
+   "report": "#1420"
+  },
+  {
+   "name": "i1438_destructor_in_derived",
+   "got": "accept",
+   "report": "#1438"
+  },
+  {
+   "name": "i1438_destructor_frees",
+   "got": "accept",
+   "report": "#1438"
+  },
+  {
+   "name": "i1438_destructor_beside_method",
+   "got": "other",
+   "report": "#1438: a consuming method of a class with a destructor is refused as such"
+  },
+  {
+   "name": "i1443_static_result",
+   "got": "accept",
+   "report": "#1443"
+  },
+  {
+   "name": "i1202_kept_bare_name_ok",
+   "got": "reject",
+   "report": "The legacy CallerReference rule rejects inferred retention; native RFC 0021 proof transfer is still pending."
+  },
+  {
+   "name": "i1202_kept_in_nested_list_ok",
+   "got": "reject",
+   "report": "The legacy CallerReference rule rejects inferred retention; native RFC 0021 proof transfer is still pending."
+  },
+  {
+   "name": "i1202_kept_in_list_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it"
+  },
+  {
+   "name": "i1202_kept_in_nested_list_owner_dies",
+   "got": "reject",
+   "report": "Legacy CallerReference rejects keep at line 4, masking the required owner-expiry rejection in main at line 5."
+  },
+  {
+   "name": "i1202_two_owners_swapped",
+   "got": "accept",
+   "report": "#1202"
+  },
+  {
+   "name": "raw_pointer_text_returned",
+   "got": "accept",
+   "report": "#1447"
+  },
+  {
+   "name": "raw_pointer_text_read",
+   "got": "accept",
+   "report": "#1447"
+  },
+  {
+   "name": "raw_pointer_text_stored",
+   "got": "accept",
+   "report": "#1447"
+  },
+  {
+   "name": "raw_pointer_text_of_object",
+   "got": "accept",
+   "report": "#1447"
+  },
+  {
+   "name": "raw_pointer_object_returned_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it: a lifetime behind a raw pointer counts as an input"
+  },
+  {
+   "name": "raw_pointer_reference_returned_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it: a lifetime behind a raw pointer counts as an input"
+  },
+  {
+   "name": "raw_pointer_object_stored_ok",
+   "got": "reject",
+   "report": "RFC 0021 accepts it: a lifetime behind a raw pointer counts as an input"
+  },
+  {
+   "name": "i1455_stored_lambda_owns_text_list",
+   "got": "accept",
+   "report": "#1455"
+  },
+  {
+   "name": "i1455_stored_lambda_owns_text_list_longer",
+   "got": "accept",
+   "report": "RFC 0021 rejects it (LC-9)"
+  },
+  {
+   "name": "gen_slot_kept_in_loop",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_slot_of_local",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_enum_of_object_kept",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_nested_list_of_local",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_method_keeps_local",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_nested_list_of_local_in_loop",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_enum_of_object_of_local",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_nested_list_of_dead_field",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_nested_list_of_vector_element",
+   "got": "accept",
+   "report": "#1315"
+  },
+  {
+   "name": "gen_own_part_kept_by_function",
+   "got": "accept",
+   "report": "#1369"
+  },
+  {
+   "name": "pr1202_stored_mut_reference_reborrowed_longer",
+   "got": "accept",
+   "report": "RFC 0021 rejects it"
+  },
+  {
+   "name": "i1474_text_object_copied_from_list_ok",
+   "got": "reject",
+   "report": "#1474"
+  },
+  {
+   "name": "i1474_text_object_copied_from_list",
+   "got": "reject",
+   "report": "#1474: only the false error rejects it"
+  },
+  {
+   "name": "i1304_stored_text_enum_local",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_value_parameter",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_copy_reassigned",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_parameter_reassigned",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_local_list_element",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_nested_enum",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_assigned",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "i1304_stored_text_enum_passed_on",
+   "got": "accept",
+   "report": "#1304"
+  },
+  {
+   "name": "static_field_from_unwritten",
+   "got": "accept",
+   "report": "RFC 0021: today's checker doesn't compare with a `static` written in a field"
+  },
+  {
+   "name": "static_field_from_written",
+   "got": "accept",
+   "report": "RFC 0021: today's checker doesn't compare with a `static` written in a field"
+  },
+  {
+   "name": "i1481_getter_branch",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_getter_concept",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h10_constexpr",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h11_second_getter",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h12_third_getter",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h13_recursive",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h14_through_local",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h34_set_ties",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h40_boxed_result",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h41_boxed_local",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h60_concept",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "i1481_h62_concept_second",
+   "got": "accept",
+   "report": "#1481"
+  },
+  {
+   "name": "rule_override_promises_static",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_override_returns_own_part",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_static_method_of_derived_class",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_static_method_of_named_class",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_static_in_field_initializer",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_destroyed_inside_same_class",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_need_method_relation",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_need_relation_beside_static",
+   "got": "accept",
+   "report": "not a use after free: a lifetime that nothing else relies on"
+  },
+  {
+   "name": "rule_need_static_from_unjudged_ok",
+   "got": "reject",
+   "report": "today's checker does not see that the text is static"
+  },
+  {
+   "name": "i1508_own_storage_field",
+   "got": "ice",
+   "report": "#1508: the lowering ends with GTI-B0001, with main as well (d7d56b750)"
+  },
+  {
+   "name": "i1508_own_storage_scope",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_moved",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_grown",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_two_payloads",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_scope_ok",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_moved_ok",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_grown_ok",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_two_payloads_ok",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1508_own_storage_field_ok",
+   "got": "ice",
+   "report": "#1373"
+  },
+  {
+   "name": "i1511_raw_pointer_field",
+   "got": "accept",
+   "report": "#1511"
+  },
+  {
+   "name": "i1511_restored_reader",
+   "got": "accept",
+   "report": "#1511"
+  },
+  {
+   "name": "i1511_restored_with_free_lifetime",
+   "got": "accept",
+   "report": "#1511"
+  },
+  {
+   "name": "i1514_function_pointer_loses_static",
+   "got": "accept",
+   "report": "#1514"
+  },
+  {
+   "name": "i1515_payload_in_destructor",
+   "got": "reject",
+   "report": "#1515: it is refused at the function, and the new checker names the store in line 17. tests/ui can hold only one of the two answers"
+  },
+  {
+   "name": "i1516_destructor_writes_returned",
+   "got": "accept",
+   "report": "#1516"
+  },
+  {
+   "name": "i1537_kept_callback",
+   "got": "accept",
+   "report": "#1537"
+  },
+  {
+   "name": "i1538_callback_value",
+   "got": "accept",
+   "report": "#1538"
+  },
+  {
+   "name": "i1538_c_calls_argument",
+   "got": "accept",
+   "report": "#1538"
+  },
+  {
+   "name": "i1566_change_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_end_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_fill_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_fill_move_in",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_parameter_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_member_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_moved_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_moved_move_in",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_returned_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_returned_move_in",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_read_before_end_put",
+   "got": "accept",
+   "report": "#1566"
+  },
+  {
+   "name": "i1566_read_before_end_move_in",
+   "got": "ice",
+   "report": "#1566"
+  },
+  {
+   "name": "i1565_alias_swaps_lifetimes",
+   "got": "accept",
+   "report": "#1565"
+  },
+  {
+   "name": "i1565_alias_swaps_lifetimes_ok",
+   "got": "reject",
+   "report": "#1565"
+  },
+  {
+   "name": "i1571_view_from_list_element",
+   "got": "accept",
+   "report": "#1571"
+  },
+  {
+   "name": "i1571_view_from_list_function",
+   "got": "accept",
+   "report": "#1571"
+  },
+  {
+   "name": "i1578_field_of_temporary_in_holder",
+   "got": "accept",
+   "report": "#1578"
+  },
+  {
+   "name": "i1578_field_of_temporary_in_field",
+   "got": "accept",
+   "report": "#1578"
+  },
+  {
+   "name": "i1578_field_of_temporary_in_list",
+   "got": "accept",
+   "report": "#1578"
+  },
+  {
+   "name": "i1573_swapped_enum_alias",
+   "got": "accept",
+   "report": "#1573"
+  },
+  {
+   "name": "i1573_swapped_enum_alias_ok",
+   "got": "reject",
+   "report": "#1573"
+  },
+  {
+   "name": "i1573_swapped_enum_alias_of_parameter",
+   "got": "accept",
+   "report": "#1573"
+  },
+  {
+   "name": "i1573_swapped_enum_alias_of_parameter_ok",
+   "got": "reject",
+   "report": "#1573"
+  },
+  {
+   "name": "i1573_swapped_enum_copy",
+   "got": "reject",
+   "report": "#1573: it is refused at the caller's `switch`, and the new checker names the wrong `return` in line 5. tests/ui can hold only one of the two answers"
+  },
+  {
+   "name": "i1573_swapped_class_alias",
+   "got": "accept",
+   "report": "#1573"
+  },
+  {
+   "name": "i1573_swapped_class_alias_ok",
+   "got": "reject",
+   "report": "#1573"
+  },
+  {
+   "name": "global_ends_before_reader",
+   "got": "reject",
+   "report": "today's rule wants a view with a static owner; RFC 0021 accepts it"
+  },
+  {
+   "name": "i1738_getter_of_list_element_ok",
+   "got": "ice",
+   "report": "#1738"
+  },
+  {
+   "name": "i1738_getter_after_set_ok",
+   "got": "ice",
+   "report": "#1738"
+  },
+  {
+   "name": "own_field_in_returned_enum",
+   "got": "ice",
+   "report": "an internal error"
+  },
+  {
+   "name": "own_field_in_returned_enum_ok",
+   "got": "ice",
+   "report": "an internal error, and only without the new checker"
+  },
+  {
+   "name": "i1480_field_through_raw_pointer_ok",
+   "got": "ice",
+   "report": "#1480"
+  },
+  {
+   "name": "i1480_field_through_raw_pointer_escapes",
+   "got": "ice",
+   "report": "#1480"
+  },
+  {
+   "name": "i1480_field_through_raw_pointer_escapes_ok",
+   "got": "ice",
+   "report": "#1480"
+  },
+  {
+   "name": "i1480_object_through_raw_pointer_escapes",
+   "got": "accept",
+   "report": "#1480"
+  },
+  {
+   "name": "i1753_text_of_temporary_object_turned",
+   "got": "accept",
+   "report": "#1753"
+  },
+  {
+   "name": "i1754_text_of_mutable_global",
+   "got": "accept",
+   "report": "#1754"
+  },
+  {
+   "name": "i1417_base_gets_text_ok",
+   "got": "other",
+   "report": "#1417: valid for today's checker, but the LLVM backend stops with GTI-B0003, with main as well (d7d56b750)"
+  },
+  {
+   "name": "i1417_base_arguments_conflict_ok",
+   "got": "other",
+   "report": "#1417: valid for today's checker, but the LLVM backend stops with GTI-B0003, with main as well (d7d56b750)"
+  },
+  {
+   "name": "i1537_kept_callback_ok",
+   "got": "ice",
+   "report": "#1537: accepted by both checkers. It calls a C function that nothing here defines, so the linker stops, with main as well (d7d56b750)"
+  },
+  {
+   "name": "i1538_c_calls_argument_ok",
+   "got": "ice",
+   "report": "#1538: accepted by both checkers. It calls a C function that nothing here defines, so the linker stops, with main as well (d7d56b750)"
   }
  ],
  "new": [
   {
    "name": "reviewer/lc1_unique_holder_dead",
    "got": "not reached",
-   "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2018); it stays in force with the new checker and gives the same error for its valid twin"
   },
   {
    "name": "reviewer/lc1_unique_holder_ok",
    "got": "not reached",
-   "report": "refused before the checker, to be lifted at the switch (GTI-S2018)"
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2018); it stays in force with the new checker"
   },
   {
    "name": "reviewer/lc1_raw_owner_holder_dead",
    "got": "not reached",
-   "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2019); it stays in force with the new checker and gives the same error for its valid twin"
   },
   {
    "name": "reviewer/lc1_raw_owner_holder_ok",
    "got": "not reached",
-   "report": "refused before the checker, to be lifted at the switch (GTI-S2019)"
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2019); it stays in force with the new checker"
   },
   {
    "name": "reviewer/lc1_optional_holder_dead",
-   "got": "not reached",
-   "report": "refused before the checker, to be lifted at the switch (GTI-S2045)"
+   "got": "wrong place",
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2045); it stays in force with the new checker and gives the same error for its valid twin"
   },
   {
    "name": "reviewer/lc1_optional_holder_ok",
-   "got": "not reached",
-   "report": "refused before the checker, to be lifted at the switch (GTI-S2045)"
+   "got": "reject",
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2045); it stays in force with the new checker"
   },
   {
-   "name": "reviewer/lc6_method_text_from_param_written_ok",
+   "name": "i989_erased_object_returned",
    "got": "not reached",
-   "report": "#1372, today's false error stops it before the checker"
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2019); it stays in force with the new checker"
+  },
+  {
+   "name": "i1187_uncalled_constructor_other_lifetime",
+   "got": "wrong place",
+   "report": "refused in the constructor (GTI-S2127); the entry expects the error at a call that the program does not have"
+  },
+  {
+   "name": "i1343_reference_to_view_field",
+   "got": "unsupported",
+   "report": "no proof for text_of (GTI-S2145). Without the new checker it is the internal error of #1343"
+  },
+  {
+   "name": "pr521_other_lifetime_via_local",
+   "got": "not reached",
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2081); it stays in force with the new checker"
+  },
+  {
+   "name": "pr521_same_lifetime",
+   "got": "not reached",
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2081); it stays in force with the new checker"
+  },
+  {
+   "name": "i1219_awaited_object_owner_changed",
+   "got": "wrong place",
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2017); it stays in force with the new checker and gives the same error for its valid twin (#1219)"
+  },
+  {
+   "name": "i1219_awaited_object_owner_unchanged",
+   "got": "reject",
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2017); it stays in force with the new checker (#1219)"
+  },
+  {
+   "name": "i1351_callable_keeps_enum",
+   "got": "unsupported",
+   "report": "no proof for the library's callable (GTI-S2145). Today's checker accepts this wrong program (#1351)"
+  },
+  {
+   "name": "i1351_callable_keeps_enum_ok",
+   "got": "reject",
+   "report": "wants `static` where the callable is made (GTI-S2045). Today's checker accepts it, so the switch loses it (#1351)"
+  },
+  {
+   "name": "i1351_callable_keeps_text",
+   "got": "unsupported",
+   "report": "no proof for the library's callable (GTI-S2145). Today's checker accepts this wrong program (#1351)"
+  },
+  {
+   "name": "i1351_callable_keeps_text_ok",
+   "got": "reject",
+   "report": "wants `static` where the callable is made (GTI-S2045). Today's checker accepts it, so the switch loses it (#1351)"
+  },
+  {
+   "name": "i1351_callable_keeps_reference",
+   "got": "unsupported",
+   "report": "no proof for the library's callable (GTI-S2145)"
+  },
+  {
+   "name": "i1351_callable_keeps_reference_ok",
+   "got": "reject",
+   "report": "wants `static` where the callable is made (GTI-S2045). Today's checker refuses it too (#1351)"
+  },
+  {
+   "name": "i1417_base_gets_text",
+   "got": "unsupported",
+   "report": "no proof for a base initializer that takes a borrowing object (GTI-S2145, #1417). Today's checker accepts this wrong program"
+  },
+  {
+   "name": "i1417_base_gets_text_ok",
+   "got": "unsupported",
+   "report": "no proof for a base initializer that takes a borrowing object (GTI-S2145, #1417). It builds with neither checker: without the new one it stops with GTI-B0003"
+  },
+  {
+   "name": "i1417_base_gets_reference",
+   "got": "unsupported",
+   "report": "no proof for a base initializer that takes a borrowing object (GTI-S2145, #1417)"
+  },
+  {
+   "name": "i1417_base_gets_reference_ok",
+   "got": "unsupported",
+   "report": "no proof for a base initializer that takes a borrowing object (GTI-S2145, #1417). Without the new checker it is an internal error"
+  },
+  {
+   "name": "i1417_base_arguments_conflict",
+   "got": "unsupported",
+   "report": "no proof for a base initializer that takes a borrowing object (GTI-S2145, #1417). Today's checker accepts this wrong program"
+  },
+  {
+   "name": "i1417_base_arguments_conflict_ok",
+   "got": "unsupported",
+   "report": "no proof for a base initializer that takes a borrowing object (GTI-S2145, #1417). It builds with neither checker: without the new one it stops with GTI-B0003"
+  },
+  {
+   "name": "i1438_destructor_beside_method",
+   "got": "not reached",
+   "report": "#1438: an older rule refuses it before the bodies are checked (GTI-S2022); it stays in force with the new checker"
+  },
+  {
+   "name": "raw_pointer_reference_returned",
+   "got": "wrong place",
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2017); it stays in force with the new checker and gives the same error for its valid twin"
+  },
+  {
+   "name": "raw_pointer_reference_returned_ok",
+   "got": "reject",
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2017); it stays in force with the new checker"
+  },
+  {
+   "name": "reviewer/lc2_base_caller_ok",
+   "got": "unsupported",
+   "report": "no proof for a base initializer that takes a borrowing object (GTI-S2145, #1417). Without the new checker it is the internal error of #1361"
+  },
+  {
+   "name": "reviewer/lc3_array_local",
+   "got": "rejected with its pair",
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2045); it stays in force with the new checker and gives the same error for its valid twin"
+  },
+  {
+   "name": "reviewer/lc3_array_param_ok",
+   "got": "reject",
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2045); it stays in force with the new checker"
+  },
+  {
+   "name": "reviewer/lc7_enum_add_caller_dead",
+   "got": "not reached",
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2067); it stays in force with the new checker and gives the same error for its valid twin"
+  },
+  {
+   "name": "reviewer/lc7_enum_add_ok",
+   "got": "not reached",
+   "report": "an older rule refuses it before the bodies are checked (GTI-S2067); it stays in force with the new checker"
+  },
+  {
+   "name": "reviewer/lc8_erased_collector_dropck",
+   "got": "unsupported",
+   "report": "no proof for the library's callable (GTI-S2145). Today's checker refuses it (GTI-S2017)"
+  },
+  {
+   "name": "reviewer/lc8_erased_collector_ok",
+   "got": "unsupported",
+   "report": "no proof for the library's callable (GTI-S2145). Today's checker refuses it (GTI-S2017)"
+  },
+  {
+   "name": "reviewer/lc8_erased_looker_ok",
+   "got": "unsupported",
+   "report": "no proof for the library's callable (GTI-S2145). rustc refuses its equivalent (E0597). Before the repair of #1363 it was an internal error with either checker, so the switch loses nothing"
+  },
+  {
+   "name": "reviewer/lc9_capture_store_via_function",
+   "got": "unsupported",
+   "report": "no proof for a closure behind a function_ref (GTI-S2145, #1713). Today's checker refuses it (GTI-S2017)"
+  },
+  {
+   "name": "rule_computed_type_names_lifetime",
+   "got": "unsupported",
+   "report": "no proof where a computed type names a lifetime (GTI-S2145)"
+  },
+  {
+   "name": "rule_computed_type_names_lifetime_ok",
+   "got": "unsupported",
+   "report": "no proof where a computed type names a lifetime (GTI-S2145). Today's checker accepts it, so the switch loses it"
+  },
+  {
+   "name": "i1511_restored_reader",
+   "got": "unsupported",
+   "report": "no proof for a restored erased object (GTI-S2145). Today's checker accepts this wrong program (#1511)"
+  },
+  {
+   "name": "i1511_restored_reader_ok",
+   "got": "unsupported",
+   "report": "no proof for a restored erased object (GTI-S2145). Today's checker accepts it, so the switch loses it (#1511)"
+  },
+  {
+   "name": "i1511_restored_with_free_lifetime",
+   "got": "unsupported",
+   "report": "no proof for a restored erased object (GTI-S2145). Today's checker accepts this wrong program (#1511)"
+  },
+  {
+   "name": "i1745_inheritance_cycle",
+   "got": "not reached",
+   "report": "a rule about the bases of a class refuses it before the bodies are checked (GTI-S2040); it stays in force with the new checker"
+  },
+  {
+   "name": "i1745_inheritance_cycle_with_values",
+   "got": "not reached",
+   "report": "a rule about the bases of a class refuses it before the bodies are checked (GTI-S2040); it stays in force with the new checker"
+  },
+  {
+   "name": "i1746_specialization_leads_back",
+   "got": "not reached",
+   "report": "a rule about the bases of a class refuses it before the bodies are checked (GTI-S2040); it stays in force with the new checker"
+  },
+  {
+   "name": "i1746_operator_of_generic_base",
+   "got": "not reached",
+   "report": "a rule about the bases of a class refuses it before the bodies are checked (GTI-S2040); it stays in force with the new checker"
   }
  ]
 }

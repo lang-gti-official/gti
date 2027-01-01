@@ -1,0 +1,23 @@
+// A downcast compares types without lifetimes, so it cannot tell a callable for static text from one for any text.
+import std.functional;
+import std.memory;
+import std.string_view;
+interface Entry {};
+struct Output<F> : public Entry {
+  F call;
+  Output(F call) : call(call) {}
+};
+struct Fixed : public Entry {
+  std::function_ptr<void(std::string_view)> call;
+  Fixed(std::function_ptr<void(std::string_view)> call) : call(call) {}
+};
+struct Wrapped { std::string_view text; Wrapped(std::string_view text) : text(text) {} };
+int main() {
+  std::shared_ptr<Entry> stored{};
+  auto plain = stored.downcast<Output<std::function_ptr<int(int)>>>();
+  auto fixed = stored.downcast<Fixed>();
+  auto text = stored.downcast<Output<std::function_ptr<void(std::string_view)>>>();  //~ ERROR GTI-S2079 no callable that takes or returns a borrow
+  auto reference = stored.downcast<Output<std::function_ptr<int(int&)>>>();  //~ ERROR GTI-S2079 no callable that takes or returns a borrow
+  auto field = stored.downcast<Output<std::function_ptr<Wrapped()>>>();  //~ ERROR GTI-S2079 no callable that takes or returns a borrow
+  return 0;
+}

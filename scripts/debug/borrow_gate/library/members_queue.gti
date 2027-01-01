@@ -1,0 +1,477 @@
+// Uses of `queue`: every function calls another part of the library.
+import std.queue;
+
+using C = std::queue<int>;
+
+int use_1() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+  n += int(c.size());
+  return n;
+}
+
+int use_2() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+  if (c.empty()) { n += 1; };
+  return n;
+}
+
+int use_3() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+  n += c.front();
+  return n;
+}
+
+int use_4() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+  c.front() = 5;
+  return n;
+}
+
+int use_5() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+  n += c.back();
+  return n;
+}
+
+int use_6() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+  c.back() = 5;
+  return n;
+}
+
+int use_7() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_8() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_9() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_10() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_11() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_12() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_13() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_14() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_15() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_16() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_17() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_18() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+  c.clear();
+  return n;
+}
+
+int use_19() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_20() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_21() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_22() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_23() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_24() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_25() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_26() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_27() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_28() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_29() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_30() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_31() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_32() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_33() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_34() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_35() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_36() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_37() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_38() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_39() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_40() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_41() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_42() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_43() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_44() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_45() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_46() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_47() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_48() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_49() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+  c.push(2);
+  return n;
+}
+
+int use_50() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+  c.pop();
+  return n;
+}
+
+int use_51() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+  c.emplace(4);
+  return n;
+}
+
+int use_52() {
+  mut C c{};
+  c.push(1);
+  mut int n = 0;
+  [[discard]] c.emplace(4);
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_1();
+  sum += use_2();
+  sum += use_3();
+  sum += use_4();
+  sum += use_5();
+  sum += use_6();
+  sum += use_7();
+  sum += use_8();
+  sum += use_9();
+  sum += use_10();
+  sum += use_11();
+  sum += use_12();
+  sum += use_13();
+  sum += use_14();
+  sum += use_15();
+  sum += use_16();
+  sum += use_17();
+  sum += use_18();
+  sum += use_19();
+  sum += use_20();
+  sum += use_21();
+  sum += use_22();
+  sum += use_23();
+  sum += use_24();
+  sum += use_25();
+  sum += use_26();
+  sum += use_27();
+  sum += use_28();
+  sum += use_29();
+  sum += use_30();
+  sum += use_31();
+  sum += use_32();
+  sum += use_33();
+  sum += use_34();
+  sum += use_35();
+  sum += use_36();
+  sum += use_37();
+  sum += use_38();
+  sum += use_39();
+  sum += use_40();
+  sum += use_41();
+  sum += use_42();
+  sum += use_43();
+  sum += use_44();
+  sum += use_45();
+  sum += use_46();
+  sum += use_47();
+  sum += use_48();
+  sum += use_49();
+  sum += use_50();
+  sum += use_51();
+  sum += use_52();
+  return sum >= 0 ? 0 : 1;
+}

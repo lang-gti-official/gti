@@ -1,0 +1,1 @@
+int main(){mut int owner=7;int& view=owner;bool change=true;mut int n=0;if(change){n=view;owner=8;}else{n=view;owner=9;}return n-7;}

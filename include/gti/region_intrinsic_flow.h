@@ -51,6 +51,23 @@ struct IntrinsicFlow {
   // refuses to restore a type whose borrows a store could replace.
   std::vector<SchemeOutlives> relations;
 
+  // An object that enters a place of its own type, as by an assignment. What
+  // that asks for depends on how the type uses each slot (LC-4).
+  struct Move {
+    RegionType from;
+    RegionType to;
+  };
+  std::vector<Move> moves;
+
+  // The call keeps this object in storage whose owner's type does not name the
+  // object's type. Any of the owner's slots may stand for any slot of the
+  // object. Without slots, the object may borrow only from `static`.
+  struct Hidden {
+    RegionType object;
+    std::vector<SchemeRegion> slots;
+  };
+  std::optional<Hidden> hidden;
+
   // The call constructs an object of this type from the arguments that follow
   // the first `firstArgument` parameters, by the constructor the call selected
   // or, without one, by moving the one argument in.

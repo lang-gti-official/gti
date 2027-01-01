@@ -1,0 +1,4 @@
+struct A { int v; A(int v) : v(v) {} };
+int main() {
+  A a{1}; A b{2}; A c = a + b; return c.v - 3;
+}

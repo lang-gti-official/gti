@@ -1,0 +1,13 @@
+// What a static method returns in its class's lifetime borrows its argument.
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  static int&<a> pass(int&<a> number) { return number; }
+};
+int main() {
+  mut int number = 4;
+  int& read = View<_>::pass(number);
+  number = 5; //~ ERROR GTI-S2017 overlapping borrow
+  return read;
+}

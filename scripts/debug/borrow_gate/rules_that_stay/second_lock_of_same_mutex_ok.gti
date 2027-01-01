@@ -1,0 +1,9 @@
+//@ execution-profile: concurrent
+import std.mutex;
+
+int main() {
+  std::mutex<int> number{1};
+  { auto first = number.lock(); }
+  auto second = number.lock();
+  return 0;
+}

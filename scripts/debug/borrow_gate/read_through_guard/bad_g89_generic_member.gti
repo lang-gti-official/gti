@@ -1,0 +1,18 @@
+import std.memory;
+import std.optional;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Guard<lifetime a> { public: mut std::vector<int>&<a> owner; Guard(mut std::vector<int>&<a> v) : owner(v) {} ~Guard() { this.owner.clear(); this.owner.shrink_to_fit(); } };
+class Quiet<lifetime a> { public: mut std::vector<int>&<a> owner; Quiet(mut std::vector<int>&<a> v) : owner(v) {} };
+class Reads<lifetime a> { public: std::vector<int>&<a> owner; mut uint64_t seen = 0u64; Reads(std::vector<int>&<a> v) : owner(v) {} ~Reads() { this.seen = this.owner.size(); } };
+class TextGuard<lifetime a> { public: mut std::string&<a> owner; TextGuard(mut std::string&<a> v) : owner(v) {} ~TextGuard() { this.owner = std::string("another text, which is longer than the first one was"); } };
+int&<a> through<lifetime a, lifetime b>(mut Guard<a>&<b> g) { return g.owner[0u64]; }
+int&<a> through_read<lifetime a, lifetime b>(Guard<a>&<b> g) { return g.owner[0u64]; }
+int&<a> through_quiet<lifetime a, lifetime b>(mut Quiet<a>&<b> g) { return g.owner[0u64]; }
+int&<a> through_reads<lifetime a, lifetime b>(Reads<a>&<b> g) { return g.owner[0u64]; }
+class Box<T> { public: mut T held; Box(mut T value) : held(std::move(value)) {} ~Box() {} };
+class Loud<lifetime a> { public: mut Box<Quiet<a>> box; Loud(mut std::vector<int>&<a> v) : box(Box<Quiet<a>>(Quiet<a>(v))) {} ~Loud() { this.box.held.owner.clear(); this.box.held.owner.shrink_to_fit(); } };
+int&<a> f<lifetime a>(mut std::vector<int>&<a> s) { mut Loud<a> l = Loud<a>(s); return through_quiet(l.box.held); }
+int main() { mut std::vector<int> x{}; x.push_back(7); int& r = f(x); return r - 7; }

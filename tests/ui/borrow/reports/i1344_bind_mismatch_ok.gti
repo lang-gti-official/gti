@@ -1,0 +1,13 @@
+// The selected second field is valid when its lifetime outlives the destination.
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+struct Pair<lifetime a, lifetime b> { View<a> view; View<b> second; Pair(int&<a> value, int&<b> other) : view(View<a>(value)), second(View<b>(other)) {} };
+int store<lifetime a, lifetime b>(Pair<a,b>& pair) requires outlives<b, a> {
+  int&<a> result = pair.second.value;
+  return result;
+}
+int main() {
+  int x = 0;
+  int y = 1;
+  Pair<_,_> pair{x,y};
+  return store(pair) - 1;
+}

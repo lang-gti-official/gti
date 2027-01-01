@@ -1,0 +1,29 @@
+// A name for the captured object does not let it keep a local of the closure.
+//! does not live that long
+//! native
+class Box<lifetime a> {
+public:
+  int&<a> v;
+  Box(int&<a> v) : v(v) {}
+  int get() { return v; }
+};
+class Keep<lifetime a> {
+public:
+  mut Box<a> box;
+  mut Box<a> other;
+  mut int k;
+  Keep(Box<a> box) : box(box), other(box), k(1) {}
+};
+int read(Box<_>& box) { return box.v; }
+int whole(Keep<_>& keep) { return keep.box.v; }
+int main() {
+  mut int number = 7;
+  mut Keep<_> keep{Box<_>(number)};
+  mut auto call = [mut &keep]() -> int {
+    int inner = 3;
+    mut Keep<_>& b = keep;
+    b.box = Box<_>(inner);
+    return whole(b);
+  };
+  return call() + whole(keep);
+}

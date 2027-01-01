@@ -1,0 +1,10 @@
+// The task borrows the closure, which the callable owns, and the signature promises `static`.
+import std.async;
+import std.functional;
+import std.utility;
+
+void f() {
+  std::move_only_function<std::task<int, static>()> call = std::move_only_function<std::task<int, static>()>(async [n = 5]() -> int { await std::async::yield_now(); return n; });
+}
+
+int main() { f(); return 0; }

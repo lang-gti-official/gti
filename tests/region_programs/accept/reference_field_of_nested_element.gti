@@ -1,0 +1,26 @@
+// A reference names what a class in a nested container refers to.
+//! native
+import std.vector;
+struct View<lifetime a> {
+  int&<a> number;
+  View(int&<a> number) : number(number) {}
+};
+int read(std::vector<std::vector<View>>& rows) {
+  int& number = rows[0u64][0u64].number;
+  return number;
+}
+int main() {
+  int owner = 1;
+  mut std::vector<std::vector<View<_>>> rows{};
+  mut std::vector<View<_>> first{};
+  first.push_back(View<_>(owner));
+  rows.push_back(std::move(first));
+  mut int sum = read(rows);
+  for (mut uint64_t i = 0; i < 1u64; i++) {
+    int& each = rows[i][0u64].number;
+    sum += each;
+  }
+  int& number = rows[0u64][0u64].number;
+  rows.clear();
+  return sum + number - 3;
+}

@@ -1,0 +1,20 @@
+// The object of a runtime constructor borrows what its signature says, although
+// evaluation ends where it is made.
+//! Cannot assign to storage while an overlapping borrow
+//! native
+struct Keep<lifetime a> {
+  int&<a> value;
+  Keep(int&<a> value) : value(value) {}
+};
+constexpr int go(bool now) {
+  if (now) {
+    return 3;
+  }
+  mut int n = 4;
+  Keep<_> keep = Keep<_>(n);
+  n = 5;
+  return keep.value;
+}
+static_assert(go(true) == 3);
+
+int main() { return 0; }

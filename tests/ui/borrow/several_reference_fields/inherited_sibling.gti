@@ -5,26 +5,26 @@ struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}
 };
-class Base<lifetime a> {
+class Base<lifetime a, lifetime b> {
 public:
   mut int&<a> first;
-  mut int&<a> second;
-  Base(mut int&<a> first, mut int&<a> second) : first(first), second(second) {}
+  mut int&<b> second;
+  Base(mut int&<a> first, mut int&<b> second) : first(first), second(second) {}
 };
-class Middle<lifetime a> : public Base<a> {
+class Middle<lifetime a, lifetime b> : public Base<a, b> {
 public:
-  Middle(mut int&<a> x, mut int&<a> y) : Base<a>(x, y) {}
+  Middle(mut int&<a> x, mut int&<b> y) : Base<a, b>(x, y) {}
 };
-class Pair<lifetime a> : public Middle<a> {
+class Pair<lifetime a, lifetime b> : public Middle<a, b> {
 public:
-  Pair(mut int&<a> first, mut int&<a> second) : Middle<a>(first, second) {}
+  Pair(mut int&<a> first, mut int&<b> second) : Middle<a, b>(first, second) {}
 };
 int main() {
   mut int a = 1;
   mut int b = 2;
   mut std::vector<View<_>> box{};
   {
-    Pair<_> pair = Pair<_>(a, b);
+    Pair<_, _> pair = Pair<_, _>(a, b);
     box.push_back(View<_>(pair.second));
   }
   a = 7;

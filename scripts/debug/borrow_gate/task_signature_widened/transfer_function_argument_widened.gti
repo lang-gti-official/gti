@@ -1,0 +1,9 @@
+import std.async;
+import std.functional;
+import std.utility;
+import std.vector;
+
+void take(std::transfer_function<std::task<int, static>()> x) {}
+void f(std::transfer_function<std::task<int>()> x) { take(std::move(x)); }
+
+int main() { return 0; }

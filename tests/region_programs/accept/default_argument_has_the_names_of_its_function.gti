@@ -1,0 +1,21 @@
+// Where a call stands, the same name can be a class that has to be static.
+struct Num { int v; Num(int v) : v(v) {} ~Num() {} int& ref() { return this.v; } };
+struct View<lifetime a> { int&<a> item; View(int&<a> item) : item(item) {} int read() { return this.item; } };
+int fixed = 3;
+using Held = View<static>;
+namespace deep {
+using Held = View<_>;
+int look(int seen = Held(Num(3).ref()).read()) { return seen; }
+class Kept { public: int seen; Kept(int seen = Held(Num(3).ref()).read()) : seen(seen) {} };
+}
+namespace near {
+using Always = View<static>;
+int look(int seen = [](int& x) -> int { return Always(x).read(); }(fixed)) { return seen; }
+}
+class Made : public deep::Kept { public: Made() {} };
+int global = near::look();
+int more(int seen = deep::look() + Held(fixed).read()) { return seen; }
+int main() {
+  deep::Kept[2] all = {};
+  return deep::look() + deep::Kept().seen + Made().seen + global + more() + all[1].seen - 21;
+}

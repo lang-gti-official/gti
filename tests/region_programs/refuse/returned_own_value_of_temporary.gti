@@ -1,0 +1,15 @@
+// The temporary's own value dies with it, unlike what its reference names.
+// The check without the native judgment accepts this program (#1732).
+//! does not outlive the function
+//! native
+class Look<lifetime a> {
+public:
+  int&<a> n;
+  int own;
+  Look(int&<a> n) : n(n), own(4) {}
+};
+int& pick(int& x) { return Look<_>(x).own; }
+int main() {
+  int one = 1;
+  return pick(one) - 4;
+}

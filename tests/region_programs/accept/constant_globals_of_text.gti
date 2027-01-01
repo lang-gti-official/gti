@@ -1,0 +1,17 @@
+// The text of a constant global is part of the program.
+import std.string_view;
+
+struct Word<lifetime a> {
+  std::string_view<a> text;
+  int n;
+};
+
+constexpr std::string_view plain = "abc";
+constexpr Word<static> word{.text = "abcd", .n = 4};
+
+std::string_view<static> get(bool first) { return first ? plain : word.text; }
+
+int main() {
+  std::string_view kept = get(false);
+  return kept.size() == 4u64 && get(true).size() == 3u64 ? 0 : 1;
+}

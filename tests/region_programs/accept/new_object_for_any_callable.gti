@@ -1,0 +1,30 @@
+// The destructor gives its callables a list that lives for good. A new object
+// for callables that take any lifetime meets that, and stays one for any.
+//! native
+import std.functional;
+import std.string_view;
+import std.vector;
+
+struct Calls<std::vector_element F> {
+  mut std::vector<F> callables{};
+  Calls() = default;
+  ~Calls() {
+    if (!this.callables.empty()) {
+      F f = this.callables[0u64];
+      mut std::vector<std::string_view<static>> texts{};
+      f(texts);
+    }
+  }
+};
+
+using Fill = std::function_ptr<void(mut std::vector<std::string_view>&)>;
+
+void clear(mut std::vector<std::string_view>& texts) { texts.clear(); }
+
+void add(mut Calls<Fill>& calls) { calls.callables.push_back(Fill(clear)); }
+
+int main() {
+  mut Calls<Fill> calls{};
+  add(calls);
+  return int(calls.callables.size()) - 1;
+}

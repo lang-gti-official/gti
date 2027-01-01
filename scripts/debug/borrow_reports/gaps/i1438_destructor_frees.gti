@@ -1,0 +1,22 @@
+// #1438: The destructor of the consumed temporary frees the storage that the result borrows.
+import std.vector;
+import std.utility;
+struct Box { mut std::vector<int> values{}; Box() {} };
+class Holder<lifetime o> {
+protected:
+  mut Box&<o> direct;
+public:
+  Holder(mut Box&<o> direct) : direct(direct) {}
+  int&<o> consumed() && { return this.direct.values[0u64]; }
+};
+class Loud<lifetime o> : public Holder<o> {
+public:
+  Loud(mut Box&<o> direct) : Holder<o>(direct) {}
+  ~Loud() { mut std::vector<int> empty{}; this.direct.values = std::move(empty); }
+};
+int main() {
+  mut Box b{};
+  b.values.push_back(3);
+  int& r = Loud<_>(b).consumed();
+  return r - 3;
+}

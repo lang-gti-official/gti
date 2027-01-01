@@ -1,0 +1,21 @@
+// The result borrows from the right field, but the signature names the left
+// lifetime.
+//! is not declared to outlive the result's region
+//! native
+struct View<lifetime b> {
+  int&<b> number;
+  View(int&<b> number) : number(number) {}
+  int&<b> get() { return this.number; }
+};
+struct Two<lifetime a, lifetime b> {
+  View<a> left;
+  View<b> right;
+  Two(int&<a> x, int&<b> y) : left(View<a>(x)), right(View<b>(y)) {}
+};
+View<b> same<lifetime b>(View<b> view) { return view; }
+int&<a> wrong<lifetime a, lifetime b>(Two<a, b> two) { return same(two.right).get(); }
+int main() {
+  int x = 1;
+  int y = 3;
+  return wrong(Two<_, _>(x, y));
+}

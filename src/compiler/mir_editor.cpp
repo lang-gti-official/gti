@@ -405,7 +405,7 @@ MirEditResult MirEditor::applyImpl(MirBodyAnalysisManager *analyses) {
     const MirBody *source = findMirBody(program, promotion.body);
     MirBody replay = source == nullptr ? MirBody{} : *source;
     if (source == nullptr || promotion.place == 0 ||
-        !rewriteMirScalarPlace(replay, promotion.place)) {
+        !rewriteMirScalarPlace(replay, promotion.place, &program)) {
       addError(result, promotion.body, 0, 0,
                "MIR scalar promotion claim is not proven by its source body");
     }
@@ -425,7 +425,7 @@ MirEditResult MirEditor::applyImpl(MirBodyAnalysisManager *analyses) {
     const MirBody *source = findMirBody(program, cleanup.body);
     MirBody replay = source == nullptr ? MirBody{} : *source;
     if (source == nullptr || cleanup.block == 0 ||
-        !rewriteMirUnreachableBlock(replay, cleanup.block)) {
+        !rewriteMirUnreachableBlock(replay, cleanup.block, &program)) {
       addError(result, cleanup.body, cleanup.block, 0,
                "MIR unreachable-block removal is not proven by reachability "
                "and schedule facts");
@@ -647,7 +647,7 @@ MirEditResult MirEditor::applyImpl(MirBodyAnalysisManager *analyses) {
     }
     const MirPlace *sourcePlace = source->findPlace(promotion.place);
     const std::optional<MirScalarPromotionRewrite> rewrite =
-        rewriteMirScalarPlace(*target, promotion.place);
+        rewriteMirScalarPlace(*target, promotion.place, &candidate);
     if (sourcePlace == nullptr || !rewrite) {
       addError(result, promotion.body, 0, 0,
                "MIR scalar promotion failed during atomic mutation");
@@ -749,8 +749,9 @@ MirEditResult MirEditor::applyImpl(MirBodyAnalysisManager *analyses) {
   for (const UnreachableBlock &cleanup : queuedUnreachableBlocks) {
     MirBody *target = findMirBody(candidate, cleanup.body);
     const std::optional<MirUnreachableBlockRewrite> rewrite =
-        target == nullptr ? std::nullopt
-                          : rewriteMirUnreachableBlock(*target, cleanup.block);
+        target == nullptr
+            ? std::nullopt
+            : rewriteMirUnreachableBlock(*target, cleanup.block, &candidate);
     if (!rewrite) {
       addError(result, cleanup.body, cleanup.block, 0,
                "MIR unreachable-block removal failed during atomic mutation");

@@ -1,0 +1,19 @@
+// std::vector promises that its destructor does not look into the elements,
+// and these have no destructor of their own.
+//! native
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+mut int seen = 0;
+struct View<lifetime a> {
+  std::string_view<a> value;
+  View(std::string_view<a> value) : value(value) {}
+};
+int main() {
+  mut std::string text = std::string("abcdefghijklmnopqrstuvwxyz0123456789");
+  mut std::vector<View<_>> out{};
+  out.push_back(View<_>(text.view()));
+  text = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  return 0;
+}

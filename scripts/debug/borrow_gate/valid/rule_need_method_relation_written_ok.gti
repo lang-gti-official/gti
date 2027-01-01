@@ -1,0 +1,9 @@
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  Own(int&<a> link) : link(link) {}
+  View<b> get<lifetime b>(int&<b> x) requires outlives<a, b> { return View<b>(x); }
+};
+View<c> use<lifetime a, lifetime c>(Own<a>& o, int&<c> x) requires outlives<a, c> { return o.get(x); }
+int main() { return 0; }

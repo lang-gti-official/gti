@@ -1,0 +1,7 @@
+// RFC 0021: The text is a literal.
+//@ check-pass
+import std.string;
+import std.string_view;
+std::string_view<a> same<lifetime a>(std::string_view<a> s) { return s; }
+class K { public: static std::string_view<static> s = same("some text"); };
+int main() { return 0; }

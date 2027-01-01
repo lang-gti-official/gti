@@ -219,9 +219,9 @@ GTI_UNIT_TEST(library_bundle) {
   return 0;
 }
 
-// Only the current format says whether a package names every store of a
-// function. What an older one records of its functions is not used, and
-// without a native closure they are compiled from source.
+// Formats C and later say whether a package names every store of a function.
+// Older records are not used; without a native closure they compile from
+// source.
 GTI_UNIT_TEST(package_format_retentions) {
   using compiled_module::packageMagic;
   using compiled_module::readPackage;
@@ -254,6 +254,15 @@ GTI_UNIT_TEST(package_format_retentions) {
 
   const auto older = [&](std::string bytes, std::string_view magic) {
     expect(magic.size() == packageMagic.size(), "format size");
+    // D adds one optional field immediately before the symbol inventory.
+    // It is absent here; remove its framing when constructing an older wire.
+    std::string symbol;
+    compiled_module::field(symbol, name);
+    const auto firstSymbol = bytes.rfind(symbol);
+    expect(firstSymbol != std::string::npos && firstSymbol >= 2 &&
+               bytes.substr(firstSymbol - 2, 2) == "0:",
+           "no absent link inventory field");
+    bytes.erase(firstSymbol - 2, 2);
     bundle.interfaceMetadata = std::move(bytes);
     bundle.interfaceMetadata.replace(0, packageMagic.size(), magic);
     const auto read = readPackage(bundle);

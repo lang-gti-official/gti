@@ -1,0 +1,21 @@
+// A generic class between them writes `static` for the base.
+//! main: the end of its storage
+class Keep<lifetime a> {
+public:
+  int&<a> held;
+  Keep(int&<a> held) : held(held) {}
+  static int put(int&<a> value) { return value; }
+  static Keep<a> make(int&<a> value) { return Keep<a>(value); }
+};
+class Of<T> : public Keep<static> {
+public:
+  Of(int&<static> value) : Keep(value) {}
+};
+class OfInt : public Of<int> {
+public:
+  OfInt(int&<static> value) : Of<int>(value) {}
+};
+int main() {
+  int local = 1;
+  return OfInt::put(local) - 1;
+}

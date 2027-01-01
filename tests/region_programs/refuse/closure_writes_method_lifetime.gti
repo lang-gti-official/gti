@@ -1,0 +1,14 @@
+// `this` in the closure is the lifetime of the method's object. It is not that
+// of the closure, which a local would live as long as.
+//! C::run: a lifetime written in the body
+struct V<lifetime a> { int&<a> at; V(int&<a> at) : at(at) {} };
+class C {
+public:
+  C() {}
+  int run() {
+    int m = 2;
+    auto f = [&m]() -> int { V<this> k = V<_>(m); return k.at; };
+    return f();
+  }
+};
+int main() { C c = C(); return c.run() - 2; }

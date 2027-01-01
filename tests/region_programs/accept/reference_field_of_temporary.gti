@@ -1,0 +1,44 @@
+// What a reference field of a temporary names lives longer than the temporary.
+//! native
+class Look<lifetime a> {
+public:
+  int&<a> number;
+  Look(int&<a> number) : number(number) {}
+};
+class Loud<lifetime a> {
+public:
+  int&<a> number;
+  Loud(int&<a> number) : number(number) {}
+  ~Loud() {}
+};
+class Outer<lifetime a> {
+public:
+  Look<a> look;
+  Outer(Look<a> look) : look(look) {}
+};
+struct Pair {
+  int a;
+  int b;
+  Pair(int a, int b) : a(a), b(b) {}
+};
+class Hold<lifetime a> {
+public:
+  Pair&<a> pair;
+  Hold(Pair&<a> pair) : pair(pair) {}
+};
+Look<a> make<lifetime a>(int&<a> number) { return Look<a>(number); }
+int main() {
+  int owner = 1;
+  int& plain = Look<_>(owner).number;
+  int& loud = Loud<_>(owner).number;
+  int& nested = Outer<_>(Look<_>(owner)).look.number;
+  int& made = make(owner).number;
+  Pair pair = Pair(1, 2);
+  int& field = Hold<_>(pair).pair.b;
+  mut int sum = 0;
+  for (mut int i = 0; i < 3; i++) {
+    int& each = Look<_>(i).number;
+    sum += each;
+  }
+  return plain + loud + nested + made + field + sum - 9;
+}

@@ -1,0 +1,4 @@
+import std.memory;
+class View<lifetime a>{public:int&<a> value;View(int&<a> x):value(x){}};
+int read<lifetime a>(std::erased_object&<a> e){unsafe{return std::restore_ref<View<a>>(e).value;}}
+int main(){int x=42;View<_> v{x};std::erased_object& e=std::erase_ref(v);return read(e)-42;}

@@ -38,17 +38,19 @@ int main(int argc, char **argv) {
     const auto optimization = static_cast<lang::OptimizationLevel>(level);
     const auto compatibility =
         pipeline.run(frontend.hir, optimization, lang::TargetInfo::host());
-    auto optimized = pipeline.run({.hir = frontend.hir,
-                                   .mir = frontend.mir,
-                                   .level = optimization,
-                                   .target = lang::TargetInfo::host(),
-                                   .compatibility = &compatibility});
+    auto optimized =
+        pipeline.run({.hir = frontend.hir,
+                      .mir = frontend.mir,
+                      .level = optimization,
+                      .target = lang::TargetInfo::host(),
+                      .compatibility = &compatibility,
+                      .nativeProof = frontend.nativeRegionProof()});
     if (!optimized.valid())
       throw std::runtime_error("optimization rejected");
     auto lowered = lang::LoweredProgramBuilder().build(
-        frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
-        optimized.mir, optimized.report.transformations,
-        lang::TargetInfo::host());
+        frontend.program, frontend.semantics, frontend.hir,
+        optimized.sourceMir(), optimized.mir, optimized.report.transformations,
+        lang::TargetInfo::host(), {}, frontend.nativeRegionProof());
     if (!lowered.valid())
       throw std::runtime_error("lowering rejected");
     const auto artifacts = lang::generateLlvmEmbedding(

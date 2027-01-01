@@ -1,0 +1,4 @@
+int& five(int& x) { return 5; }
+int main() {
+  int a = 0; return five(a) - 5;
+}

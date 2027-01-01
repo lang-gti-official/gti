@@ -1,0 +1,23 @@
+// RFC 0021 LC-8: The innermost object has no destructor.
+//@ check-pass
+import std.utility;
+class Quiet<lifetime a> {
+public:
+  mut int&<a> owner;
+  Quiet(mut int&<a> v) : owner(v) {}
+  Quiet(Quiet<a>&& other) = default;
+};
+struct Box<T> {
+  mut T item;
+  Box(mut T item) : item(std::move(item)) {}
+};
+mut int&<a> field<lifetime a>(mut int&<a> s) {
+  mut Box<Box<Quiet<_>>> v = Box<Box<Quiet<_>>>(Box<Quiet<_>>(Quiet<_>(s)));
+  return v.item.item.owner;
+}
+int main() {
+  mut int x = 1;
+  mut int& y = field(x);
+  y = 0;
+  return x;
+}

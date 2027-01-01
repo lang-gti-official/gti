@@ -1,0 +1,37 @@
+// The caller ends or changes what the call left borrowed.
+//! main: the end of its value
+import std.string;
+import std.span;
+import std.string_view;
+import std.vector;
+
+enum class Value { Plain(int number), Text(std::string_view text), };
+
+struct Rule {
+  Value value;
+  Rule(Value value) : value(value) {}
+};
+
+class Rules {
+  mut std::vector<Rule> list{};
+
+public:
+  Rules() = default;
+  void add(std::span<Rule> rules) mut {
+    for (auto& rule : rules) this.list.insert(uint64_t(0), rule);
+  }
+};
+int main(){
+  mut Rules rules{};
+  {
+    std::string d{"text"};
+    mut std::vector<Rule> source{};
+    source.push_back(Rule(Value::Text(d.view())));
+    rules.add(source.as_span());
+  }
+  {
+    mut std::vector<Rule> e{};
+    rules.add(e.as_span());
+  }
+  return 0;
+}

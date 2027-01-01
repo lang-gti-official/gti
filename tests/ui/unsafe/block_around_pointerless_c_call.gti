@@ -1,0 +1,10 @@
+// An `unsafe` block around a C call without pointers answers for the callbacks that C keeps, so it is not unnecessary.
+//@ check-pass
+extern "C" { int32_t ticks(); }
+int32_t own() { return 1; }
+int main() {
+  mut int32_t now = 0;
+  unsafe { now = ticks(); }
+  unsafe { now = own(); }  //~ WARN GTI-S2100
+  return now;
+}

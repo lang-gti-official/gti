@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../procedural_lowering.h"
+#include "generated_abi.h"
 #include "gti/llvm_admission.h"
 #include "optimized_units.h"
 #include <variant>
@@ -9,11 +10,13 @@
 #include <llvm/ADT/StringMap.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/ValueHandle.h>
 #include <llvm/Target/TargetMachine.h>
 
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -24,6 +27,7 @@ namespace lang::native_llvm {
 class Layouts;
 class Abi;
 class DebugInfo;
+struct FunctionAbi;
 
 // Private, invalidatable whole-program ABI, not an external GTI ABI promise.
 inline constexpr unsigned executionAbiVersion = 2;
@@ -37,11 +41,21 @@ makeMachine(const TargetInfo &target, LlvmBackendOptions options);
 [[nodiscard]] BackendArtifact emitObjectUnits(
     llvm::Module &module, const TargetInfo &target, LlvmBackendOptions options,
     llvm::function_ref<void(unsigned, llvm::LLVMContext &)> testProbe = {},
-    llvm::function_ref<unsigned(const llvm::Function &)> sourcePartition = {});
+    llvm::function_ref<unsigned(const llvm::Function &)> sourcePartition = {},
+    llvm::function_ref<std::optional<MirBodyAddress>(const llvm::Function &)>
+        materializedOwner = {},
+    llvm::function_ref<std::optional<LlvmGeneratedAbiOperation>(
+        const llvm::Function &)> generatedOwner = {},
+    std::span<const LlvmNativeRequirementKind> nativeRequirements = {});
 
-[[nodiscard]] BackendArtifact
-emitOptimizedUnits(llvm::Module &module, const TargetInfo &target,
-                   const LlvmBackendOptions &options, UnitHomes home);
+[[nodiscard]] BackendArtifact emitOptimizedUnits(
+    llvm::Module &module, const TargetInfo &target,
+    const LlvmBackendOptions &options, UnitHomes home,
+    llvm::function_ref<std::optional<MirBodyAddress>(const llvm::Function &)>
+        materializedOwner = {},
+    llvm::function_ref<std::optional<LlvmGeneratedAbiOperation>(
+        const llvm::Function &)> generatedOwner = {},
+    std::span<const LlvmNativeRequirementKind> nativeRequirements = {});
 
 // Drop unused declarations from a source-partition clone before writing it.
 // Keep definitions and references from either IR or metadata.
@@ -113,6 +127,11 @@ public:
   }
 
   void verify() const;
+  // Comparison-only receipts from the real storage/ABI lowering factories.
+  void observeFailureChannelAllocation(llvm::AllocaInst &, llvm::Function &);
+  void observeFailureAbiArgument(llvm::Function &, const FunctionAbi &,
+                                 std::size_t);
+
   void requireDefinition(llvm::Function &function);
   // Only the ABI declaration factory supplies this exact source identity.
   // Unregistered/generated functions retain their existing linkage.
@@ -121,6 +140,11 @@ public:
   // Every body a build declares, by its exact identity.
   void recordBody(MirBodyAddress address, llvm::Function &function) {
     bodies_.emplace_back(address, &function);
+    if (options_.materialization)
+      // Preserve this exact definition identity, never follow RAUW to another
+      // function. Deletion nulls the handle; a reused name/address proves
+      // nothing.
+      materializationOwners_.emplace_back(address, &function);
   }
   [[nodiscard]] std::optional<MirBodyAddress>
   bodyOf(const llvm::Function &function) const {
@@ -143,6 +167,11 @@ public:
   [[nodiscard]] BackendArtifact emitObject(std::string *inspection = nullptr);
 
 private:
+  friend class Failures;
+  void observeFailureArtifact(llvm::GlobalVariable &);
+  void observeFailureOriginator(llvm::Function &);
+  void observeFailureOriginatorCall(llvm::CallInst &);
+  std::optional<GeneratedAbiTracker> generatedAbi_;
   void initialize(const TargetInfo &target);
   BackendArtifact emitModule(std::string *inspection);
   std::variant<VerifiedLoweredProgram, ProceduralLowering> input_;
@@ -161,6 +190,7 @@ private:
   std::vector<std::pair<HirFunctionInstanceId, llvm::Function *>>
       sourceDefinitions_;
   std::vector<std::pair<MirBodyAddress, llvm::Function *>> bodies_;
+  std::vector<std::pair<MirBodyAddress, llvm::WeakVH>> materializationOwners_;
   void reportSourceCompiledPackageBodies();
   std::map<std::string, llvm::GlobalVariable *> textLiterals_;
   void publishBaseDefinitions();

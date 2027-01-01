@@ -1,0 +1,30 @@
+// The default of a field is expanded where a designated initializer omits the
+// field. A default that needs itself is reported, not expanded without end.
+struct Node {
+  int value;
+  int next = visit({.value = 1}); //~ ERROR GTI-S2077 Default initializers form a recursive expansion cycle
+};
+int visit(Node node) { return node.value; }
+
+struct Left {
+  int value;
+  int other = right({.value = 1}); //~ ERROR GTI-S2077
+};
+struct Right {
+  int value;
+  int other = left({.value = 1});
+};
+int left(Left node) { return node.value; }
+int right(Right node) { return node.value; }
+
+struct Held {
+  int value;
+  int made = []() -> int { Held inner = {.value = 1}; return inner.value; }(); //~ ERROR GTI-S2077
+};
+
+struct Fine {
+  int value;
+  int next = given({.value = 1, .next = 2});
+};
+int given(Fine node) { return node.value + node.next; }
+int main() { return 0; }

@@ -1,0 +1,21 @@
+// The destructor of `note` runs after the string has changed.
+//! overlapping borrow
+//! native
+import std.string;
+import std.string_view;
+struct Note {
+  std::string_view text;
+  Note(std::string_view text) : text(text) {}
+  ~Note() {}
+};
+constexpr int go(bool now) {
+  if (now)
+    return 4;
+  mut std::string s = std::string("ab");
+  Note note{s.view()};
+  s = std::string("c");
+  return 1;
+}
+static_assert(go(true) == 4);
+
+int main() { return 0; }

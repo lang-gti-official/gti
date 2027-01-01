@@ -1,0 +1,14 @@
+// Of two things that cannot be judged, the first one in the text is named, also
+// if it is in a branch that `if constexpr` selects.
+//! f: a lifetime written in the body
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+using Fixed = V<static>;
+constexpr int peek<T>() { return 1; }
+int f<T>(T t) {
+  if constexpr (sizeof(T) > 1) {
+    static_assert(peek<V<static>>() == 1);
+  }
+  static_assert(peek<Fixed>() == 1);
+  return 0;
+}
+int main() { return f(1); }

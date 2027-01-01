@@ -1,0 +1,11 @@
+// #1738: The text that a getter returns from an element of a list goes straight into a reference parameter.
+import std.string;
+import std.string_view;
+import std.vector;
+int size(std::string_view& text) { return int(text.size()); }
+class Keep { public: mut std::string_view text; Keep(std::string_view text) : text(text) {} std::string_view get() { return this.text; } void set(std::string_view text) mut { this.text = text; } };
+int main() {
+  mut std::vector<Keep> v{};
+  v.push_back(Keep("abc"));
+  return size(v[0u64].get()) - 3;
+}

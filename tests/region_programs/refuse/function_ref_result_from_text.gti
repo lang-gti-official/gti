@@ -1,0 +1,12 @@
+// The same through a view of the closure.
+//! main: a destructor
+import std.functional;
+import std.string;
+std::string_view same(std::string_view x) { return x; }
+int main() {
+  auto c = [](std::string_view x) -> std::string_view { return x; };
+  std::function_ref<std::string_view(std::string_view)> f{c};
+  mut std::string_view<_> k = "a";
+  { std::string t{"abcdefghijklmnopqrstuvwxyz0123456789"}; k = f(t.view()); }
+  return k[0u64] == 'a' ? 0 : 1;
+}

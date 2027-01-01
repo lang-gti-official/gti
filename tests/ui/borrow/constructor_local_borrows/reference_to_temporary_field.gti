@@ -1,0 +1,18 @@
+// A field stored in a temporary ends with it, even if the temporary borrows a longer-lived value.
+//@ check-fail
+class Look<lifetime a> {
+public:
+  int&<a> number;
+  Look(int&<a> number) : number(number) {}
+};
+class Outer<lifetime a> {
+public:
+  Look<a> look;
+  Outer(Look<a> look) : look(look) {}
+};
+int main() {
+  int owner = 1;
+  Look<_>& kept = Outer<_>(Look<_>(owner)).look;  //~ ERROR GTI-S2017 derived from temporary storage
+  Look<_>& other = (Outer<_>(Look<_>(owner)).look);  //~ ERROR GTI-S2017 derived from temporary storage
+  return kept.number + other.number;
+}

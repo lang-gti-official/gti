@@ -452,8 +452,33 @@ void testDefinitionClosureWithoutEntryPoint() {
          "definition closure is immutable and independent of hosted entry");
   expect(lang::driver::checkCompilation(fragment).succeeded(),
          "open fragment analysis may resolve a bodyless signature");
-  expect(lang::driver::compileToMir(fragment).succeeded(),
+  expect(lang::driver::compileToMir(fragment.withBorrowCheck({})).succeeded(),
          "MIR inspection does not claim an executable definition closure");
+  // A borrow proof needs every body that the program reaches. An editor shows
+  // the program as valid, but a command that fails has to say why.
+  const auto inspections = [](const lang::driver::CompilationRequest &request) {
+    return std::vector{
+        lang::driver::compileToMir(request),
+        lang::driver::compileToMir(request, lang::MirBackendOptions{}),
+        lang::driver::compileToBorrowDependencies(request),
+        lang::driver::compileToNativeHeader(request)};
+  };
+  const auto proven = fragment.withBorrowCheck({.enforce = true});
+  expect(lang::driver::checkCompilation(proven).succeeded(),
+         "checking an open fragment needs no borrow proof");
+  expect(writeFile(source, missing + "int main() { return use(); }\n"),
+         "reached declaration is writable");
+  for (const auto &result : inspections(proven))
+    expect(result.status == lang::driver::CompilationStatus::FrontendFailure &&
+               result.diagnostics.size() == 1 &&
+               result.diagnostics.front().code == "GTI-S2106",
+           "an inspection without a borrow proof names the missing definition");
+  expect(writeFile(source, missing + "int main() { return 0; }\n"),
+         "unreached declaration is writable");
+  for (const auto &result : inspections(proven))
+    expect(result.succeeded(),
+           "an inspection accepts a missing definition that is not reached");
+  expect(writeFile(source, missing), "definition closure source is restored");
   const auto checked = lang::driver::checkCompilation(closed);
   expect(!checked.succeeded(), "explicit closure rejects a missing definition");
   for (bool loaded : {false, true}) {

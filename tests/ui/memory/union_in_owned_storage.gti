@@ -1,0 +1,26 @@
+// A union object is copied into storage that a library owns as any value is.
+//@ run-pass
+import std.memory;
+import std.vector;
+union Number {
+  mut int whole;
+  mut float part;
+};
+Number of(int value) {
+  mut Number number{};
+  unsafe { number.whole = value; }
+  return number;
+}
+int get(Number& number) {
+  unsafe { return number.whole; }
+}
+int main() {
+  mut std::vector<Number> numbers{};
+  for (mut int i = 0; i < 40; i++) {
+    numbers.push_back(of(i));
+  }
+  numbers[3] = of(9);
+  Number copied = numbers[4];
+  std::unique_ptr<Number> owned = std::make_unique<Number>(of(5));
+  return get(numbers[3]) + get(copied) + get(numbers[39]) + get(*owned) - 57;
+}

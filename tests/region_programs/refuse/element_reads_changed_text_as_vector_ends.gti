@@ -1,0 +1,19 @@
+// The promise of std::vector says nothing about the elements themselves.
+//! main: the end of its value
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+mut int seen = 0;
+struct View<lifetime a> {
+  std::string_view<a> value;
+  View(std::string_view<a> value) : value(value) {}
+  ~View() { seen = this.value[0u64] == 'a' ? 1 : 7; }
+};
+int main() {
+  mut std::string text = std::string("abcdefghijklmnopqrstuvwxyz0123456789");
+  mut std::vector<View<_>> out{};
+  out.push_back(View<_>(text.view()));
+  text = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  return 0;
+}

@@ -6,6 +6,7 @@
 #include "gti/mir_effects.h"
 
 #include <algorithm>
+#include <numeric>
 #include <set>
 #include <tuple>
 #include <unordered_map>
@@ -55,14 +56,21 @@ public:
             const HirBody *source, const BodyWrites &writes)
       : hir(hir), program(program), types(types), address(address), body(body),
         inferred(inferred), lending(lending), source(source), writes(writes) {
-    types.setReport([this](std::string reason) { unsupported(reason); });
+    const bool names = onlyNames();
+    types.setReport([this, names, open = (names && types.staged) || isOpen()](
+                        std::string reason) {
+      if (!(open && reason == openType) &&
+          !(names && reason == undefinedClosure))
+        unsupported(reason);
+    });
     output.problem.regions.push_back({.universal = true});
   }
   ~Generator() { types.setReport({}); }
 
   GeneratedBody run() {
-    if (body.async)
-      unsupported("an async body");
+    // The caller executes the resumed form; the check judges the body before.
+    if (body.asyncResume)
+      unsupported("the resumed form of an async body");
     if (body.kind == MirBodyKind::HostedStartup)
       return std::move(output);
     index();
@@ -128,6 +136,7 @@ public:
         if (!instruction.tombstone) {
           borrowEarlyReceivers(instruction);
           current = instruction.id;
+          explicitMove = instruction.intrinsic == IntrinsicKind::Move;
           if (const auto value = valueExpressions.find(instruction.hirValue);
               value != valueExpressions.end())
             madeIn.emplace(instruction.id, value->second);
@@ -138,8 +147,19 @@ public:
             stagedInitializers.insert(instruction.constructorInitializer);
           stagedAt = output.problem.pointCount;
           output.problem.pointCount += stagedOperands(instruction);
-          const Point at = nextPoint();
-          stagedEnd = at;
+          // Argument evaluation and activation happen before the invoked
+          // body can observe storage. A loan has no effect at its issue point,
+          // so the invocation must have a distinct following point.
+          stagedEnd = nextPoint();
+          const bool invokes =
+              instruction.kind == MirInstructionKind::Call ||
+              instruction.kind == MirInstructionKind::Construct ||
+              instruction.kind == MirInstructionKind::InitializeBase;
+          const Point at = invokes ? nextPoint() : stagedEnd;
+          output.instructionPoints.emplace(instruction.id, at);
+          if (invokes)
+            output.invocationPreparationPoints.emplace(instruction.id,
+                                                       stagedEnd);
           receiverOperand =
               instruction.receiver ? &*instruction.receiver : nullptr;
           generate(instruction, at);
@@ -150,6 +170,8 @@ public:
             writeType(instruction, at,
                       storages[valueStorage(*instruction.result)].typed);
           }
+          if (consumed)
+            end(*std::exchange(consumed, std::nullopt), nextPoint());
           settle(instruction);
         }
         endBindings(block->id, instruction.id);
@@ -168,9 +190,11 @@ public:
                            blockOf[after]) == made.successors.end())
           made.successors.push_back(blockOf[after]);
       output.problem.blocks.push_back(std::move(made));
+      output.blocks.push_back(block->id);
     }
     finish();
     checkWrites();
+    observeOriginSources();
     return std::move(output);
   }
 
@@ -208,6 +232,7 @@ private:
     std::size_t named = 0;
     // Whether the path goes through a member of a union or a payload.
     bool alternative = false;
+    std::optional<std::size_t> widenAt;
   };
   // A two-phase borrow that has been reserved but not used.
   struct Reservation {
@@ -228,6 +253,7 @@ private:
   const BodyWrites &writes;
   GeneratedBody output;
   MirInstructionId current = 0;
+  bool explicitMove = false;
 
   std::vector<Storage> storages;
   std::map<std::pair<Root, std::size_t>, std::uint32_t> storageIndex;
@@ -271,6 +297,13 @@ private:
     reported = true;
   }
 
+  // `place` is where the object takes it.
+  void refuseOneLifetime(MirInstructionId place) {
+    if (output.oneLifetimeCallable == 0)
+      output.oneLifetimeCallable = place;
+    unsupported(std::string(callableForOneLifetime));
+  }
+
   // ---- The problem under construction ----
 
   Point nextPoint() { return output.problem.pointCount++; }
@@ -301,7 +334,7 @@ private:
     // One side is an address without a type; checkRegained follows the other.
     Untyped,
     // The operand is a place that the operation takes apart: the accesses and
-    // the result speak for it.
+    // the result speak for it, and settlePlaces asks for an access.
     Place,
     // A staged receiver saves only its place here. Its call makes the borrow.
     DeferredReceiver,
@@ -318,13 +351,22 @@ private:
   std::optional<Unrelated> whole;
   // The operation has been reported already.
   bool reported = false;
+  // Whether the operand passes on a reference that exists already, and whether
+  // the operation fills its destination. Everything else that names a place
+  // needs an access to it.
+  bool passedOn = false;
+  bool filled = false;
+  std::size_t firstUse = 0;
 
   void begin() {
     reported = false;
     ++operation;
     owed.clear();
     evaluated = 0;
+    filled = false;
+    firstUse = output.globalAccesses.size();
     whole.reset();
+    argumentPreparations.clear();
     firstLoan = output.problem.loans.size();
     firstAccess = output.problem.accesses.size();
   }
@@ -366,6 +408,20 @@ private:
   // there already.
   Point stagedAt = 0;
   Point stagedEnd = 0;
+  struct OperandPreparation {
+    Point at;
+    std::size_t evaluation;
+  };
+  std::map<const MirOperand *, OperandPreparation> argumentPreparations;
+  const OperandPreparation *preparedOperand(const MirOperand &operand,
+                                            Point invocation) {
+    const auto found = argumentPreparations.find(&operand);
+    if (found == argumentPreparations.end() || found->second.at >= invocation) {
+      unsupported("an invocation input without its operand preparation");
+      return nullptr;
+    }
+    return &found->second;
+  }
   const MirOperand *receiverOperand = nullptr;
   static bool usesPlace(const MirOperand &operand) {
     return operand.kind != MirOperandKind::Value &&
@@ -574,6 +630,22 @@ private:
         return unsupported(std::string(what) +
                            " that leaves a borrow without a relation");
   }
+  // An operand that names a place has an access from its evaluation, and the
+  // rest of the places are here. A place without a rule is an error.
+  void settlePlaces(const MirInstruction &instruction, std::string_view what) {
+    const bool used = output.globalAccesses.size() != firstUse;
+    const bool named =
+        (instruction.receiver && usesPlace(*instruction.receiver)) ||
+        std::ranges::any_of(instruction.operands, usesPlace);
+    if (named && !used &&
+        (whole == Unrelated::Place || whole == Unrelated::Nothing ||
+         whole == Unrelated::Ends))
+      unsupported(std::string(what) + " with a place that nothing accesses");
+    if (instruction.destination && !filled &&
+        !(used && (whole == Unrelated::Ends ||
+                   instruction.kind == MirInstructionKind::Modify)))
+      unsupported(std::string(what) + " with a destination that is not filled");
+  }
   void settle(const MirInstruction &instruction) {
     const std::string_view what =
         instruction.intrinsic != IntrinsicKind::None
@@ -591,6 +663,7 @@ private:
       owe(storages[valueStorage(*instruction.result)].typed);
     if (instruction.destination && !whole)
       owe(resolve(*instruction.destination).typed);
+    settlePlaces(instruction, what);
     settle(what);
   }
   void settle(const MirTerminator &terminator) {
@@ -612,8 +685,12 @@ private:
       return;
     }
     // `static` holds no loan, and a region always outlives itself.
-    if (longer == shorter || longer == staticRegion)
+    if (longer == shorter)
       return;
+    if (longer == staticRegion) {
+      staticInto.push_back(shorter);
+      return;
+    }
     output.problem.flows.push_back({at, longer, shorter});
     output.flows.push_back({current, what});
   }
@@ -632,8 +709,22 @@ private:
     MirInstructionId instruction = 0;
     std::string_view what;
     std::optional<CalleeKey> invocation;
+    // A call chose `to` for a callable's slot `from`. One that is for any
+    // lifetime is for this one too, and stays for any.
+    bool chosen = false;
+    // What an object needs of two of its lifetimes. A callable for any
+    // lifetime is also for one that meets it.
+    bool need = false;
   };
   std::vector<CallableFlow> callableFlows;
+  // The callables in the type arguments of a call, and those of them that the
+  // callee needs something of. It was judged for lifetimes that meet this, and
+  // with all of `all` for any lifetime (`alsoForAny`), but not for a mixture.
+  struct CallableGroup {
+    std::vector<Region> all;
+    std::vector<Region> needed;
+  };
+  std::vector<CallableGroup> groups;
 
   [[nodiscard]] bool isUndecided(Region region) const {
     return region < undecided.size() && undecided[region];
@@ -653,7 +744,107 @@ private:
     if (from != to)
       callableFlows.push_back({at, from, to, kind, current, what, {}});
   }
+  // Where `static` came from; these flows have no other record.
+  std::vector<Region> staticInto;
+
+  // The flows of `T: 'r` for a parameter `T 'r&`, where only references have
+  // the lifetime of that borrow (`isOwnBorrow`).
+  std::unordered_set<std::size_t> ownBorrows;
+  // Lifetimes that a call's callee, or a function as a callable, relates to
+  // others.
+  std::vector<Region> needed;
+  // Two lifetimes that a callee relates, and what its inputs and result have.
+  std::vector<std::pair<Region, Region>> neededPairs;
+  std::vector<std::vector<Region>> callValues;
+  // The regions that `leaveUnusedUndecided` found.
+  std::unordered_set<Region> openedLate;
+
+  // A callee with a type parameter knows the lifetimes in it as ordinary ones.
+  // Its argument may be a callable for any lifetime: `reset` of the
+  // `inline_polymorphic<T>` in a `std::function` has one for its `T`. The
+  // callee was judged for all of them. So if it relates such a lifetime to
+  // nothing, what it does holds for any lifetime as well.
+  // It can also relate some of them only to each other: `make_shared<T>` needs
+  // what `T` and its argument have to be the same. That holds for any lifetime
+  // that all of them are. One value can then have only one of them, once, or it
+  // would seem to be for several lifetimes that need no relation.
+  // Everything that takes part in another relation is in use here.
+  void leaveUnusedUndecided() {
+    if (std::ranges::none_of(callableFlows, [&](const CallableFlow &flow) {
+          return isCallable(flow.from) != isCallable(flow.to);
+        }))
+      return;
+    const auto &regions = output.problem.regions;
+    std::vector<bool> used(regions.size());
+    std::vector<Region> pending;
+    const auto use = [&](Region region) {
+      if (region == boundRegion || used[region])
+        return;
+      used[region] = true;
+      pending.push_back(region);
+    };
+    for (Region region = 0; region < regions.size(); ++region)
+      if (region == staticRegion || regions[region].universal)
+        use(region);
+    for (const auto &loan : output.problem.loans)
+      use(loan.region);
+    for (const Region region : staticInto)
+      use(region);
+    for (const Region region : needed)
+      use(region);
+    std::unordered_map<Region, std::vector<Region>> related;
+    const auto relates = [&](Region first, Region second) {
+      related[first].push_back(second);
+      related[second].push_back(first);
+    };
+    for (const auto &[first, second] : neededPairs)
+      relates(first, second);
+    for (std::size_t i = 0; i < output.problem.flows.size(); ++i)
+      if (!ownBorrows.contains(i))
+        relates(output.problem.flows[i].longer,
+                output.problem.flows[i].shorter);
+    for (const CallableFlow &flow : callableFlows)
+      if (!isCallable(flow.from) && !isCallable(flow.to))
+        relates(flow.from, flow.to);
+    while (!pending.empty()) {
+      const Region region = pending.back();
+      pending.pop_back();
+      if (const auto found = related.find(region); found != related.end())
+        for (const Region reached : found->second)
+          use(reached);
+    }
+    std::vector<Region> group(regions.size());
+    std::iota(group.begin(), group.end(), Region{});
+    const auto groupOf = [&](Region region) {
+      while (group[region] != region)
+        region = group[region] = group[group[region]];
+      return region;
+    };
+    for (const auto &[region, others] : related)
+      for (const Region other : others)
+        group[groupOf(region)] = groupOf(other);
+    std::unordered_set<Region> shared;
+    const auto single = [&](const std::vector<Region> &value) {
+      std::unordered_set<Region> seen;
+      for (const Region region : value)
+        if (region != boundRegion && region != staticRegion &&
+            !seen.insert(groupOf(region)).second)
+          shared.insert(groupOf(region));
+    };
+    for (const std::vector<Region> &value : callValues)
+      single(value);
+    for (const Storage &storage : storages)
+      single(storage.typed.regions);
+    for (Region region = 0; region < regions.size(); ++region)
+      if (!used[region] && !isUndecided(region) &&
+          !shared.contains(groupOf(region)))
+        openedLate.insert(region);
+    for (const Region region : openedLate)
+      leaveUndecided(region);
+  }
+
   void decideCallables() {
+    leaveUnusedUndecided();
     std::vector<bool> outside(undecided.size());
     const auto named = [&](Region region) {
       return region != boundRegion && (!isUndecided(region) || outside[region]);
@@ -668,12 +859,24 @@ private:
       };
       for (const CallableFlow &flow : callableFlows) {
         // Only says which one is longer.
-        if (flow.kind == SlotKind::Value)
+        if (flow.kind == SlotKind::Value || flow.chosen)
           continue;
         spread(flow.from, flow.to);
         if (flow.kind == SlotKind::FixedCallable)
           spread(flow.to, flow.from);
       }
+      for (const CallableGroup &group : groups)
+        if (const auto one = std::ranges::find_if(group.all, named);
+            one != group.all.end())
+          for (const Region region : group.needed)
+            spread(*one, region);
+      if (!openedLate.empty())
+        for (const auto &flow : output.problem.flows)
+          if (openedLate.contains(flow.longer) &&
+              openedLate.contains(flow.shorter)) {
+            spread(flow.longer, flow.shorter);
+            spread(flow.shorter, flow.longer);
+          }
     }
     for (Region region = 0; region < undecided.size(); ++region)
       if (outside[region])
@@ -681,17 +884,31 @@ private:
     const auto decided = [&](Region region) {
       return isUndecided(region) ? boundRegion : region;
     };
+    // A parameter has its signature's lifetimes before any instruction. The
+    // object then takes the callable where one gives it another.
+    const auto takenAt = [&](const CallableFlow &one) {
+      if (one.instruction != 0)
+        return one.instruction;
+      for (const CallableFlow &other : callableFlows)
+        for (const Region region : {one.from, one.to})
+          if (other.instruction != 0 && region != boundRegion &&
+              (other.from == region || other.to == region))
+            return other.instruction;
+      return MirInstructionId{};
+    };
     const MirInstructionId last = current;
     for (const CallableFlow &one : callableFlows) {
       current = one.instruction;
+      if (one.chosen && decided(one.from) == boundRegion)
+        continue;
       if (one.kind == SlotKind::Value) {
         // What a signature binds, the callable outlives.
         if (decided(one.from) == boundRegion)
           continue;
         if (decided(one.to) != boundRegion)
           flow(one.at, one.from, one.to, one.what);
-        else
-          unsupported("a callable for one lifetime where each call chooses");
+        else if (!one.need)
+          refuseOneLifetime(takenAt(one));
         continue;
       }
       if (!TypeTable::joinCallables(
@@ -705,7 +922,7 @@ private:
                 output.problem.flows.push_back({one.at, longer, shorter});
                 output.flows.push_back({current, one.what});
               }))
-        unsupported("a callable for one lifetime where each call chooses");
+        refuseOneLifetime(takenAt(one));
     }
     current = last;
   }
@@ -719,11 +936,14 @@ private:
     std::vector<Region> written;
     if (root == Root::Binding && !writes.locals.empty())
       written = writtenSlots(id, type);
+    if (const auto field = fields.find(id);
+        root == Root::Binding && field != fields.end()) {
+      written = field->second.regions;
+      if (written.size() != layout.count)
+        unsupported("a field that its class describes differently");
+    }
     if (layout.count != 0 && root == Root::Symbol) {
-      // Only unwritten signatures get here.
-      for (const SlotKind kind : layout.kinds)
-        storage.typed.regions.push_back(kind == SlotKind::Value ? staticRegion
-                                                                : boundRegion);
+      storage.typed = ofGlobal(type);
     } else if (layout.count != 0) {
       storage.variable =
           static_cast<VariableIndex>(output.problem.variables.size());
@@ -733,6 +953,12 @@ private:
       for (std::size_t i = 0; i < layout.count; ++i) {
         const auto region = static_cast<Region>(output.problem.regions.size());
         if (i < written.size()) {
+          // The field's value holds for any lifetime there, so for one that
+          // nobody knows anything about.
+          if (written[i] == boundRegion && layout.kinds[i] == SlotKind::Value) {
+            storage.typed.regions.push_back(callerRegion());
+            continue;
+          }
           if (written[i] == boundRegion || written[i] <= positions.size()) {
             storage.typed.regions.push_back(callerPosition(written[i]));
             continue;
@@ -757,11 +983,58 @@ private:
       output.problem.variables.push_back(std::move(variable));
     }
     storage.typed.type = std::move(type);
+    if (root == Root::Symbol)
+      output.globalRoots.emplace(index, static_cast<SymbolId>(id));
+    output.storages.push_back(
+        {.binding = root == Root::Binding ? id : 0,
+         .temporary = root == Root::Temporary || root == Root::Value,
+         .variable = storage.variable});
     storages.push_back(std::move(storage));
     storageIndex.emplace(std::pair{root, id}, index);
     if ((root == Root::Temporary || root == Root::Value) && current != 0)
       temporaries.emplace_back(current, index);
     return index;
+  }
+
+  // Only unwritten signatures get here.
+  [[nodiscard]] Typed ofGlobal(const SemanticType &type) {
+    Typed result{.type = type};
+    for (const SlotKind kind : types.layout(type).kinds)
+      result.regions.push_back(kind == SlotKind::Value ? staticRegion
+                                                       : boundRegion);
+    return result;
+  }
+
+  void observeOriginSources() {
+    std::vector<std::vector<Region>> from(output.problem.regions.size());
+    for (const Flow &flow : output.problem.flows)
+      from[flow.shorter].push_back(flow.longer);
+    std::vector<bool> seen(from.size());
+    std::vector<Region> pending;
+    const auto add = [&](Region region) {
+      if (region != staticRegion && region < seen.size() && !seen[region]) {
+        seen[region] = true;
+        pending.push_back(region);
+      }
+    };
+    for (const auto &access : output.globalAccesses)
+      for (const auto &[projection, region] : access.references) {
+        (void)projection;
+        add(region);
+      }
+    for (const auto &references : output.loanReferences)
+      for (const auto &[projection, region] : references) {
+        (void)projection;
+        add(region);
+      }
+    while (!pending.empty()) {
+      const Region region = pending.back();
+      pending.pop_back();
+      if (output.problem.regions[region].universal)
+        output.problem.regions[region].observe = true;
+      for (const Region source : from[region])
+        add(source);
+    }
   }
 
   // ---- Lifetimes that the source writes (LC-3) ----
@@ -773,6 +1046,7 @@ private:
   }
 
   std::unordered_set<HirBindingId> writtenLocals;
+  std::unordered_set<HirBindingId> boundedLocals;
   std::unordered_set<const Expr *> writtenExpressions;
   std::unordered_map<Region, Region> openRegions;
 
@@ -783,10 +1057,10 @@ private:
     if (binding == source->bindings.end())
       return {};
     const auto local = writes.locals.find(binding->variable);
-    if (local == writes.locals.end() || !output.signature)
+    if (local == writes.locals.end() || !naming)
       return {};
     const std::optional<Typed> written =
-        types.written(*output.signature, local->second);
+        types.written(*naming, *local->second.type, &type);
     if (!written)
       return {};
     if (!sameShape(written->type, type) ||
@@ -796,6 +1070,27 @@ private:
     }
     writtenLocals.insert(id);
     return written->regions;
+  }
+
+  // What `T<a>` says of `T` where a local of that type begins.
+  void requireBounds(std::uint32_t storage, Point at) {
+    if (storages[storage].root != Root::Binding || writes.locals.empty())
+      return;
+    const auto binding = std::ranges::find(
+        source->bindings, storages[storage].id, &HirBinding::id);
+    if (binding == source->bindings.end())
+      return;
+    if (const auto local = writes.locals.find(binding->variable);
+        local != writes.locals.end() && naming) {
+      requireBounds(at, local->second.bounds);
+      boundedLocals.insert(binding->id);
+    }
+  }
+  void requireBounds(Point at, const std::vector<SchemeOutlives> &bounds) {
+    for (const auto &[longer, shorter] : types.writtenBounds(*naming, bounds)) {
+      const std::vector<Region> own = ownRegions({longer, shorter});
+      flow(at, own[0], own[1], "a written lifetime");
+    }
   }
 
   // The lifetimes of this body that written ones stand for.
@@ -864,8 +1159,7 @@ private:
   // What the expression of an instruction writes, and the expression.
   const std::pair<const Expr *const, WrittenRegions> *
   writtenBy(const MirInstruction &instruction) const {
-    if (writes.expressions.empty() || instruction.hirValue == 0 ||
-        !output.signature)
+    if (writes.expressions.empty() || instruction.hirValue == 0 || !naming)
       return nullptr;
     const HirValue *value = source->findValue(instruction.hirValue);
     if (!value || value->functionTarget != instruction.functionTarget)
@@ -883,21 +1177,31 @@ private:
     if (!written || !written->second.type || !written->second.arguments.empty())
       return false;
     const std::optional<Typed> type =
-        types.written(*output.signature, *written->second.type);
+        types.written(*naming, *written->second.type);
     if (!type || !sameShape(type->type, made.type) ||
         type->regions.size() != made.regions.size())
       return false;
     equate(at, made.regions, type->regions);
+    requireBounds(at, written->second.bounds);
     writtenExpressions.insert(written->first);
     return true;
   }
 
   // A `requires` clause about a type argument holds for the argument that the
-  // call names, also if no value has that type.
+  // call names, also if no value has that type. A result whose type names the
+  // same parameter has these very lifetimes, so it is held to the clause like
+  // any other value.
   void showNeeds(const SignatureShape &signature,
-                 const std::unordered_set<Region> &shown) {
+                 const std::unordered_set<Region> &shown,
+                 const std::vector<Region> &positions = {}) {
+    const auto inResult = [&](Region region) {
+      return !positions.empty() && signature.result &&
+             !isCallable(positions[region - 1]) &&
+             std::ranges::find(signature.result->regions, region) !=
+                 signature.result->regions.end();
+    };
     if (std::ranges::any_of(signature.hidden, [&](Region region) {
-          return !shown.contains(region);
+          return !shown.contains(region) && !inResult(region);
         }))
       unsupported("a requirement on a type argument that the call does not "
                   "show");
@@ -928,7 +1232,7 @@ private:
     const WrittenRegions &all = written->second;
     // A method with a receiver has the lifetimes of the receiver.
     if (all.type && (signature.owner || !all.inherits)) {
-      std::optional<Typed> type = types.written(*output.signature, *all.type);
+      std::optional<Typed> type = types.written(*naming, *all.type);
       if (!type || !signature.owner)
         return shown;
       const auto *callee =
@@ -936,8 +1240,13 @@ private:
       type->regions = ownRegions(type->regions);
       type = asBase(at, *type, program.findClassInstance(*callee->owner)->type,
                     staticRegion, "a written lifetime");
-      if (!type || signature.owner->size() != type->regions.size())
+      if (!type || signature.owner->size() != type->regions.size()) {
+        // `checkWrites` says nothing about a class that only inherits what a
+        // base of it writes.
+        unsupported("a static call through a class that does not show the "
+                    "method's");
         return shown;
+      }
       relateBoth(at, own(*signature.owner), type->regions);
       shown.insert(signature.owner->begin(), signature.owner->end());
     }
@@ -945,8 +1254,7 @@ private:
     std::vector<bool> said(signature.arguments.size());
     std::size_t next = 0;
     for (const RegionType &argument : all.arguments) {
-      const std::optional<Typed> type =
-          types.written(*output.signature, argument);
+      const std::optional<Typed> type = types.written(*naming, argument);
       if (!type || next >= given.size())
         return shown;
       said[next] = true;
@@ -954,6 +1262,13 @@ private:
                          type->regions.end());
       if (!signature.arguments[next].pack)
         ++next;
+    }
+    for (const auto &[position, argument] : all.defaults) {
+      const std::optional<Typed> type = types.written(*naming, argument);
+      if (!type || position >= given.size() || said[position])
+        return shown;
+      said[position] = true;
+      given[position] = type->regions;
     }
     for (std::size_t i = 0; i < given.size(); ++i)
       if (said[i]) {
@@ -968,14 +1283,14 @@ private:
         return shown;
       std::vector<Region> lifetimes;
       for (const SchemeRegion region : all.lifetimes) {
-        const auto known = output.signature->substitution.regions.find(region);
-        lifetimes.push_back(known ==
-                                    output.signature->substitution.regions.end()
+        const auto known = naming->substitution.regions.find(region);
+        lifetimes.push_back(known == naming->substitution.regions.end()
                                 ? region
                                 : known->second);
       }
       equate(at, own(signature.lifetimes), lifetimes);
     }
+    requireBounds(at, all.bounds);
     writtenExpressions.insert(written->first);
     return shown;
   }
@@ -998,10 +1313,13 @@ private:
       return;
     for (const HirBinding &binding : source->bindings)
       if (binding.variable && writes.locals.contains(binding.variable) &&
-          !writtenLocals.contains(binding.id))
+          (!writtenLocals.contains(binding.id) ||
+           (!boundedLocals.contains(binding.id) &&
+            !writes.locals.at(binding.variable).bounds.empty())))
         return unsupported("a lifetime written for a local without storage");
     for (const auto &[expression, written] : writes.expressions)
-      if (!written.inherits && !writtenExpressions.contains(expression) &&
+      if ((!written.inherits || !written.defaults.empty()) &&
+          !writtenExpressions.contains(expression) &&
           !readsConstant(expression))
         return unsupported("a lifetime written where no operation shows it");
   }
@@ -1309,6 +1627,13 @@ private:
             return {*pointer, true};
           return {plain, false};
         }
+        // A task says what it gives.
+        if (definition->intrinsic == IntrinsicKind::AsyncTaskTake &&
+            definition->operands.size() == 1 &&
+            definition->operands.front().type.arguments.size() == 1 &&
+            definition->operands.front().type.arguments.front().kind ==
+                Kind::Reference)
+          return {definition->operands.front().type.arguments.front(), true};
         if (const auto access = effectOf(definition->intrinsic).reference)
           return reference(*access);
         return {plain, false};
@@ -1360,13 +1685,35 @@ private:
   std::unordered_map<MirLoanId, std::vector<MirPlaceId>> loanPlaces;
   // Loans used without a place of their own.
   std::unordered_set<MirLoanId> unplacedLoans;
+  // The loans that some instruction makes, and those that one activates.
+  std::unordered_set<MirLoanId> madeLoans;
+  std::unordered_set<MirLoanId> activatedLoans;
+
+  // The place that a loan of no instruction stands for: the caller made the
+  // borrow, and it came with a parameter, a part of one, the object or a
+  // captured variable. Seen from how the body is built, not from what the older
+  // analysis notes about the loan.
+  const MirPlace *broughtIn(const MirLoan *loan) const {
+    if (!loan || madeLoans.contains(loan->id))
+      return nullptr;
+    const MirPlace *source = body.findPlace(loan->source);
+    if (!source)
+      return nullptr;
+    if (isCaptured(*source) || source->root == MirPlaceRootKind::This)
+      return source;
+    return source->root == MirPlaceRootKind::Binding &&
+                   parameterBindings.contains(source->binding)
+               ? source
+               : nullptr;
+  }
+
   void keepLoan(const MirInstruction &store) {
     const MirOperand &operand = store.operands.front();
     const MirPlace *target = body.findPlace(*store.destination);
     const MirLoan *loan = operand.kind == MirOperandKind::Loan
                               ? body.findLoan(operand.loan)
                               : nullptr;
-    if (!loan || loan->entry || !target || !target->projections.empty() ||
+    if (!loan || broughtIn(loan) || !target || !target->projections.empty() ||
         target->root != MirPlaceRootKind::Binding ||
         target->type.kind != Kind::Reference)
       return;
@@ -1386,11 +1733,10 @@ private:
         borrow.operands.front().place != 0)
       return std::nullopt;
     const MirOperand &operand = borrow.operands.front();
-    if (const MirLoan *loan = body.findLoan(operand.loan);
-        operand.value == 0 && loan && loan->entry)
-      if (const MirPlace *source = body.findPlace(loan->source);
+    if (operand.value == 0)
+      if (const MirPlace *source = broughtIn(body.findLoan(operand.loan));
           source && isCaptured(*source) &&
-          resolve(loan->source).typed.type.kind == Kind::Reference)
+          resolve(source->id).typed.type.kind == Kind::Reference)
         return std::nullopt;
     const std::uint32_t storage = operand.value != 0
                                       ? valueStorage(operand.value)
@@ -1471,11 +1817,10 @@ private:
     if (found != storageIndex.end())
       return found->second;
     const MirLoan *loan = body.findLoan(id);
-    if (loan && loan->entry)
-      // The reference is the parameter itself.
-      if (const MirPlace *source = body.findPlace(loan->source);
-          source && source->projections.empty())
-        return rootStorage(*source);
+    // The reference is the parameter itself.
+    if (const MirPlace *source = broughtIn(loan);
+        source && source->projections.empty())
+      return rootStorage(*source);
     if (!producer || !loan) {
       unsupported("a loan without the instruction that makes it");
       return addStorage(Root::Loan, id, SemanticType::Unknown, false);
@@ -1505,6 +1850,19 @@ private:
   // Such a place is found through the closure, and never by itself.
   static bool isCaptured(const MirPlace &place) { return place.capture != 0; }
 
+  // The body that initializes the globals names each like a local variable.
+  // What it stores there still has to live as long as the program, and calls
+  // can reach it.
+  [[nodiscard]] SymbolId globalOf(const MirPlace &place) const {
+    if (body.kind != MirBodyKind::Module ||
+        place.root != MirPlaceRootKind::Binding)
+      return 0;
+    const auto &steps = program.programInitializationPlan().steps;
+    const auto step = std::ranges::find(steps, place.binding,
+                                        &MirProgramInitializationStep::binding);
+    return step == steps.end() || place.binding == 0 ? 0 : step->symbol;
+  }
+
   std::uint32_t rootStorage(const MirPlace &place) {
     if (place.capture != 0) {
       unsupported("a captured variable apart from its closure");
@@ -1516,15 +1874,18 @@ private:
       return found != storageIndex.end() ? found->second
                                          : addStorage(root, id, type(), false);
     };
+    const auto bindingType = [&] {
+      const auto type = bindingTypes.find(place.binding);
+      if (type != bindingTypes.end())
+        return type->second;
+      unsupported("a variable without a type");
+      return SemanticType(Kind::Unknown);
+    };
+    if (const SymbolId global = globalOf(place); global != 0)
+      return existing(Root::Symbol, global, bindingType);
     switch (place.root) {
     case MirPlaceRootKind::Binding:
-      return existing(Root::Binding, place.binding, [&] {
-        const auto type = bindingTypes.find(place.binding);
-        if (type != bindingTypes.end())
-          return type->second;
-        unsupported("a variable without a type");
-        return SemanticType(Kind::Unknown);
-      });
+      return existing(Root::Binding, place.binding, bindingType);
     case MirPlaceRootKind::Temporary:
       if (const auto result = heldResults.find(place.temporary);
           result != heldResults.end())
@@ -1650,18 +2011,29 @@ private:
         const auto payload = at.typed.type.kind == Kind::Enum
                                  ? types.payloadOf(step.field)
                                  : std::nullopt;
-        if (const auto owner = program.findClassByType(at.typed.type);
-            payload || (owner != program.classInstances().end() &&
-                        owner->unionLayout.has_value()))
+        const auto owner = program.findClassByType(at.typed.type);
+        const bool member = owner != program.classInstances().end() &&
+                            owner->unionLayout.has_value();
+        if (payload || member) {
           at.alternative = true;
+          if (!at.widenAt)
+            at.widenAt = at.place.projections.size();
+        }
         const bool any = !at.typed.regions.empty();
         Typed inner = types.field(at.typed, step.field);
+        // MIR names an inherited field on the whole object. Its place is in
+        // the base, where that base's destructor finds it too.
+        if (!payload &&
+            !throughBases(at.typed.type, step.field, at.place.projections))
+          unsupported("a field that its class does not have");
         if (any && inner.type.kind == Kind::Unknown)
           unsupported("a field its class's scheme does not list");
         at.typed = std::move(inner);
         at.place.projections.push_back(
             payload ? payloadPart(payload->first, payload->second)
                     : fieldPart(step.field));
+        if (member)
+          at.place.projections.back().kind = Projection::Kind::UnionMember;
         break;
       }
       case MirProjectionKind::Base: {
@@ -1729,6 +2101,36 @@ private:
     return places.emplace(id, std::move(at)).first->second;
   }
 
+  // Adds the steps from an object to the base that declares the field. False
+  // if neither its class nor a base of it does, or the program does not have
+  // the class: such a field would seem to be memory of its own.
+  bool throughBases(const SemanticType &type, SymbolId field,
+                    std::vector<Projection> &path) const {
+    const auto owner = program.findClassByType(type);
+    if (owner == program.classInstances().end())
+      return false;
+    const auto &classes = hir.classInstances();
+    const auto declares = [&](HirClassInstanceId id) {
+      return id != 0 && id <= classes.size() && classes[id - 1].id == id &&
+             std::ranges::any_of(classes[id - 1].fields, [&](const auto &one) {
+               return one.info.symbol == field;
+             });
+    };
+    const auto search = [&](const auto &self, HirClassInstanceId id) -> bool {
+      if (declares(id))
+        return true;
+      const MirClassInstance *const instance = program.findClassInstance(id);
+      for (std::size_t i = 0; instance && i < instance->bases.size(); ++i) {
+        path.push_back(basePart(i));
+        if (self(self, instance->bases[i].instance))
+          return true;
+        path.pop_back();
+      }
+      return false;
+    };
+    return search(search, owner->id);
+  }
+
   // Whether the place lies behind a reference or pointer. A write there does
   // not replace what the root holds: it needs the reference or pointer, whose
   // slots carry what is stored back to the object it came from.
@@ -1749,15 +2151,19 @@ private:
                                                    kind == AccessKind::End);
     if (!replaces)
       use(place.storage, at);
-    // Nothing in this body borrows a global without being reported.
-    if (storages[place.storage].root == Root::Symbol)
-      return;
     if (!through && kind == AccessKind::Read)
       if (const auto range = rangeReads.find(current);
           range != rangeReads.end())
         if (const auto loan = exclusiveLoans.find(range->second);
             loan != exclusiveLoans.end())
-          through = loan->second;
+          through = loan->second.first;
+    output.globalAccesses.push_back({at, place.place, kind, place.references,
+                                     place.widenAt, current, through});
+    // Direct global conflicts are interned with transitive invocation effects
+    // after generation. The program check discharges the provisional mutable
+    // global guard only with complete facts and a verified augmented problem.
+    if (storages[place.storage].root == Root::Symbol)
+      return;
     accessOperands.resize(output.problem.accesses.size());
     accessOperands.push_back(evaluation);
     output.problem.accesses.push_back({at, place.place, kind, through});
@@ -1775,11 +2181,14 @@ private:
          .issued = at,
          .place = place.place,
          .exclusive = exclusive,
-         .local = root != Root::This && root != Root::Symbol});
+         .local = root != Root::This && root != Root::Symbol,
+         .observe = root == Root::Symbol});
     output.loans.push_back(current);
+    output.loanReferences.push_back(place.references);
+    output.loanWidenAt.push_back(place.widenAt);
     if (exclusive)
-      exclusiveLoans[current] =
-          static_cast<LoanIndex>(output.problem.loans.size() - 1);
+      exclusiveLoans[current] = {
+          static_cast<LoanIndex>(output.problem.loans.size() - 1), place};
     return static_cast<LoanIndex>(output.problem.loans.size() - 1);
   }
 
@@ -1825,22 +2234,29 @@ private:
       }
     }
     if (storage.root == Root::Symbol) {
-      const MirPlace *mutablePlace = nullptr;
-      for (const MirPlace &other : body.places)
-        if (other.root == MirPlaceRootKind::Symbol &&
-            other.symbol == storage.id && other.access == AccessMode::Mutable)
-          mutablePlace = &other;
-      if (loaned && mutablePlace)
+      const auto &declaration = types.globalStorage(storage.id, hir);
+      if (!declaration)
+        unsupported("a global without declaration facts");
+      if (loaned && (!declaration || declaration->mutableStorage))
         unsupported("a borrow of a mutable global");
-      // It ends with its thread, which nothing `static` may outlive.
-      const auto &threads = hir.threadLocalStorage();
-      const auto owner = std::ranges::find(threads, storage.id,
-                                           &HirThreadLocalStorage::symbol);
-      if (loaned && owner != threads.end()) {
-        const LoanIndex loan = addLoan(at, place, own, exclusive);
-        output.problem.loans[loan].local = true;
-        output.threadLocals.emplace(
-            loan, owner->source ? owner->source->name().lexeme : "");
+      if (loaned) {
+        const LoanIndex loan = addLoan(at, place, own, exclusive && !reserve);
+        if (reserve)
+          *reserve = Reservation{place, loan, own};
+        // LC-8: only an immutable global lends for longer than this body runs.
+        if (!declaration || declaration->mutableStorage)
+          output.problem.loans[loan].local = true;
+        // Even a read-only thread-local declaration ends with its thread.
+        if (!declaration || declaration->threadLocal) {
+          output.problem.loans[loan].local = true;
+          const auto &threads = hir.threadLocalStorage();
+          const auto owner = std::ranges::find(threads, storage.id,
+                                               &HirThreadLocalStorage::symbol);
+          output.threadLocals.emplace(loan,
+                                      owner != threads.end() && owner->source
+                                          ? owner->source->name().lexeme
+                                          : "");
+        }
       }
       return result;
     }
@@ -1969,6 +2385,15 @@ private:
       unsupported("a flow between types with different slots");
   }
 
+  // Nobody can call through a slot that disappeared, so a callable's needs no
+  // more than the others: to live long enough.
+  void hides(Point at, Region region, Region hidden, std::string_view what) {
+    if (isCallable(region))
+      joinCallables(at, region, hidden, SlotKind::Value, what);
+    else
+      flow(at, region, hidden, what);
+  }
+
   // A class value seen as one of its bases. The slots that disappear from
   // the type must outlive `hidden`.
   std::optional<Typed> asBase(Point at, const Typed &object,
@@ -1978,23 +2403,95 @@ private:
       return Typed{.type = target, .regions = object.regions};
     if (object.type.kind != Kind::Class)
       return std::nullopt;
-    const auto owner = program.findClassByType(object.type);
-    if (owner == program.classInstances().end())
-      return std::nullopt;
-    for (std::size_t i = 0; i < owner->bases.size(); ++i) {
-      const std::vector<std::pair<SchemeMember, Typed>> members =
-          types.members(object);
-      for (const auto &[member, inner] : members)
-        if (member.kind == SchemeMember::Kind::Base && member.selection == i)
-          if (auto found = asBase(at, inner, target, hidden, what)) {
-            for (const Region region : object.regions)
-              if (std::find(found->regions.begin(), found->regions.end(),
-                            region) == found->regions.end())
-                flow(at, region, hidden, what);
-            return found;
-          }
-    }
+    // The program can lack an instance of a class that a call only names.
+    const std::vector<std::pair<SchemeMember, Typed>> members =
+        types.members(object);
+    for (const auto &[member, inner] : members)
+      if (member.kind == SchemeMember::Kind::Base)
+        if (auto found = asBase(at, inner, target, hidden, what)) {
+          for (const Region region : object.regions)
+            if (std::find(found->regions.begin(), found->regions.end(),
+                          region) == found->regions.end())
+              hides(at, region, hidden, what);
+          // From here on, its virtual methods can run.
+          meetCreationNeeds(object, at);
+          return found;
+        }
     return std::nullopt;
+  }
+
+  // Whether the body takes the address of an object that it sees as a `type`.
+  // The address has no lifetime that bounds what the object hides.
+  std::optional<std::vector<SemanticType>> addressed;
+  bool addressTaken(const SemanticType &type) {
+    if (!addressed) {
+      addressed.emplace();
+      const auto look = [&](const MirOperand &operand) {
+        if (operand.kind != MirOperandKind::Address)
+          return;
+        if (const MirPlace *place = body.findPlace(operand.place);
+            place && place->type.kind == Kind::Class)
+          addressed->push_back(place->type);
+      };
+      for (const MirBlock &block : body.blocks) {
+        for (const MirInstruction &instruction : block.instructions) {
+          if (instruction.tombstone)
+            continue;
+          std::ranges::for_each(instruction.operands, look);
+          if (instruction.receiver)
+            look(*instruction.receiver);
+        }
+        if (block.terminator.value)
+          look(*block.terminator.value);
+      }
+    }
+    return std::ranges::any_of(*addressed, [&](const SemanticType &one) {
+      return sameShape(one, type);
+    });
+  }
+
+  // Reflection can ask about `Cell<T>` itself. Then the program has that class
+  // too, for a `T` that nothing decided. Without a constructor for it there is
+  // no such object, and nothing runs the initializers of its fields.
+  [[nodiscard]] bool isOpen() const {
+    const MirClassInstance *type =
+        address.kind == MirBodyKind::FieldInitializers
+            ? program.findClassInstance(address.owner)
+            : nullptr;
+    return type && isOpenType(type->type) &&
+           std::ranges::none_of(program.constructorInstances(),
+                                [&](const MirConstructorInstance &made) {
+                                  return made.owner == type->id;
+                                });
+  }
+
+  // A constant in a generic body can be needed before `T` is known, as in
+  // `is_class<Cell<T>>()`. And a concept can be asked about a closure of a body
+  // that is still being analysed, or of a generic body, whose closures only its
+  // instances define. The function that answers is then also in the finished
+  // program. Such a call only names the type. A body that has no place and no
+  // value of one can neither hold nor lend anything of it, so what the type
+  // would hold is no question here.
+  [[nodiscard]] bool onlyNames() const {
+    return !holdsUnknown(body.returnType) &&
+           std::ranges::none_of(body.places,
+                                [this](const MirPlace &place) {
+                                  return holdsUnknown(place.type);
+                                }) &&
+           std::ranges::none_of(body.values, [this](const MirValue &value) {
+             return holdsUnknown(value.info.type);
+           });
+  }
+
+  // Reflection's own values only describe the types that they name.
+  [[nodiscard]] bool holdsUnknown(const SemanticType &type) const {
+    return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||
+           (type.kind == Kind::Lambda && !program.findLambdaForType(type)) ||
+           (!types.describes(type) &&
+            std::ranges::any_of(type.arguments,
+                                [this](const SemanticType &argument) {
+                                  return holdsUnknown(argument);
+                                }));
   }
 
   // Whether `to` allows changes through a reference that `from` only reads.
@@ -2041,6 +2538,17 @@ private:
     const auto text = [](Kind kind) {
       return kind == Kind::StringView || kind == Kind::CString;
     };
+    // A closure with `auto` parameters has one type for each kind of argument.
+    // They hold the same captures.
+    const auto closure = [&](const SemanticType &type) -> const SemanticType & {
+      return type.kind == Kind::Reference ? type.arguments.front() : type;
+    };
+    if (from.type.kind == to.type.kind &&
+        from.regions.size() == to.regions.size() &&
+        types.sameCaptures(closure(from.type), closure(to.type))) {
+      relate(at, {to.type, from.regions}, to, what);
+      return;
+    }
     if (text(from.type.kind) && text(to.type.kind)) {
       relate(at, {to.type, from.regions}, to, what);
       return;
@@ -2051,8 +2559,10 @@ private:
       const SemanticType &target = to.type.arguments.front();
       if (kind == Kind::Reference && !from.regions.empty() &&
           !to.regions.empty()) {
-        if (auto base = asBase(at, types.referent(from), target,
-                               to.regions.front(), what)) {
+        if (auto base =
+                asBase(at, types.referent(from), target,
+                       addressTaken(target) ? staticRegion : to.regions.front(),
+                       what)) {
           Typed seen{.type = to.type, .regions = {from.regions.front()}};
           seen.regions.insert(seen.regions.end(), base->regions.begin(),
                               base->regions.end());
@@ -2112,23 +2622,37 @@ private:
   // `slot` is the type of what the value goes into, where that is known.
   Typed evaluate(const MirOperand &operand, Point at,
                  std::optional<Reservation> *reserve = nullptr,
-                 const SemanticType *slot = nullptr) {
+                 const SemanticType *slot = nullptr,
+                 std::optional<Point> holdUntil = std::nullopt) {
     ++evaluated;
     evaluation = ++evaluations;
     const bool staged = stagedAt < stagedEnd && needsOperandPoint(operand) &&
                         &operand != receiverOperand;
-    Typed value = evaluateFor(operand, staged ? stagedAt : at, reserve, slot);
+    const Point evaluatedAt = staged ? stagedAt++ : at;
+    passedOn = false;
+    const std::size_t before = output.globalAccesses.size();
+    Typed value = evaluateFor(operand, evaluatedAt, reserve, slot);
+    if (usesPlace(operand) && !passedOn &&
+        output.globalAccesses.size() == before)
+      unsupported("an operand whose place is named without an access");
     evaluation = 0;
     owe(value);
-    if (staged) {
-      value = park(std::move(value), stagedAt++, at);
-      owe(value);
-    }
+    const Point until = holdUntil.value_or(at);
+    if (evaluatedAt < until)
+      value = park(std::move(value), evaluatedAt, until);
     return value;
   }
   Typed evaluate(const MirOperand &operand, Point at,
                  const SemanticType &slot) {
     return evaluate(operand, at, nullptr, &slot);
+  }
+
+  // What a loan names was borrowed before, here or by the caller. That borrow
+  // had the access.
+  Typed passOn(std::uint32_t storage, Point at) {
+    use(storage, at);
+    passedOn = true;
+    return storages[storage].typed;
   }
 
   Typed evaluateFor(const MirOperand &operand, Point at,
@@ -2159,8 +2683,10 @@ private:
     case MirOperandKind::Constant:
       return constant(operand.type);
     case MirOperandKind::Address: {
-      const Resolved &place = resolve(operand.place);
-      use(place.storage, at);
+      // Like `&raw const`: whatever is lent as `mut` cannot be looked at, and
+      // what is done through the address is for the unsafe code to answer.
+      const Resolved place = resolve(operand.place);
+      access(at, place, AccessKind::Read, "a read");
       Typed result{.type = operand.type, .regions = place.typed.regions};
       if (operand.type.kind != Kind::RawPointer)
         result.type = SemanticType::rawPointerTo(place.typed.type);
@@ -2183,7 +2709,8 @@ private:
       const Resolved &place = resolve(operand.place);
       access(at, place, AccessKind::Exclusive, "a move");
       const Storage &storage = storages[place.storage];
-      if (place.place.projections.empty() && storage.variable != noVariable)
+      if (place.place.projections.empty() && storage.variable != noVariable &&
+          emptied(operand.place))
         output.problem.variables[storage.variable].moves.push_back(at);
       return place.typed;
     }
@@ -2201,8 +2728,7 @@ private:
     case MirOperandKind::Loan: {
       if (handedOn(operand)) {
         const std::uint32_t storage = loanStorage(operand.loan);
-        use(storage, at);
-        return storages[storage].typed;
+        return passOn(storage, at);
       }
       const MirLoan *loan = body.findLoan(operand.loan);
       AccessMode mode = loan ? loan->access : AccessMode::ReadOnly;
@@ -2217,34 +2743,32 @@ private:
           stepThrough(place);
         return borrow(at, place, mode, reserve);
       }
-      if (loan && loan->entry)
-        if (const MirPlace *source = body.findPlace(loan->source);
-            source && (!source->projections.empty() || isCaptured(*source))) {
-          // A reference inside a parameter, such as an element of a pack, or
-          // one that a closure captured.
-          Resolved place = resolve(loan->source);
-          if (place.typed.type.kind != Kind::Reference) {
-            use(place.storage, at);
-            return place.typed;
-          }
-          stepThrough(place);
-          return borrow(at, place, mode, reserve);
+      if (const MirPlace *source = broughtIn(loan);
+          source && (!source->projections.empty() || isCaptured(*source))) {
+        // A reference inside a parameter, such as an element of a pack, or
+        // one that a closure captured.
+        Resolved place = resolve(source->id);
+        if (place.typed.type.kind != Kind::Reference) {
+          use(place.storage, at);
+          passedOn = true;
+          return place.typed;
         }
+        stepThrough(place);
+        return borrow(at, place, mode, reserve);
+      }
       const std::uint32_t storage = loanStorage(operand.loan);
       if (storages[storage].root == Root::Loan ||
           (returns && storages[storage].typed.type.kind == Kind::Reference)) {
         // The reference is handed on, not borrowed from again. The variable
         // that a return names has ended.
-        use(storage, at);
-        return storages[storage].typed;
+        return passOn(storage, at);
       }
       Resolved place{.storage = storage,
                      .place = {.root = storage},
                      .typed = storages[storage].typed};
       if (place.typed.type.kind != Kind::Reference) {
         // The holder itself is handed on.
-        use(storage, at);
-        return place.typed;
+        return passOn(storage, at);
       }
       stepThrough(place);
       return borrow(at, place, mode, reserve);
@@ -2263,10 +2787,73 @@ private:
     relate(at, value, storages[storage].typed, "a value");
     define(storage, at);
     use(storage, until);
+    // Transport accounts for the incoming value, not the operation's use of
+    // its fresh destination. Keep the latter obligation independent: a missing
+    // pass/assignment must not be justified by this parking flow itself.
+    for (const Region region : storages[storage].typed.regions)
+      if (region < related.size())
+        related[region] = 0;
+    owe(storages[storage].typed);
     return storages[storage].typed;
   }
 
+  // Whether the current instruction takes over the duty to destroy the object.
+  // MIR also moves a temporary that it goes on to borrow and then destroys.
+  bool emptied(MirPlaceId place) {
+    // An `await` takes the result of a finished task. The task's body destroyed
+    // its variables before it finished, so nothing is left to use a borrow.
+    if (!taken) {
+      taken.emplace();
+      for (const MirBlock &block : body.blocks)
+        for (const MirInstruction &instruction : block.instructions)
+          if (!instruction.tombstone &&
+              instruction.intrinsic == IntrinsicKind::AsyncTaskTake)
+            for (const MirOperand &operand : instruction.operands) {
+              const MirInstruction *moved =
+                  operand.kind == MirOperandKind::Move ? &instruction
+                  : operand.kind == MirOperandKind::Value
+                      ? definitionOf(operand.value)
+                      : nullptr;
+              if (moved == &instruction ||
+                  (moved && moved->kind == MirInstructionKind::Move))
+                taken->insert(moved->id);
+            }
+    }
+    if (taken->contains(current))
+      return true;
+    // MIR does not say so of a task's other moves. Nothing may use a variable
+    // after `std::move`, and only one of the two can own the frame.
+    if (const MirPlace *source = body.findPlace(place);
+        source && source->root == MirPlaceRootKind::Binding && explicitMove &&
+        types.isTask(source->type))
+      return true;
+    bool owed = false;
+    for (const MirDropObligation &duty : body.dropObligations) {
+      if (duty.place != place)
+        continue;
+      owed = true;
+      if (!handedOver) {
+        handedOver.emplace();
+        for (const MirBlock &block : body.blocks)
+          for (const MirInstruction &instruction : block.instructions)
+            if (!instruction.tombstone)
+              for (const MirLifecycleEvent &event : instruction.lifecycle)
+                if (event.kind == MirLifecycleEventKind::Move ||
+                    event.kind == MirLifecycleEventKind::Reparent ||
+                    event.kind == MirLifecycleEventKind::TransferOut)
+                  handedOver->emplace(instruction.id, event.source);
+      }
+      if (handedOver->contains({current, duty.id}))
+        return true;
+    }
+    return !owed;
+  }
+  std::optional<std::set<std::pair<MirInstructionId, MirDropObligationId>>>
+      handedOver;
+  std::optional<std::set<MirInstructionId>> taken;
+
   void define(std::uint32_t storage, Point at) {
+    requireBounds(storage, at);
     storages[storage].filled = true;
     begun.emplace_back(storage, at);
     if (storages[storage].variable != noVariable)
@@ -2276,6 +2863,20 @@ private:
   std::vector<std::pair<std::uint32_t, Point>> begun;
   // Where each value is made, also if it borrows nothing.
   std::vector<std::pair<MirValueId, Point>> results;
+
+  // The cleanup of every value that ends here, of the elements that an
+  // operation destroys, and of what a store replaces.
+  void checkDestructions() {
+    for (const MirDropObligation &duty : body.dropObligations)
+      types.checkDestruction(duty.dropType);
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &one : block.instructions) {
+        if (one.elementCleanup)
+          types.checkDestruction(*one.elementCleanup);
+        if (one.replacementCleanup)
+          types.checkDestruction(*one.replacementCleanup);
+      }
+  }
 
   // A place whose object was dropped, or whose storage ended, is not there
   // any more. What the source evaluates before that must not be read or
@@ -2359,6 +2960,7 @@ private:
   void store(MirPlaceId destination, Typed value, Point at, bool replaces,
              std::string_view what) {
     const Resolved target = resolve(destination);
+    filled = true;
     storages[target.storage].filled = true;
     if (replaces) {
       access(at, target, AccessKind::Write, "an assignment");
@@ -2410,8 +3012,16 @@ private:
          types.writingParts(place.typed.type)) {
       Place part = place.place;
       part.projections.insert(part.projections.end(), path.begin(), path.end());
+      // Type-derived writer paths do not carry the location of overlapping
+      // union/payload storage. Widen their whole suffix, preserving the exact
+      // enclosing place rather than inventing disjoint selectors within it.
+      const auto widenAt =
+          std::min(place.widenAt.value_or(place.place.projections.size()),
+                   place.place.projections.size());
+      output.globalAccesses.push_back({at, part, AccessKind::Exclusive,
+                                       place.references, widenAt, current});
       if (storages[place.storage].root == Root::Symbol)
-        return;
+        continue;
       output.problem.accesses.push_back(
           {at, std::move(part), AccessKind::Exclusive, std::nullopt});
       output.accesses.push_back({current, "a destructor"});
@@ -2446,14 +3056,26 @@ private:
         placed.push_back(&operand);
       }
     };
+    // A borrow that can fail ends its block, and the store is in the next one.
+    std::unordered_map<MirBlockId, MirLoanId> waitingIn;
     for (const MirBlock &block : body.blocks) {
       std::unordered_set<MirLoanId> waiting;
+      if (const auto before = waitingIn.find(block.id);
+          before != waitingIn.end())
+        waiting.insert(before->second);
       for (const MirInstruction &instruction : block.instructions) {
         if (instruction.tombstone)
           continue;
         if (instruction.result && *instruction.result < definitions.size())
           definitions[*instruction.result] = &instruction;
         holdResult(instruction);
+        if (instruction.loan &&
+            instruction.kind == MirInstructionKind::ActivateBorrow)
+          activatedLoans.insert(*instruction.loan);
+        else if (instruction.loan &&
+                 instruction.kind != MirInstructionKind::EndBorrow &&
+                 ownLoan(instruction))
+          madeLoans.insert(*instruction.loan);
         if (instruction.loan && *instruction.loan < producers.size() &&
             (instruction.kind == MirInstructionKind::Borrow ||
              instruction.result)) {
@@ -2489,6 +3111,12 @@ private:
           named(operand);
       }
       makesLoan = false;
+      if (block.terminator.invokeInstruction != 0 &&
+          !block.instructions.empty())
+        if (const MirInstruction &last = block.instructions.back();
+            last.id == block.terminator.invokeInstruction && last.loan &&
+            waiting.contains(*last.loan))
+          waitingIn.emplace(block.terminator.target, *last.loan);
       if (block.terminator.value)
         named(*block.terminator.value);
       for (const auto *list :
@@ -2547,7 +3175,7 @@ private:
   std::map<MirLoanId, MirLoanId> dormantLoans;
   void findDormantLoans() {
     for (const MirLoan &assigned : body.loans) {
-      if (!assigned.twoPhase)
+      if (!activatedLoans.contains(assigned.id))
         continue;
       const MirInstruction *made =
           assigned.id < producers.size() ? producers[assigned.id] : nullptr;
@@ -2574,28 +3202,65 @@ private:
     }
   }
 
+  // Whether a value of the type cannot keep a borrow, although it may name a
+  // lifetime, as `list_sentinel<View<a>>` does without a field.
+  [[nodiscard]] bool storesNothing(const SemanticType &type) {
+    if (types.slots(type) == 0)
+      return true;
+    if (type.kind != Kind::Class)
+      return false;
+    // MIR lists only the fields that have something to clean up.
+    const auto &classes = hir.classInstances();
+    const auto found =
+        std::ranges::find(classes, type, &HirClassInstance::type);
+    return found != classes.end() &&
+           found->compilerCapability == CompilerCapabilityTypeKind::None &&
+           found->syntaxKind == CompileTimeSyntaxKind::None &&
+           !found->lifecycleBoundBorrowCarrier &&
+           !found->mutexGuardBorrowCarrier && !found->cOpaqueHandle &&
+           found->fields.empty() && found->bases.empty();
+  }
+
   // A range loop asks for its end right after its iterator, which may borrow
   // the range mutably but has not been used yet. The question may look at
-  // the range if its answer keeps nothing of it.
+  // the range if its answer keeps nothing of it. Its own call can still keep
+  // something, as in a global, so the loop then takes the range back: nothing
+  // else may refer to it any more.
   std::unordered_map<MirInstructionId, MirInstructionId> rangeReads;
-  std::unordered_map<MirInstructionId, LoanIndex> exclusiveLoans;
+  std::unordered_map<MirInstructionId, std::pair<LoanIndex, Resolved>>
+      exclusiveLoans;
+  // By the instruction that stores the loop's end.
+  std::unordered_map<MirInstructionId, MirInstructionId> rangeResumes;
+  void resumeRange(MirInstructionId instruction, Point at) {
+    if (const auto range = rangeResumes.find(instruction);
+        range != rangeResumes.end())
+      if (const auto loan = exclusiveLoans.find(range->second);
+          loan != exclusiveLoans.end()) {
+        const auto [index, place] = loan->second;
+        access(at, place, AccessKind::Exclusive, "a loop over the range",
+               index);
+      }
+  }
   void findRangeReads() {
     if (body.rangeIterations.empty())
       return;
     std::unordered_map<MirPlaceId, const MirInstruction *> stored;
+    std::unordered_map<MirPlaceId, MirInstructionId> stores;
     for (const MirBlock &block : body.blocks)
       for (const MirInstruction &instruction : block.instructions)
         if (!instruction.tombstone && instruction.destination &&
             instruction.kind == MirInstructionKind::Initialize &&
             instruction.operands.size() == 1 &&
-            instruction.operands.front().kind == MirOperandKind::Value)
+            instruction.operands.front().kind == MirOperandKind::Value) {
           stored.emplace(*instruction.destination,
                          definitionOf(instruction.operands.front().value));
+          stores.emplace(*instruction.destination, instruction.id);
+        }
     for (const MirRangeIteration &range : body.rangeIterations) {
       const auto begin = stored.find(range.iterator);
       const auto end = stored.find(range.sentinel);
       if (begin == stored.end() || end == stored.end() || !begin->second ||
-          !end->second || types.slots(range.sentinelType) != 0 ||
+          !end->second || !storesNothing(range.sentinelType) ||
           end->second->kind != MirInstructionKind::Call ||
           !end->second->receiver)
         continue;
@@ -2604,6 +3269,7 @@ private:
         if (const MirInstruction *input =
                 definitionOf(end->second->receiver->value))
           reads = input->id;
+      rangeResumes.emplace(stores.at(range.sentinel), begin->second->id);
       rangeReads.emplace(reads, begin->second->id);
       // A stable staged receiver takes its borrow at the call itself.
       rangeReads.emplace(end->second->id, begin->second->id);
@@ -2786,6 +3452,10 @@ private:
   }
 
   std::vector<Region> positions;
+  // What says which lifetimes the names in the body are.
+  const SignatureShape *naming = nullptr;
+  // An initializer outside of a function can only name `static`.
+  static inline const SignatureShape withoutNames;
 
   void enterSignature() {
     SchemeOwner scheme;
@@ -2846,11 +3516,18 @@ private:
       break;
     }
     case MirBodyKind::FieldInitializers:
-      enterObject(ownerType(address.owner));
+      enterInitializers(ownerType(address.owner));
+      return;
+    case MirBodyKind::ThreadLocalInitializer:
+      // What it returns becomes the variable's, as with any global.
+      declaredResult = ofGlobal(body.returnType);
+      hasResult = !declaredResult.regions.empty();
+      naming = &withoutNames;
+      return;
+    case MirBodyKind::Module:
+      naming = &withoutNames;
       return;
     case MirBodyKind::StaticFieldInitializers:
-    case MirBodyKind::Module:
-    case MirBodyKind::ThreadLocalInitializer:
     case MirBodyKind::HostedStartup:
       return;
     case MirBodyKind::Lambda: {
@@ -2868,18 +3545,36 @@ private:
                                   parameters ? *parameters : noTypes, result);
     if (!shape)
       return;
-    output.signature = shape;
+    output.signature = naming = shape;
     for (std::size_t i = 0; i < shape->unwritten.size(); ++i) {
       positions.push_back(callerRegion());
       output.positionOf.emplace(positions.back(), i);
     }
+    assumeCreationNeeds(*shape);
     const auto region = [&](Region number) {
       return number == staticRegion || number == boundRegion
                  ? number
                  : positions[number - 1];
     };
     for (const auto &[longer, shorter] : shape->declared)
-      output.problem.known.emplace_back(region(longer), region(shorter));
+      if (region(longer) != boundRegion && region(shorter) != boundRegion)
+        output.problem.known.emplace_back(region(longer), region(shorter));
+
+    const auto inputSlots = [&](const Typed &declared) {
+      if (declared.regions.empty())
+        return;
+      const auto &layout = types.layout(declared.type);
+      for (std::size_t i = 0; i < declared.regions.size(); ++i)
+        if (layout.variance[i] != RegionVariance::Covariant)
+          if (const auto position = output.positionOf.find(declared.regions[i]);
+              position != output.positionOf.end())
+            output.globalOutputSlots[declared.regions[i]].emplace(
+                RegionGlobalOutput::Kind::MutableInput, position->second);
+    };
+    for (const auto &parameter : shape->parameters)
+      inputSlots(renamed(parameter, positions));
+    if (shape->receiver)
+      inputSlots(renamed(*shape->receiver, positions));
 
     if (shape->receiver) {
       if (const MirFunctionInstance *function =
@@ -2922,6 +3617,7 @@ private:
       if ((*bindings)[i] == 0)
         continue;
       bindingTypes[(*bindings)[i]] = declared.type;
+      parameterBindings.insert((*bindings)[i]);
       entries.emplace_back(
           addStorage(Root::Binding, (*bindings)[i], declared.type, false),
           declared);
@@ -2931,9 +3627,25 @@ private:
       // that only `return` needs is told apart from one a store needs.
       declaredResult = renamed(*shape->result, positions);
       hasResult = true;
+      // The body returns what an `await` of its task gives. The task's own
+      // lifetime is only for its callers: all that the call was given.
+      if (body.async) {
+        if (declaredResult.type.arguments.size() != 1)
+          return unsupported("a task without a result type");
+        declaredResult = types.argument(declaredResult, 0);
+      }
+      const auto resultSlot = [&](Region target, Region original) {
+        if (const auto position = output.positionOf.find(original);
+            position != output.positionOf.end())
+          output.globalOutputSlots[target].emplace(
+              RegionGlobalOutput::Kind::Result, position->second);
+      };
       // The callers of a closure provide what its result needs, too.
-      if (closure)
+      if (closure) {
+        for (const Region region : declaredResult.regions)
+          resultSlot(region, region);
         return;
+      }
       const TypeLayout layout = types.layout(declaredResult.type);
       for (std::size_t i = 0; i < declaredResult.regions.size(); ++i) {
         Region &region = declaredResult.regions[i];
@@ -2941,8 +3653,10 @@ private:
         // occurs, so its relations are inferred.
         if (region == boundRegion ||
             (region != staticRegion &&
-             output.positionOf.at(region) >= shape->names.size()))
+             output.positionOf.at(region) >= shape->names.size())) {
+          resultSlot(region, region);
           continue;
+        }
         const Region copy = callerRegion();
         output.resultSlots.emplace(copy, i);
         if (region == staticRegion)
@@ -2951,12 +3665,14 @@ private:
           output.problem.known.emplace_back(region, copy);
         if (layout.variance[i] != RegionVariance::Covariant)
           output.problem.known.emplace_back(copy, region);
+        resultSlot(copy, region);
         region = copy;
       }
     }
   }
   // Storage that starts with a caller's value.
   std::vector<std::pair<std::uint32_t, Typed>> entries;
+  std::unordered_set<HirBindingId> parameterBindings;
 
   void enterReceiver(const Typed &declared) {
     Typed receiver = declared;
@@ -2974,10 +3690,47 @@ private:
     if (!type)
       return unsupported("a body without its instance");
     Typed object{.type = *type};
-    for (std::size_t i = types.slots(*type); i > 0; --i)
+    Typed numbered{.type = *type};
+    for (std::size_t i = types.slots(*type); i > 0; --i) {
       object.regions.push_back(callerRegion());
+      numbered.regions.push_back(static_cast<Region>(object.regions.size()));
+    }
+    assumeCreationNeeds({numbered}, object.regions);
     enterReceiver(object);
   }
+
+  // Every constructor runs them, for any lifetimes of the class. Nobody could
+  // provide a relation that the class doesn't state.
+  void enterInitializers(const SemanticType *type) {
+    const MirClassInstance *instance = program.findClassInstance(address.owner);
+    const SignatureShape *shape =
+        type && instance
+            ? types.signature({SchemeOwner::Kind::Class, instance->declaration},
+                              address.kind, address.owner, type, {}, {},
+                              nullptr)
+            : nullptr;
+    if (!shape || !shape->receiver)
+      return enterObject(type);
+    naming = shape;
+    for (std::size_t i = 0; i < shape->unwritten.size(); ++i)
+      positions.push_back(callerRegion());
+    assumeCreationNeeds(*shape);
+    // The body names each field as a variable of its own, which has the
+    // lifetimes that the class gives the field.
+    // An initializer that a macro wrote can have variables besides.
+    const auto known = std::ranges::find(hir.classInstances(), address.owner,
+                                         &HirClassInstance::id);
+    if (known == hir.classInstances().end())
+      return unsupported("a body without its instance");
+    for (const HirBinding &binding : source->bindings)
+      if (binding.variable &&
+          std::ranges::find(known->fields, binding.id,
+                            &HirClassField::binding) != known->fields.end())
+        fields.emplace(binding.id,
+                       types.field(*shape->receiver, binding.info.symbol));
+    enterReceiver(renamed(*shape->receiver, positions));
+  }
+  std::unordered_map<HirBindingId, Typed> fields;
 
   void enterBody(Point at) {
     for (const auto &[storage, value] : entries) {
@@ -2988,21 +3741,29 @@ private:
       return;
     // A field that keeps a parameter's own reference has no store: the
     // parameter's loan names the field, and at most a read whose result is
-    // unused marks where the initializer runs.
+    // unused marks where the initializer runs. For an enum without a copy it is
+    // the address of that initializer's argument. The field has its borrow
+    // from there on.
     std::unordered_set<MirInstructionId> taken;
     for (const MirLoan &loan : body.loans) {
-      const MirPlace *source = body.findPlace(loan.source);
-      if (!loan.entry || loan.storedField == 0 || !source ||
+      const MirPlace *source = broughtIn(&loan);
+      if (loan.storedField == 0 || !source ||
           source->type.kind != Kind::Reference)
         continue;
       const MirInstruction *mark = nullptr;
       for (const MirBlock &block : body.blocks)
         for (const MirInstruction &instruction : block.instructions) {
+          const bool address = instruction.operation == MirOperation::AddressOf;
           if (mark || instruction.tombstone ||
-              instruction.kind != MirInstructionKind::Load ||
               instruction.operands.size() != 1 ||
-              instruction.operands.front().kind != MirOperandKind::Copy ||
               taken.contains(instruction.id))
+            continue;
+          if (address ? instruction.operands.front().kind !=
+                                MirOperandKind::Address ||
+                            !fills(loan, instruction.hirValue)
+                      : instruction.kind != MirInstructionKind::Load ||
+                            instruction.operands.front().kind !=
+                                MirOperandKind::Copy)
             continue;
           const MirPlace *read =
               body.findPlace(instruction.operands.front().place);
@@ -3022,12 +3783,54 @@ private:
   }
   std::unordered_map<MirInstructionId, MirLoanId> storedAfter;
 
+  // Lowering notes on the loan which field the constructor fills with it. The
+  // constructor's own list has to say the same, so that a borrow never counts
+  // as kept by another field than the one that keeps it. A mutable reference
+  // moves from its parameter into the field without an instruction; then the
+  // argument has to name that parameter.
+  [[nodiscard]] bool names(HirValueId id, SymbolId symbol) const {
+    const HirValue *const value = source ? source->findValue(id) : nullptr;
+    // Only the object at the start of the place counts: an index, or another
+    // operand, can name a parameter that the field does not borrow from.
+    return value && symbol != 0 &&
+           (value->symbol == symbol ||
+            (!value->operands.empty() &&
+             names(value->operands.front(), symbol)));
+  }
+
+  [[nodiscard]] bool fills(const MirLoan &loan,
+                           std::optional<HirValueId> argument = {}) const {
+    SymbolId parameter = 0;
+    if (const MirPlace *from = body.findPlace(loan.source);
+        source && from && from->root == MirPlaceRootKind::Binding)
+      if (const auto binding = std::ranges::find(
+              source->bindings, from->binding, &HirBinding::id);
+          binding != source->bindings.end())
+        parameter = binding->info.symbol;
+    const MirConstructorInstance *constructor =
+        program.findConstructorInstance(address.owner);
+    return constructor &&
+           std::ranges::any_of(
+               constructor->initializers,
+               [&](const MirConstructorInitializer &one) {
+                 return one.kind == ConstructorInitializerTargetKind::Field &&
+                        one.storesReference && one.field == loan.storedField &&
+                        one.arguments.size() == 1 &&
+                        (argument ? one.arguments.front() == *argument
+                                  : names(one.arguments.front(), parameter));
+               });
+  }
+
   static constexpr std::string_view fieldWithoutObject =
       "a field initializer without its object";
+  static constexpr std::string_view anotherField =
+      "a borrow kept in a field that its initializer does not name";
   void storeParameter(const MirLoan &loan, Point at) {
     const auto receiver = storageIndex.find({Root::This, 0});
     if (receiver == storageIndex.end())
       return unsupported(std::string(fieldWithoutObject));
+    if (!fills(loan))
+      return unsupported(std::string(anotherField));
     const Typed field = types.field(
         types.referent(storages[receiver->second].typed), loan.storedField);
     if (field.type.kind != Kind::Reference)
@@ -3073,8 +3876,7 @@ private:
         endStorage(storage->second, at);
     // A temporary ends wherever the full expression that made it does: also
     // where a `?` leaves it early, and not with one that a macro runs inside
-    // it. The initializers of fields and globals have no full expression in
-    // MIR, so a temporary there has no known end yet.
+    // it.
     for (const auto &[made, storage] : temporaries) {
       if (!storages[storage].borrowed)
         continue;
@@ -3102,8 +3904,10 @@ private:
     if (body.kind == MirBodyKind::Constructor)
       checkInitializers();
     decideCallables();
+    checkRestored();
     checkRegained();
     checkEnded();
+    checkDestructions();
     retireLoans();
     findElementSource();
     // Until it is activated, a reserved borrow counts as a read-only one.
@@ -3133,6 +3937,17 @@ private:
         unsupported("the end of a borrowed value that nothing makes");
         break;
       }
+  }
+
+  [[nodiscard]] bool computedWhileCompiling(MirInstructionId store) const {
+    return body.kind == MirBodyKind::Module &&
+           std::ranges::any_of(
+               program.programInitializationPlan().steps,
+               [&](const auto &step) {
+                 return step.storageInitialization == store &&
+                        step.dataInitialization !=
+                            MirProgramDataInitializationKind::None;
+               });
   }
 
   // MIR leaves some initializers out: it has the record, and no instruction
@@ -3172,10 +3987,24 @@ private:
             std::optional<Reservation> *reserve,
             const std::vector<SemanticType> *parameters = nullptr) {
     std::vector<Typed> result;
+    if (stagedEnd >= at) {
+      unsupported("an invocation without a preceding operand boundary");
+    }
+    // Continue generating conservative facts after reporting malformed phase
+    // evidence; consumers must not admit a body with that unsupported reason.
+    const Point prepared = std::min(stagedEnd, at);
     const auto add = [&](const MirOperand &operand,
                          std::optional<Reservation> *reserved,
                          const SemanticType *slot) {
-      result.push_back(evaluate(operand, at, reserved, slot));
+      const Point actual = stagedAt < stagedEnd && usesPlace(operand) &&
+                                   &operand != receiverOperand
+                               ? stagedAt
+                               : prepared;
+      argumentPreparations.emplace(&operand,
+                                   OperandPreparation{actual, evaluations + 1});
+      // Park once, from the actual operand point through invocation. Value
+      // operands (including CallInput) can activate at preparation too.
+      result.push_back(evaluate(operand, prepared, reserved, slot, at));
     };
     if (instruction.receiver)
       add(*instruction.receiver, reserve, nullptr);
@@ -3193,14 +4022,26 @@ private:
       return;
     const RegionRelations *const row =
         program.regionRelations({.kind = key.first, .owner = key.second});
-    if (row && row->determined)
-      if (auto needs = regionRelationsForCall(row, numbering(shape),
-                                              shape.unwritten.size())) {
+    if (row && row->determined) {
+      auto needs =
+          regionRelationsForCall(row, numbering(shape), shape.unwritten.size());
+      // A compiled interface writes out what its source left to elision. That
+      // only says which relations a body may leave to its callers, and this
+      // one left none. Everything else has to agree, number for number.
+      for (const bool unwritten : {true, false})
+        if (!needs && row->pairs.empty() && !row->lends) {
+          SignatureShape other = shape;
+          other.unwritten.assign(shape.unwritten.size(), unwritten);
+          needs = regionRelationsForCall(row, numbering(other),
+                                         shape.unwritten.size());
+        }
+      if (needs) {
         recorded.insert_or_assign(key, std::move(*needs));
         if (row->lends)
           recordedLending.insert(key);
         return;
       }
+    }
     unsupported(std::string(missingCalleeBody));
     output.missingNeeds.insert_or_assign(key, shape.everyNeed());
   }
@@ -3220,6 +4061,29 @@ private:
     return lending.contains(callee) || recordedLending.contains(callee);
   }
 
+  // Whether a lifetime of the signature is only that of references which the
+  // receiver, the parameters and the result are. No value that the body gets
+  // stores something with that lifetime, so the body has no place to keep what
+  // outlives it.
+  static bool isOwnBorrow(const SignatureShape &shape, Region number) {
+    std::size_t places = 0;
+    std::size_t borrows = 0;
+    const auto count = [&](const Typed &value) {
+      places +=
+          static_cast<std::size_t>(std::ranges::count(value.regions, number));
+      borrows += static_cast<std::size_t>(value.type.kind == Kind::Reference &&
+                                          !value.regions.empty() &&
+                                          value.regions.front() == number);
+    };
+    if (shape.receiver)
+      count(*shape.receiver);
+    for (const Typed &parameter : shape.parameters)
+      count(parameter);
+    if (shape.result)
+      count(*shape.result);
+    return places != 0 && places == borrows;
+  }
+
   // Fresh lifetimes for one call, with what the callee requires of them.
   std::vector<Region> applySignature(const SignatureShape &shape,
                                      std::pair<MirBodyKind, std::size_t> callee,
@@ -3229,10 +4093,35 @@ private:
       positions.push_back(temporaryRegion());
       output.callPositions.emplace(positions.back(), i);
     }
-    const InferredRelations *const needs = needsOf(callee);
-    for (const Region number : shape.generic)
-      if (!isNeeded(needs, number))
-        leaveUndecided(positions[number - 1]);
+    const auto need = [&](Region longer, Region shorter) {
+      if (longer == staticRegion || shorter == staticRegion)
+        needed.insert(needed.end(), {longer, shorter});
+      else
+        neededPairs.emplace_back(longer, shorter);
+    };
+    const InferredRelations *needs = needsOf(callee);
+    // They have the numbers of this shape, or they are about something else.
+    if (needs && std::ranges::any_of(*needs, [&](const auto &need) {
+          return need.first >= positions.size() ||
+                 (need.second != staticSlotPosition &&
+                  need.second >= positions.size());
+        })) {
+      unsupported(std::string(internalErrorReason) +
+                  "needs of a callee about lifetimes that it does not have");
+      needs = nullptr;
+    }
+    CallableGroup group;
+    for (const Region number : shape.generic) {
+      group.all.push_back(positions[number - 1]);
+      if (isNeeded(needs, number)) {
+        if (!types.alsoForAny(callee))
+          continue;
+        group.needed.push_back(positions[number - 1]);
+      }
+      leaveUndecided(positions[number - 1]);
+    }
+    if (!group.needed.empty())
+      groups.push_back(std::move(group));
     const auto region = [&](Region number) {
       return number == staticRegion || number == boundRegion
                  ? number
@@ -3242,14 +4131,54 @@ private:
       if (isCallable(region(longer)) || isCallable(region(shorter)))
         joinCallables(at, region(longer), region(shorter), SlotKind::Value,
                       "a relation the callee declares");
-      else
+      else {
+        if (longer != staticRegion && isOwnBorrow(shape, shorter))
+          ownBorrows.insert(output.problem.flows.size());
+        else
+          need(region(longer), region(shorter));
         flow(at, region(longer), region(shorter),
              "a relation the callee declares");
+      }
     if (needs)
-      for (const auto &[longer, shorter] : *needs)
-        flow(at, positions[longer],
-             shorter == staticSlotPosition ? staticRegion : positions[shorter],
-             "a store in the callee");
+      for (const auto &[longer, shorter] : *needs) {
+        const Region other =
+            shorter == staticSlotPosition ? staticRegion : positions[shorter];
+        // One of a group. Where all of it is for any lifetime, the callee was
+        // judged without this need.
+        if (isCallable(positions[longer]) || isCallable(other)) {
+          joinCallables(at, positions[longer], other, SlotKind::Value,
+                        "a store in the callee");
+          if (positions[longer] != other)
+            callableFlows.back().need = true;
+          continue;
+        }
+        need(positions[longer], other);
+        flow(at, positions[longer], other, "a store in the callee");
+      }
+    // Where the callable is for any lifetime, so is this argument.
+    for (const auto &[longer, shorter] : shape.askedOfCall)
+      if (isCallable(region(longer)) || isCallable(region(shorter))) {
+        joinCallables(at, region(longer), region(shorter), SlotKind::Value,
+                      "an argument");
+        callableFlows.back().need = true;
+      } else {
+        need(region(longer), region(shorter));
+        flow(at, region(longer), region(shorter), "an argument");
+      }
+    // The callee takes the needs of the types in its signature as met.
+    const auto keep = [&](const Typed &value) {
+      meetCreationNeeds(renamed(value, positions), at);
+      std::vector<Region> &kept = callValues.emplace_back();
+      for (const Region number : value.regions)
+        kept.push_back(region(number));
+    };
+    if (shape.receiver)
+      keep(*shape.receiver);
+    for (const Typed &parameter : shape.parameters)
+      keep(parameter);
+    if (shape.result)
+      keep(*shape.result);
+    output.callSlots.push_back({current, at, callee, positions});
     return positions;
   }
 
@@ -3257,18 +4186,19 @@ private:
   // the target needs beyond the types would be lost. This has to be decided
   // where the callable is made: no borrow passes there, and its calls can be
   // out of sight.
-  // `callable` is the signature it gets.
+  // `callable` is the signature it gets. C calls with what is `written` there.
   // The slots of the signature that the callable gets, unless it could not be
   // made.
   std::optional<std::vector<Region>>
   convert(const SignatureShape *signature,
           std::pair<MirBodyKind, std::size_t> key, const SemanticType &callable,
-          Point at) {
+          Point at, bool written = false) {
     if (!signature)
       return std::nullopt;
     const InferredRelations *const needs = needsOf(key);
     showNeeds(*signature, {});
-    const SignatureShape *const promised = types.callable(callable);
+    const SignatureShape *const promised =
+        written ? types.writtenCallable(callable) : types.callable(callable);
     if (!promised) {
       unsupported("a conversion to a callable without its signature");
       return std::nullopt;
@@ -3289,7 +4219,7 @@ private:
         return staticRegion;
       Region &region = chosen[number - 1];
       if (region == boundRegion)
-        region = temporaryRegion();
+        needed.push_back(region = temporaryRegion());
       return region;
     };
     for (const auto &[longer, shorter] : found.needs)
@@ -3310,7 +4240,8 @@ private:
 
   std::optional<std::vector<Region>>
   convertFunction(const MirFunctionInstance *target,
-                  const SemanticType &callable, Point at) {
+                  const SemanticType &callable, Point at,
+                  bool written = false) {
     if (!target) {
       unsupported("a conversion without its function");
       return std::nullopt;
@@ -3322,11 +4253,17 @@ private:
         MirBodyKind::Function, target->id, owner ? &owner->type : nullptr,
         target->typeArguments, target->parameterTypes, &target->returnType);
     // The declaration of an `extern` function is all there is.
+    if (const auto kind = wrappedRestoration(*target);
+        kind && (*kind == IntrinsicKind::None ||
+                 replaceable(*kind, target->returnType))) {
+      unsupported(std::string(replacedInside));
+      return std::nullopt;
+    }
     if (signature && target->linkage == LanguageLinkage::Gti)
       needBody(target->definitionKind == MirDefinitionKind::Source,
                target->body, *signature, {MirBodyKind::Function, target->id});
-    return convert(signature, {MirBodyKind::Function, target->id}, callable,
-                   at);
+    return convert(signature, {MirBodyKind::Function, target->id}, callable, at,
+                   written);
   }
 
   std::optional<std::vector<Region>>
@@ -3347,8 +4284,8 @@ private:
     const MirLoan *made =
         instruction.loan ? body.findLoan(*instruction.loan) : nullptr;
     std::optional<Reservation> reservation;
-    const bool twoPhase =
-        made && (made->twoPhase || dormantLoans.contains(made->id));
+    const bool twoPhase = made && (activatedLoans.contains(made->id) ||
+                                   dormantLoans.contains(made->id));
     const MirFunctionInstance *callee =
         instruction.functionTarget
             ? program.findFunctionInstance(*instruction.functionTarget)
@@ -3365,12 +4302,21 @@ private:
       return;
     }
     if (!callee) {
-      if (!borrowsNothing(values, instruction))
+      if (borrowsNothing(values, instruction))
+        return;
+      if (instruction.nativeCalleeType)
+        callNative(instruction, values, at);
+      else
         unsupported("a call through a callable");
       return;
     }
-    if (callee->async) {
-      unsupported("a call of an async function");
+    if (const auto kind = wrappedRestoration(*callee);
+        kind && (*kind == IntrinsicKind::None ||
+                 replaceable(*kind, callee->returnType))) {
+      if (*kind == IntrinsicKind::None)
+        unsupported(std::string(replacedInside));
+      else
+        intrinsic(instruction, std::move(values), at, *kind);
       return;
     }
     const MirClassInstance *owner =
@@ -3403,6 +4349,42 @@ private:
         loanReservations.insert_or_assign(*instruction.loan, *reservation);
   }
 
+  // The type of a pointer to a C function has a signature, and nothing becomes
+  // such a pointer that needs more than it says (`convertFunction`).
+  static SemanticType nativeSignature(const SemanticType &type) {
+    const auto parameters = type.nativeFunctionParameterTypes();
+    const SemanticType *const result = type.nativeFunctionReturnType();
+    return SemanticType::functionSignature(
+        result ? *result : SemanticType(Kind::Unknown),
+        {parameters.begin(), parameters.end()}, ReceiverMutability::ReadOnly);
+  }
+
+  void callNative(const MirInstruction &instruction,
+                  const std::vector<Typed> &values, Point at) {
+    const SignatureShape *const shape =
+        types.writtenCallable(nativeSignature(*instruction.nativeCalleeType));
+    if (!shape)
+      return unsupported("a call through a callable without its signature");
+    const std::size_t first = instruction.receiver ? 1 : 0;
+    if (values.size() != first + shape->parameters.size())
+      return unsupported("a call with a different number of arguments");
+    std::vector<Region> positions;
+    for (std::size_t i = 0; i < shape->unwritten.size(); ++i)
+      positions.push_back(temporaryRegion());
+    const auto region = [&](Region number) {
+      return number == staticRegion || number == boundRegion
+                 ? number
+                 : positions[number - 1];
+    };
+    for (const auto &[longer, shorter] : shape->declared)
+      flow(at, region(longer), region(shorter), "what the signature says");
+    for (std::size_t i = 0; i < shape->parameters.size(); ++i)
+      pass(at, renamed(shape->parameters[i], positions), values[first + i],
+           instruction.operands[i]);
+    if (instruction.result && shape->result)
+      finishResult(instruction, renamed(*shape->result, positions), at);
+  }
+
   // A call of a closure names the function it runs, so it is a call of that
   // function with the closure as its receiver.
   void callClosure(const MirInstruction &instruction,
@@ -3411,8 +4393,6 @@ private:
         program.findLambda(*instruction.lambdaTarget);
     if (!callee || !instruction.receiver)
       return unsupported("a call of a closure without its definition");
-    if (callee->async)
-      return unsupported("a call of an async function");
     const SignatureShape *signature = types.signature(*callee);
     if (!signature)
       return;
@@ -3424,20 +4404,56 @@ private:
   // A consuming method may return what its object borrows through a `mut`
   // reference. The caller destroys the object afterwards, as the type that it
   // has there, so such a reference is still in use if a destructor may use it.
-  void consume(const MirOperand &receiver, const Typed &declared, Point at) {
+  void consume(const MirInstruction &call, const Typed &declared, Point at) {
+    const MirOperand &receiver = *call.receiver;
     std::optional<Resolved> object = holderPlace(receiver);
     if (!object)
       return unsupported("a consumed object without a place");
     if (!types.destroys(object->typed.type))
       return;
+    if (endsReceiver(call))
+      consumed = *object;
     if (!stepToBase(*object, declared.type))
       return unsupported("a consumed object of another type");
+    const auto *prepared = preparedOperand(receiver, at);
+    if (!prepared)
+      return;
     const std::size_t before = output.problem.loans.size();
-    keepBorrowed(*object, declared, at);
+    const auto previousEvaluation = evaluation;
+    evaluation = prepared->evaluation;
+    use(object->storage, prepared->at);
+    keepBorrowed(*object, declared, prepared->at, at);
+    evaluation = previousEvaluation;
     if (output.problem.loans.size() != before &&
-        storages[object->storage].root != Root::This &&
+        storages[object->storage].root != Root::This && !consumed &&
         !destroyed(object->storage))
       unsupported("a consumed object whose end is not known");
+  }
+  // Whether the call takes over the end of its object. No instruction of the
+  // caller or of the method says so: what is left of the object is destroyed
+  // when the call is done.
+  bool endsReceiver(const MirInstruction &call) const {
+    if (call.receiver->kind != MirOperandKind::Value)
+      return false;
+    const MirInstruction *const input = definitionOf(call.receiver->value);
+    if (!input || input->kind != MirInstructionKind::CallInput ||
+        !input->destination)
+      return false;
+    return std::ranges::any_of(
+        call.lifecycle, [&](const MirLifecycleEvent &event) {
+          if (event.kind != MirLifecycleEventKind::TransferOut)
+            return false;
+          const MirDropObligation *duty = body.findDropObligation(event.source);
+          return duty && duty->place == *input->destination;
+        });
+  }
+  std::optional<Resolved> consumed;
+  void end(const Resolved &place, Point at) {
+    dropped.push_back(place.storage);
+    access(at, place, AccessKind::End, "the end of its value");
+    meetCreationNeeds(place.typed, at);
+    if (types.destroys(place.typed.type))
+      destroyPart(place, at);
   }
   bool stepToBase(Resolved &object, const SemanticType &target) {
     if (sameShape(object.typed.type, target))
@@ -3457,7 +4473,10 @@ private:
   }
   // Borrows what each `mut` reference in the object refers to, for as long as
   // something with that reference's lifetime is needed.
-  void keepBorrowed(const Resolved &object, const Typed &declared, Point at) {
+  // A union member becomes an ordinary part here. Next to a path that says
+  // `UnionMember`, that counts as the same memory, so it errs to a refusal.
+  void keepBorrowed(const Resolved &object, const Typed &declared, Point at,
+                    Point invocation) {
     if (declared.regions.empty())
       return;
     if (declared.type.kind == Kind::Reference) {
@@ -3465,22 +4484,40 @@ private:
         return;
       Resolved target = object;
       stepThrough(target);
+      // The argument loan starts during preparation. The callee's renamed
+      // region exists only at invocation, so carry the loan across the
+      // boundary in its own live variable before relating it to the result.
       const Region own = temporaryRegion();
+      output.problem.regions[own].variable =
+          static_cast<VariableIndex>(output.problem.variables.size());
+      output.problem.variables.push_back(
+          {.regions = {own}, .uses = {invocation}, .definitions = {at}});
       addLoan(at, target, own, true);
-      flow(at, own, declared.regions.front(), "a borrow through it");
+      flow(invocation, own, declared.regions.front(), "a borrow through it");
       return;
     }
     if (declared.type.kind == Kind::TypePack)
       return unsupported("a consumed object with a pack");
     if (declared.type.kind != Kind::Class)
       return;
-    for (const auto &[member, inner] : types.members(declared)) {
+    // Resolve the projection in the caller's storage. The signature's
+    // renamed lifetimes only begin at invocation, after preparation.
+    const auto actual = types.members(object.typed);
+    const auto formal = types.members(declared);
+    if (actual.size() != formal.size())
+      return unsupported("a consumed object with different members");
+    for (std::size_t i = 0; i < formal.size(); ++i) {
+      const auto &[member, inner] = formal[i];
+      if (actual[i].first.kind != member.kind ||
+          actual[i].first.selection != member.selection ||
+          !sameShape(actual[i].second.type, inner.type))
+        return unsupported("a consumed object with a different member");
       Resolved part = object;
-      part.typed = inner;
+      part.typed = actual[i].second;
       part.place.projections.push_back(member.kind == SchemeMember::Kind::Base
                                            ? basePart(member.selection)
                                            : fieldPart(member.selection));
-      keepBorrowed(part, inner, at);
+      keepBorrowed(part, inner, at, invocation);
     }
   }
   std::optional<std::unordered_set<std::uint32_t>> destroyedStorages;
@@ -3498,6 +4535,51 @@ private:
     return destroyedStorages->contains(storage);
   }
 
+  // A call through a callable chooses the lifetimes that the signature leaves
+  // open, so the callable itself does not get what this call is given. It does
+  // where its signature names a lifetime from outside.
+  void chooseSlots(const SignatureShape &signature, Typed &receiver, Point at) {
+    std::unordered_map<Region, Region> open;
+    for (const std::size_t slot : signature.chosenSlots) {
+      Region &region = receiver.regions[slot];
+      if (isCallable(region))
+        continue;
+      const auto [known, added] = open.try_emplace(region, staticRegion);
+      if (added) {
+        known->second = temporaryRegion();
+        leaveUndecided(known->second);
+        joinCallables(at, known->second, region, SlotKind::FixedCallable,
+                      "a call through a callable");
+        callableFlows.back().chosen = true;
+      }
+      region = known->second;
+    }
+  }
+
+  // The signature of a virtual method has the callables in its object for any
+  // lifetime, because a call through a base sees nothing else of them. What the
+  // bodies need is met where the object was made (`created`), so an object of
+  // the class itself can keep callables for one lifetime. It cannot where the
+  // method takes or gives a callable too: that could be one of the object's.
+  void keepAsCreated(const SignatureShape &signature, Typed &receiver,
+                     const Typed &given,
+                     std::pair<MirBodyKind, std::size_t> callee, Point at) {
+    const auto bound = [](const Typed &value) {
+      return std::ranges::find(value.regions, boundRegion) !=
+             value.regions.end();
+    };
+    if (!types.dispatches(callee.first, callee.second) || !bound(receiver) ||
+        !sameShape(given.type, receiver.type) ||
+        given.regions.size() != receiver.regions.size() ||
+        std::ranges::any_of(signature.parameters, bound) ||
+        (signature.result && bound(*signature.result)))
+      return;
+    for (std::size_t i = 0; i < receiver.regions.size(); ++i)
+      if (receiver.regions[i] == boundRegion)
+        receiver.regions[i] = given.regions[i];
+    meetCreationNeeds(receiver, at);
+  }
+
   // Passes the values and takes the result. False if there is none.
   bool applyCall(const MirInstruction &instruction,
                  const std::vector<Typed> &values,
@@ -3505,14 +4587,18 @@ private:
                  std::pair<MirBodyKind, std::size_t> callee,
                  const SemanticType &returned, Point at) {
     const std::vector<Region> positions = applySignature(signature, callee, at);
-    showNeeds(signature, callee.first == MirBodyKind::Function
-                             ? writeCall(instruction, signature, positions, at)
-                             : std::unordered_set<Region>{});
+    showNeeds(signature,
+              callee.first == MirBodyKind::Function
+                  ? writeCall(instruction, signature, positions, at)
+                  : std::unordered_set<Region>{},
+              positions);
     std::size_t next = 0;
     if (instruction.receiver) {
       if (signature.receiver) {
         const auto before = callableFlows.size();
-        const Typed receiver = renamed(*signature.receiver, positions);
+        Typed receiver = renamed(*signature.receiver, positions);
+        keepAsCreated(signature, receiver, values[0], callee, at);
+        chooseSlots(signature, receiver, at);
         pass(at, receiver, values[0], *instruction.receiver);
         // Only the receiver pass, never the argument, return, or storage
         // edges of this same instruction. Each formal has fresh positions.
@@ -3528,8 +4614,7 @@ private:
       }
       if (signature.receiver &&
           signature.receiver->type.kind != Kind::Reference)
-        consume(*instruction.receiver, renamed(*signature.receiver, positions),
-                at);
+        consume(instruction, renamed(*signature.receiver, positions), at);
       next = 1;
     }
     if (values.size() - next != signature.parameters.size()) {
@@ -3622,7 +4707,7 @@ private:
 
   void behindPointers(const Typed &value, bool behind,
                       std::vector<Region> &found) {
-    if (value.regions.empty())
+    if (value.regions.empty() || types.describes(value.type))
       return;
     switch (value.type.kind) {
     case Kind::RawPointer:
@@ -3716,9 +4801,17 @@ private:
       const Resolved object{.storage = storage,
                             .place = {.root = storage},
                             .typed = storages[storage].typed};
+      const auto *prepared = preparedOperand(operand, at);
+      if (!prepared)
+        return;
       leave(argument, Unrelated::Place);
-      assign(at, parameter, borrow(at, object, parameter.type.referenceAccess),
-             "an argument");
+      const auto previousEvaluation = evaluation;
+      evaluation = prepared->evaluation;
+      Typed reference =
+          borrow(prepared->at, object, parameter.type.referenceAccess);
+      evaluation = previousEvaluation;
+      reference = park(std::move(reference), prepared->at, at);
+      assign(at, parameter, reference, "an argument");
       return;
     }
     assign(at, parameter, argument, "an argument");
@@ -3739,6 +4832,14 @@ private:
             : nullptr;
     return arguments(instruction, at, nullptr,
                      callee ? &callee->parameterTypes : nullptr);
+  }
+
+  Typed unborrowed(const SemanticType &type) {
+    Typed made = constant(type);
+    for (Region &region : made.regions)
+      if (region == staticRegion)
+        region = temporaryRegion();
+    return made;
   }
 
   // The object an instruction's constructor makes from `values`, which are
@@ -3781,8 +4882,9 @@ private:
       }
       if (std::all_of(values.begin(), values.end(),
                       [](const Typed &value) { return value.regions.empty(); }))
-        // Nothing borrowed goes in.
-        return constant(type);
+        // Nothing borrowed goes in, and the fields' initializers are good for
+        // any lifetimes. So the object has whichever its use asks for.
+        return created(unborrowed(type), at);
       unsupported("a construction without a declared constructor");
       return std::nullopt;
     }
@@ -3814,7 +4916,111 @@ private:
       return constant(owner->type);
     }
     const Typed made = renamed(*signature->receiver, positions);
-    return made.type.kind == Kind::Reference ? types.referent(made) : made;
+    return created(
+        made.type.kind == Kind::Reference ? types.referent(made) : made, at);
+  }
+
+  // A call through a base cannot check what the method that runs asks of the
+  // callables in its object, and the end of the object cannot for its
+  // destructor. What made the object answers for that.
+  Typed created(Typed object, Point at) {
+    meetCreationNeeds(object, at);
+    return object;
+  }
+
+  // The same where an object ends, is replaced, or is seen as its base, and for
+  // what a call gives or gets: its callables and borrows can have been replaced
+  // in the meantime. What only moves gets to one of these.
+  void meetCreationNeeds(const Typed &value, Point at) {
+    constexpr std::string_view what =
+        "what a virtual method or destructor asks of its object";
+    eachCreationNeed(
+        value,
+        [&](Region slot) {
+          joinCallables(at, slot, boundRegion, SlotKind::Callable, what);
+        },
+        [&](Region longer, Region shorter) {
+          if (longer == boundRegion || shorter == boundRegion)
+            return;
+          if (!isUndecided(longer) && !isUndecided(shorter))
+            return flow(at, longer, shorter, what);
+          relates(longer);
+          relates(shorter);
+          callableFlows.push_back({.at = at,
+                                   .from = longer,
+                                   .to = shorter,
+                                   .kind = SlotKind::Value,
+                                   .instruction = current,
+                                   .what = what,
+                                   .need = true});
+        });
+  }
+
+  // Whoever calls the body meets the needs of the types in its signature, so
+  // the body can count on them. `regions` are those of the numbers in `values`.
+  void assumeCreationNeeds(const std::vector<Typed> &values,
+                           std::vector<Region> &regions) {
+    std::set<Region> any;
+    std::set<std::pair<Region, Region>> related;
+    for (const Typed &value : values)
+      eachCreationNeed(
+          value, [&](Region slot) { any.insert(slot); },
+          [&](Region longer, Region shorter) {
+            if (longer != staticRegion && longer != boundRegion &&
+                shorter != boundRegion)
+              related.emplace(longer, shorter);
+          });
+    // A number that is also the lifetime of a borrow stays that of one.
+    for (const Typed &value : values) {
+      if (value.regions.empty())
+        continue;
+      const TypeLayout &layout = types.layout(value.type);
+      for (std::size_t i = 0; i < value.regions.size(); ++i)
+        if (layout.kinds[i] == SlotKind::Value)
+          any.erase(value.regions[i]);
+    }
+    any.erase(staticRegion);
+    any.erase(boundRegion);
+    const auto region = [&](Region number) {
+      return number == staticRegion ? number : regions[number - 1];
+    };
+    for (const auto &[longer, shorter] : related)
+      if (!any.contains(longer) && !any.contains(shorter))
+        output.problem.known.emplace_back(region(longer), region(shorter));
+    for (const Region number : any)
+      regions[number - 1] = boundRegion;
+  }
+  void assumeCreationNeeds(const SignatureShape &shape) {
+    std::vector<Typed> values = shape.parameters;
+    if (shape.receiver)
+      values.push_back(*shape.receiver);
+    if (shape.result)
+      values.push_back(*shape.result);
+    assumeCreationNeeds(values, positions);
+  }
+
+  void eachCreationNeed(const Typed &value,
+                        const std::function<void(Region)> &any,
+                        const std::function<void(Region, Region)> &outlives) {
+    for (const TypeTable::NamedObject &object :
+         types.namedObjects(value.type)) {
+      output.created.insert(object.id);
+      const auto regionOf = [&](std::size_t slot) {
+        if (slot == staticSlotPosition)
+          return staticRegion;
+        const Region region = object.regions[slot];
+        return region == staticRegion || region == boundRegion
+                   ? region
+                   : value.regions[region - 1];
+      };
+      types.eachCreationNeeds(
+          object.id, [&](const TypeTable::CreationNeeds &needs) {
+            for (const std::size_t slot : needs.any)
+              any(regionOf(slot));
+            for (const auto &[longer, shorter] : needs.outlives)
+              outlives(regionOf(longer), regionOf(shorter));
+          });
+    }
   }
 
   // The place of an owner or storage class that an intrinsic reads or changes.
@@ -3853,9 +5059,286 @@ private:
     return id < definitions.size() ? definitions[id] : nullptr;
   }
 
+  // Other threads call the tasks. A scope waits for them, so its tasks may
+  // borrow whatever is borrowed at the call. A thread of its own can outlive
+  // everything that its creator knows, so what its task holds or returns has
+  // to live as long as the program.
+  void runTasks(const MirInstruction &instruction,
+                const std::vector<Typed> &values, Point at) {
+    const bool scoped = instruction.intrinsic == IntrinsicKind::ThreadScope;
+    std::size_t called = 0;
+    for (const MirThreadTaskAdapter &adapter : program.threadTaskAdapters()) {
+      if (adapter.sourceBody != address ||
+          adapter.spawnInstruction != instruction.id)
+        continue;
+      const std::size_t index = scoped ? adapter.scopeArgument : 1;
+      if (adapter.scoped != scoped || instruction.receiver ||
+          index >= values.size() || index >= instruction.operands.size())
+        return unsupported("a task without its value");
+      ++called;
+      runTask(instruction, adapter, values, index, at);
+    }
+    if (called != (scoped ? values.size() : 1))
+      unsupported("a task without its value");
+    leave(values, Unrelated::Read);
+    if (instruction.result)
+      finishResult(instruction, {.type = valueType(*instruction.result).first},
+                   at);
+  }
+
+  void runTask(const MirInstruction &instruction,
+               const MirThreadTaskAdapter &adapter,
+               const std::vector<Typed> &values, std::size_t index, Point at) {
+    const Typed &task = values[index];
+    const std::vector<SlotKind> &kinds = types.layout(task.type).kinds;
+    if (std::ranges::any_of(
+            kinds, [](SlotKind slot) { return slot != SlotKind::Value; }))
+      return unsupported("a task that holds a callable");
+    if (!adapter.scoped)
+      for (const Region region : task.regions)
+        flow(at, region, staticRegion, "a new thread");
+    const auto *closure = adapter.lambdaTarget
+                              ? program.findLambda(*adapter.lambdaTarget)
+                              : nullptr;
+    const auto *function =
+        adapter.functionTarget
+            ? program.findFunctionInstance(*adapter.functionTarget)
+            : nullptr;
+    if (!closure == !function || (closure && closure->async) ||
+        (function && function->async))
+      return unsupported("a task without its function");
+    const std::pair callee =
+        closure ? std::pair{MirBodyKind::Lambda, closure->id}
+                : std::pair{MirBodyKind::Function, function->id};
+    const MirClassInstance *owner =
+        function && function->owner
+            ? program.findClassInstance(*function->owner)
+            : nullptr;
+    const SignatureShape *signature =
+        closure ? types.signature(*closure)
+                : types.signature(
+                      {SchemeOwner::Kind::Function, function->declaration},
+                      MirBodyKind::Function, function->id,
+                      owner ? &owner->type : nullptr, function->typeArguments,
+                      function->parameterTypes, &function->returnType);
+    if (!signature)
+      return;
+    if (signature->callable || !signature->parameters.empty())
+      return unsupported("a task that takes something");
+    if (closure)
+      needBody(true, closure->body, *signature, callee);
+    else if (function->linkage == LanguageLinkage::Gti)
+      needBody(function->definitionKind == MirDefinitionKind::Source,
+               function->body, *signature, callee);
+    const std::vector<Region> positions =
+        applySignature(*signature, callee, at);
+    showNeeds(*signature, {});
+    if (signature->receiver) {
+      // The task's object lives in the thread that calls it and ends there.
+      const MirOperand &operand = instruction.operands[index];
+      const Typed receiver = renamed(*signature->receiver, positions);
+      if (operand.kind != MirOperandKind::Value)
+        return unsupported("a task without its value");
+      const std::uint32_t storage = valueStorage(operand.value);
+      pass(at, receiver,
+           receiver.type.kind == Kind::Reference
+               ? borrow(at,
+                        {.storage = storage,
+                         .place = {.root = storage},
+                         .typed = storages[storage].typed},
+                        receiver.type.referenceAccess)
+               : task,
+           operand);
+    }
+    const SemanticType &returned =
+        closure ? closure->returnType : function->returnType;
+    if (types.slots(returned) == 0)
+      return;
+    if (adapter.scoped || !signature->result ||
+        values[0].type.kind != Kind::Reference)
+      return unsupported("a task whose result nothing keeps");
+    const Typed result = renamed(*signature->result, positions);
+    for (const Region region : result.regions)
+      flow(at, region, staticRegion, "the result of a new thread");
+    // The handle keeps it for whoever joins the thread.
+    const std::vector<Region> &kept = values[0].regions;
+    if (kept.size() != result.regions.size() + 1)
+      return unsupported("a task whose result nothing keeps");
+    relate(at, result, {result.type, {kept.begin() + 1, kept.end()}},
+           "the result of a new thread");
+  }
+
+  // ---- Restored objects ----
+
+  // An erased reference says how long its object lives, and not which lifetimes
+  // the object has inside. The function that restores it knows of each only
+  // that it outlives the erased reference. What is read can be used as long as
+  // that. Nothing can be stored there but `static` and what was read from the
+  // same place of the object: no other lifetime is known to be long enough.
+  struct Restored {
+    Region inside = staticRegion;
+    // Carries what the erased reference holds to `inside`.
+    Region known = staticRegion;
+    MirInstructionId instruction = 0;
+  };
+  std::vector<Restored> restored;
+
+  static bool restores(IntrinsicKind kind) {
+    return kind == IntrinsicKind::RestoreReference ||
+           kind == IntrinsicKind::RestoreReferenceMut;
+  }
+
+  // Where a lifetime inside may be shortened, the object only gives it out.
+  [[nodiscard]] bool replaceable(IntrinsicKind kind,
+                                 const SemanticType &result) {
+    if (!restores(kind))
+      return false;
+    const auto &variances =
+        types.layout(types.referent({.type = result}).type).variance;
+    return kind == IntrinsicKind::RestoreReferenceMut
+               ? !variances.empty()
+               : std::ranges::any_of(variances, [](RegionVariance variance) {
+                   return variance != RegionVariance::Covariant;
+                 });
+  }
+
+  // The operation that a library function only wraps. Its signature cannot say
+  // what a restored object's lifetimes are, so a call of it is the operation.
+  [[nodiscard]] static std::optional<IntrinsicKind>
+  wrappedRestoration(const MirFunctionInstance &function) {
+    std::optional<IntrinsicKind> found;
+    for (const MirBlock &block : function.body.blocks)
+      for (const MirInstruction &instruction : block.instructions)
+        if (restores(instruction.intrinsic)) {
+          if (found || function.parameterTypes.size() != 1 || function.owner ||
+              instruction.receiver || instruction.operands.size() != 1)
+            return IntrinsicKind::None;
+          found = instruction.intrinsic;
+        }
+    return found;
+  }
+
+  // One name for a restored object's lifetimes is right for one object only.
+  [[nodiscard]] bool repeats(MirInstructionId instruction) const {
+    std::vector<MirBlockId> pending;
+    std::unordered_set<MirBlockId> seen;
+    const auto follow = [&](const MirBlock &block) {
+      for (const MirBlockId next : successors(block.terminator))
+        if (next != 0 && seen.insert(next).second)
+          pending.push_back(next);
+    };
+    const MirBlock *start = nullptr;
+    for (const MirBlock &block : body.blocks)
+      if (std::ranges::any_of(block.instructions, [&](const auto &each) {
+            return each.id == instruction;
+          }))
+        start = &block;
+    if (!start)
+      return true;
+    follow(*start);
+    while (!pending.empty()) {
+      const MirBlockId id = pending.back();
+      pending.pop_back();
+      if (id == start->id)
+        return true;
+      if (const MirBlock *block = body.findBlock(id))
+        follow(*block);
+    }
+    return false;
+  }
+
+  static constexpr std::string_view replacedInside =
+      "a restored object whose borrows a store could replace";
+
+  void enterRestored(const Typed &result, Region reference, Point at) {
+    const TypeLayout &inside = types.layout(types.referent(result).type);
+    // The wrapper hands the object out. Its callers have the operation.
+    if (body.kind == MirBodyKind::Function)
+      if (const auto *self = program.findFunctionInstance(address.owner);
+          self && wrappedRestoration(*self))
+        return;
+    const std::size_t outer = result.regions.size() - inside.count;
+    // The callables of an erased object take any lifetime (`eraseCallables`).
+    for (std::size_t i = 0; i < inside.count; ++i)
+      if (inside.kinds[i] != SlotKind::Value)
+        joinCallables(at, boundRegion, result.regions[outer + i],
+                      SlotKind::FixedCallable, "an operation");
+    if (std::ranges::find(inside.kinds, SlotKind::Value) == inside.kinds.end())
+      return;
+    if (repeats(current)) {
+      unsupported(std::string(replacedInside));
+      return;
+    }
+    for (std::size_t i = outer; i < result.regions.size(); ++i) {
+      if (inside.kinds[i - outer] != SlotKind::Value)
+        continue;
+      const Region known = temporaryRegion();
+      flow(at, reference, known, "an operation");
+      flow(at, known, result.regions[i], "an operation");
+      restored.push_back({result.regions[i], known, current});
+    }
+  }
+
+  // What restores an object knows only its type. So its callables must be for
+  // any lifetime where it is erased.
+  void eraseCallables(const std::vector<Typed> &values, Point at) {
+    for (const Typed &value : values) {
+      const TypeLayout &layout = types.layout(value.type);
+      for (std::size_t i = 0; i < layout.count; ++i)
+        if (layout.kinds[i] != SlotKind::Value)
+          joinCallables(at, value.regions[i], boundRegion, SlotKind::Callable,
+                        "what is made of an erased object");
+    }
+  }
+
+  void checkRestored() {
+    if (restored.empty())
+      return;
+    std::unordered_set<Region> origins;
+    for (Region region = 1; region < output.problem.regions.size(); ++region)
+      if (output.problem.regions[region].universal)
+        origins.insert(region);
+    for (const Loan &loan : output.problem.loans)
+      origins.insert(loan.region);
+    std::unordered_set<Region> known;
+    for (const Restored &one : restored) {
+      origins.insert(one.inside);
+      known.insert(one.known);
+    }
+    std::unordered_map<Region, std::vector<Region>> sources;
+    for (const Flow &each : output.problem.flows)
+      sources[each.shorter].push_back(each.longer);
+    // What every call may choose is no lifetime of the object either.
+    std::unordered_set<Region> chosen;
+    for (const CallableFlow &tie : callableFlows)
+      if (tie.from != staticRegion)
+        chosen.insert(tie.to);
+    for (const Restored &one : restored) {
+      std::unordered_set<Region> reached{one.inside};
+      std::vector<Region> pending{one.inside};
+      while (!pending.empty()) {
+        const Region region = pending.back();
+        pending.pop_back();
+        if (chosen.contains(region) ||
+            (region != one.inside && origins.contains(region))) {
+          current = one.instruction;
+          unsupported(std::string(replacedInside));
+          return;
+        }
+        for (const Region source : sources[region])
+          if (!known.contains(source) && source != staticRegion &&
+              reached.insert(source).second)
+            pending.push_back(source);
+      }
+    }
+  }
+
   void intrinsic(const MirInstruction &instruction, std::vector<Typed> values,
                  Point at) {
-    const IntrinsicKind kind = instruction.intrinsic;
+    intrinsic(instruction, std::move(values), at, instruction.intrinsic);
+  }
+  void intrinsic(const MirInstruction &instruction, std::vector<Typed> values,
+                 Point at, IntrinsicKind kind) {
     const IntrinsicEffect effect = effectOf(kind);
     if (kind == IntrinsicKind::FunctionPointerFromItem) {
       const SemanticType pointer = instruction.result
@@ -3883,6 +5366,11 @@ private:
         unsupported("a pointer whose slots are not its signature's");
       return;
     }
+    if (kind == IntrinsicKind::ThreadSpawn ||
+        kind == IntrinsicKind::ThreadScope) {
+      runTasks(instruction, values, at);
+      return;
+    }
     const std::vector<Typed> given = values;
     const auto operandOf = [&](std::size_t value) -> const MirOperand & {
       if (!instruction.receiver)
@@ -3898,7 +5386,13 @@ private:
         instruction.result ? valueType(*instruction.result).first
                            : SemanticType(Kind::Void));
     if (kind == IntrinsicKind::FunctionPointerInvoke && shape.signature) {
-      if (!borrowsNothing(values, instruction))
+      if (borrowsNothing(values, instruction))
+        return;
+      // Slots that do not fit the signature would give each lifetime a wrong
+      // place in the call.
+      if (shape.incomplete)
+        unsupported("a call through a function pointer: " + *shape.incomplete);
+      else
         (void)applyCall(instruction, values, *shape.signature,
                         {MirBodyKind::Lambda, staticSlotPosition},
                         shape.result.type, at);
@@ -3928,7 +5422,18 @@ private:
                                    temporaryRegion());
           values[i].type = declared.type;
         } else {
-          values[i] = borrow(at, *holder, declared.type.referenceAccess);
+          const auto *prepared = preparedOperand(operandOf(i), at);
+          if (!prepared)
+            continue;
+          // Reconstruct the reference at that operand's actual point and
+          // identity, so sibling aliases retain their ordering/conflict checks.
+          leave(values[i], Unrelated::Place);
+          const auto previousEvaluation = evaluation;
+          evaluation = prepared->evaluation;
+          values[i] =
+              borrow(prepared->at, *holder, declared.type.referenceAccess);
+          evaluation = previousEvaluation;
+          values[i] = park(std::move(values[i]), prepared->at, at);
         }
       }
     if (borrowsNothing(values, instruction))
@@ -3967,18 +5472,14 @@ private:
       for (const SlotKind kind : kinds)
         result.regions.push_back(slotRegion(kind));
     }
-    // An erased reference does not show what its object holds. So nothing would
-    // tell the owner of a borrow that is stored through the restored one.
-    if (kind == IntrinsicKind::RestoreReference ||
-        kind == IntrinsicKind::RestoreReferenceMut) {
-      const auto &variances =
-          types.layout(types.referent(result).type).variance;
-      if (kind == IntrinsicKind::RestoreReferenceMut
-              ? !variances.empty()
-              : std::ranges::any_of(variances, [](RegionVariance variance) {
-                  return variance != RegionVariance::Covariant;
-                }))
-        unsupported("a restored object whose borrows a store could replace");
+    if (kind == IntrinsicKind::EraseReference ||
+        kind == IntrinsicKind::EraseReferenceMut)
+      eraseCallables(values, at);
+    if (replaceable(kind, result.type)) {
+      if (values.size() != 1 || values[0].regions.size() != 1)
+        unsupported(std::string(replacedInside));
+      else
+        enterRestored(result, values[0].regions.front(), at);
     }
     regions.insert(regions.end(), result.regions.begin(), result.regions.end());
     const auto region = [&](Region number) {
@@ -3986,8 +5487,16 @@ private:
                  ? number
                  : regions[number - 1];
     };
+    const auto inside = [&](Region region) {
+      return std::ranges::any_of(restored, [&](const Restored &one) {
+        return one.instruction == current && one.inside == region;
+      });
+    };
     for (const auto &[longer, shorter] : shape.relations)
-      flow(at, region(longer), region(shorter), "an operation");
+      if (!inside(region(shorter)))
+        flow(at, region(longer), region(shorter), "an operation");
+    for (const auto &[from, to] : shape.moves)
+      relate(at, renamed(from, regions), renamed(to, regions), "an operation");
     for (const auto &[from, to] : shape.callableIdentities)
       joinCallables(at, region(from), region(to), SlotKind::FixedCallable,
                     "a raw borrow");
@@ -4000,6 +5509,15 @@ private:
       std::vector<MirOperand> operands;
       for (std::size_t i = shape.firstArgument; i < values.size(); ++i)
         operands.push_back(operandOf(i));
+      // The intrinsic forwards a slice as constructor operands. Preserve each
+      // occurrence's preparation evidence, not a lookup by equal operand value
+      // (the same value can occur in two separately evaluated arguments).
+      for (std::size_t i = 0; i < operands.size(); ++i) {
+        const auto *prepared =
+            preparedOperand(operandOf(shape.firstArgument + i), at);
+        if (prepared)
+          argumentPreparations.emplace(&operands[i], *prepared);
+      }
       if (const auto made = make(instruction,
                                  {values.begin() + static_cast<std::ptrdiff_t>(
                                                        shape.firstArgument),
@@ -4040,17 +5558,9 @@ private:
                       *instruction.nativeCallbackAdapter)
                 : nullptr;
         // C gives and gets what the signature says, like any other caller.
-        const auto parameters =
-            instruction.info.type.nativeFunctionParameterTypes();
-        const SemanticType *const result =
-            instruction.info.type.nativeFunctionReturnType();
         const auto slots = convertFunction(
             adapter ? program.findFunctionInstance(adapter->target) : nullptr,
-            SemanticType::functionSignature(
-                result ? *result : SemanticType(Kind::Unknown),
-                {parameters.begin(), parameters.end()},
-                ReceiverMutability::ReadOnly),
-            at);
+            nativeSignature(instruction.info.type), at, true);
         // C keeps nothing about the lifetimes that a callback names.
         if (slots && std::ranges::any_of(*slots, [](Region region) {
               return region != boundRegion && region != staticRegion;
@@ -4069,8 +5579,11 @@ private:
     case MirOperation::PointerSubtract:
       for (const MirOperand &operand : instruction.operands)
         values.push_back(evaluate(operand, at, resultType));
-      if (!values.empty())
+      if (!values.empty()) {
         defineResult(instruction, at, values[0], "a conversion");
+        if (instruction.destination && types.slots(values[0].type) != 0)
+          store(*instruction.destination, values[0], at, false, "a conversion");
+      }
       return;
     case MirOperation::Comma:
       for (const MirOperand &operand : instruction.operands)
@@ -4132,7 +5645,12 @@ private:
       return;
     }
     case MirOperation::PayloadConstruct: {
-      if (resultSlots == 0) {
+      // The enum can have no slot for a payload that has to be `static`.
+      if (resultSlots == 0 &&
+          std::ranges::all_of(instruction.operands,
+                              [&](const MirOperand &operand) {
+                                return types.slots(operand.type) == 0;
+                              })) {
         evaluateAll();
         copyOut(values);
         return;
@@ -4154,6 +5672,9 @@ private:
       for (const Region region : whole.regions)
         if (!filled.contains(region))
           leave({.type = {}, .regions = {region}}, Unrelated::Nothing);
+      // One that only a branch makes is kept in a temporary.
+      if (instruction.destination)
+        store(*instruction.destination, whole, at, false, "a payload");
       return;
     }
     case MirOperation::PayloadExtract:
@@ -4291,7 +5812,7 @@ private:
     if (borrows(instruction.callInputKind)) {
       const bool exclusive = mutates(instruction.callInputKind);
       if (instruction.result && deferredReceiver(*instruction.result)) {
-        leaveOperands(Unrelated::Place);
+        leaveOperands(Unrelated::DeferredReceiver);
         // Only the selected place is saved. Its contents can change while
         // the arguments run, so the later borrow reads their slots.
         const std::uint32_t storage = valueStorage(*instruction.result);
@@ -4366,6 +5887,8 @@ private:
       const auto receiver = storageIndex.find({Root::This, 0});
       if (receiver == storageIndex.end())
         return unsupported(std::string(fieldWithoutObject));
+      if (!fills(*loan, instruction.hirValue))
+        return unsupported(std::string(anotherField));
       const Typed object = types.referent(storages[receiver->second].typed);
       initializedFields.insert(loan->storedField);
       use(receiver->second, at);
@@ -4378,6 +5901,15 @@ private:
     switch (instruction.kind) {
     case MirInstructionKind::Compute:
       compute(instruction, at);
+      // A temporary that keeps the result, such as the old value of `x++`. One
+      // that borrows gets it with the value.
+      if (instruction.destination)
+        if (const Resolved kept = resolve(*instruction.destination);
+            kept.place.projections.empty() &&
+            types.slots(kept.typed.type) == 0) {
+          filled = true;
+          define(kept.storage, at);
+        }
       break;
     case MirInstructionKind::Load:
       for (const MirOperand &operand : instruction.operands) {
@@ -4390,9 +5922,6 @@ private:
         else
           leave(value, Unrelated::Discarded);
       }
-      if (const auto stored = storedAfter.find(instruction.id);
-          stored != storedAfter.end())
-        storeParameter(*body.findLoan(stored->second), nextPoint());
       break;
     case MirInstructionKind::Move:
       for (const MirOperand &operand : instruction.operands) {
@@ -4404,11 +5933,26 @@ private:
       break;
     case MirInstructionKind::Initialize:
     case MirInstructionKind::Assign: {
+      resumeRange(instruction.id, at);
       if (instruction.destination && instruction.operands.empty() &&
           (body.kind == MirBodyKind::FieldInitializers ||
            types.slots(resolve(*instruction.destination).typed.type) == 0)) {
         // A field without a default, or a constant kept outside MIR.
         leaveOperands(Unrelated::Nothing);
+        filled = true;
+        break;
+      }
+      // A global that is computed while compiling is part of the program. So
+      // is everything it refers to.
+      if (instruction.destination && instruction.operands.empty() &&
+          computedWhileCompiling(instruction.id)) {
+        // No constant holds a callable: the evaluator has no value for a
+        // function, a closure or an object that calls one. So a callable's
+        // slot belongs to a type that no part of the value has, and takes any
+        // lifetime, as in every global.
+        Typed value = ofGlobal(resolve(*instruction.destination).typed.type);
+        store(*instruction.destination, std::move(value), at, false,
+              "a constant");
         break;
       }
       if (!instruction.destination || instruction.operands.size() != 1) {
@@ -4493,6 +6037,7 @@ private:
       }
       {
         const Resolved base = resolve(*instruction.destination);
+        filled = true;
         use(base.storage, at);
         if (const auto made =
                 make(instruction, constructorArguments(instruction, at),
@@ -4508,11 +6053,7 @@ private:
       }
       {
         leaveOperands(Unrelated::Ends);
-        const Resolved place = resolve(*instruction.destination);
-        dropped.push_back(place.storage);
-        access(at, place, AccessKind::End, "the end of its value");
-        if (types.destroys(place.typed.type))
-          destroyPart(place, at);
+        end(resolve(*instruction.destination), at);
       }
       break;
     case MirInstructionKind::Lifecycle:
@@ -4533,8 +6074,10 @@ private:
       // Its place is still empty. If the constructor fails, only the storage is
       // given back.
       leaveOperands(Unrelated::Nothing);
-      if (instruction.destination)
+      if (instruction.destination) {
+        filled = true;
         define(resolve(*instruction.destination).storage, at);
+      }
       if (instruction.result)
         defineResult(instruction, at, constant(instruction.info.type),
                      "an allocation");
@@ -4543,11 +6086,17 @@ private:
     case MirInstructionKind::DrainThreadLocals:
     case MirInstructionKind::BeginThreadLocals:
       break;
+    // Around the question for a loop's end, which findRangeReads judges.
     case MirInstructionKind::ParkRangeCursor:
     case MirInstructionKind::RestoreRangeCursor:
-      unsupported("a parked range cursor");
       break;
     case MirInstructionKind::AsyncCurrentWaker:
+      if (types.slots(instruction.info.type) != 0)
+        unsupported("a waker that borrows");
+      if (instruction.result)
+        defineResult(instruction, at, constant(instruction.info.type),
+                     "a waker");
+      break;
     case MirInstructionKind::AsyncLoadState:
     case MirInstructionKind::AsyncStoreState:
     case MirInstructionKind::AsyncComplete:
@@ -4557,6 +6106,9 @@ private:
       unsupported("an instruction the check does not know");
       break;
     }
+    if (const auto stored = storedAfter.find(instruction.id);
+        stored != storedAfter.end())
+      storeParameter(*body.findLoan(stored->second), nextPoint());
     if (body.kind == MirBodyKind::Constructor && instruction.result)
       if (const MirConstructorInitializer *initializer =
               mirRecordPublishedConstructorInitializer(
@@ -4635,9 +6187,13 @@ private:
       exits.push_back(at);
       break;
     case MirTerminatorKind::Suspend:
+      // The frame, and all that it borrows, stays where it is. Other code runs
+      // until the body goes on.
+      output.suspensions.push_back(at);
+      break;
     case MirTerminatorKind::ResumeDispatch:
     case MirTerminatorKind::SuspendReturn:
-      unsupported("an async terminator");
+      unsupported("the resumed form of an async body");
       break;
     }
     passTo(terminator.target, terminator.targetArguments, at);

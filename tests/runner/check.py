@@ -394,7 +394,7 @@ def self_test(runner):
                     "tidy/bad/gti-test.defaults: defaults files are for "
                     "directive-less roots",
                     "bad_option.jsonl: line 2: a transcript takes only "
-                    "`//@ execution-profile:` and `//@ raw-pointer-audit:`",
+                    "`//@ execution-profile:`, `//@ raw-pointer-audit:`",
                     "bad_sections.gti: line 3: execution-profile must be",
                     "bad_sections.gti: line 0: `step 2 other.gti` edits "
                     "'other.gti', which is not a .gti file section",
@@ -584,6 +584,18 @@ def reporting_self_test(runner):
     expect(code == 1 and "BUDGET fail:" in out and out.count("\nSLOW ") == 8
            and "RESULT ok" in out,
            "a run over its CPU budget fails, listing the slowest tests", out)
+
+    code, out = run(runner, FIXTURES / "pass", "--list",
+                    env={"GTI_NATIVE_BORROW_CHECK": "on"})
+    expect(code == 2 and "unknown value 'on' of GTI_NATIVE_BORROW_CHECK" in out,
+           "an unknown borrow checker is a usage error", out)
+
+    for use in ("never", "always"):
+        code, out = run(runner, FIXTURES / "pass", "--preamble", use)
+        expect(code == 0, f"--preamble {use} agrees", out)
+    code, out = run(runner, FIXTURES / "pass", "--preamble", "once")
+    expect(code == 2 and "--preamble takes never or always" in out,
+           "an unknown --preamble is a usage error", out)
 
     code, out = run(runner, "tests/ui/a\nb")
     expect(code == 2 and "holds a line break" in out and "Traceback" not in out,
@@ -878,7 +890,7 @@ def project_self_test(runner):
 def lsp_self_test(runner):
     """LSP marker tests and transcripts against a per-worker gti_lsp."""
     code, out = run(runner, FIXTURES / "lsp/ok", "--jobs", "2")
-    expect(code == 0 and "RESULT ok: 14 passed, 0 failed" in out,
+    expect(code == 0 and "RESULT ok: 15 passed, 0 failed" in out,
            "LSP fixtures pass: edit steps, server options, code actions, "
            "several files, a project, cursor markers, prepare-rename, "
            "format options, INFO annotations, $contains/$match", out)

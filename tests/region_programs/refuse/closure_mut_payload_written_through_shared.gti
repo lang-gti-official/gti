@@ -1,0 +1,26 @@
+// A read-only capture does not lend the payload for writing.
+//! A mutable payload pattern requires a mutable enum receiver
+//! native
+enum class Slot {
+  none,
+  held(mut int& value)
+};
+int read(Slot& slot) {
+  switch (slot) {
+  case Slot::none: return 100;
+  case Slot::held(auto& value): return value;
+  }
+}
+int main() {
+  mut int number = 7;
+  mut Slot slot = Slot::held(number);
+  auto call = [&slot]() -> int {
+    switch (slot) {
+    case Slot::none: return 1;
+    case Slot::held(mut auto& value):
+      value = 9;
+      return value;
+    }
+  };
+  return call() - 9;
+}

@@ -1,0 +1,1 @@
+class Box{public:Box()=default;int value=7;};int main(){mut Box owner{};Box& view=owner;auto moved=std::move(owner);return view.value-7;}

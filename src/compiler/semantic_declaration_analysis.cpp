@@ -5290,10 +5290,12 @@ auto SemanticVisitor::Impl::detectInheritanceCycle(
     return;
   }
   state[id - 1] = 1;
-  const ClassInfo &owner = classInfo(id);
-  for (const ClassBaseTypeInfo &base : owner.bases) {
+  ClassInfo &owner = classInfo(id);
+  // A base that closes a cycle is reported and dropped. Generic bases could
+  // otherwise name new arguments without end.
+  std::erase_if(owner.bases, [&](const ClassBaseTypeInfo &base) {
     if (base.type.classId == 0 || base.type.classId > classes.size()) {
-      continue;
+      return false;
     }
     if (state[base.type.classId - 1] == 1) {
       const Token &location =
@@ -5305,10 +5307,11 @@ auto SemanticVisitor::Impl::detectInheritanceCycle(
           {tokenSpan(classInfo(base.type.classId).name),
            "Cyclic base type declared here."});
       diagnostics.emplace_back(std::move(diagnostic));
-      continue;
+      return true;
     }
     detectInheritanceCycle(base.type.classId, state);
-  }
+    return false;
+  });
   state[id - 1] = 2;
 }
 
@@ -5346,10 +5349,8 @@ auto SemanticVisitor::Impl::registerFunctionGenericParameters(
     } else if (const auto *externC = stmtAs<ExternCDecl>(statement.get())) {
       registerFunctionGenericParameters(externC->declarations(), scope, false);
     } else if (const auto *variable = stmtAs<VariableDecl>(statement.get())) {
-      if (!classMember) {
-        currentSourceUnit = sourceUnitFor(variable->name());
-        recordGenericDefaultConstant(*variable, scope);
-      }
+      currentSourceUnit = sourceUnitFor(variable->name());
+      recordGenericDefaultConstant(*variable, scope);
     } else if (const auto *function = stmtAs<FunctionDecl>(statement.get())) {
       currentSourceUnit = sourceUnitFor(function->name());
       if (function->definitionOwner())
@@ -6413,28 +6414,41 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
       }
       // A call through the base keeps only the base's suppliers borrowed, so
       // an override cannot also return what another parameter lends it.
+      // It may return from fewer.
+      const auto lends = [](const CallableCandidate &method,
+                            std::size_t supplier) {
+        const auto &admitted = method.returnBorrowParameters;
+        return std::find(admitted.begin(), admitted.end(), supplier) !=
+                   admitted.end() ||
+               (method.returnBorrowOrigin == BorrowOriginKind::Argument &&
+                supplier == method.returnBorrowParameter);
+      };
       const bool widensSuppliers = std::any_of(
           candidate.returnBorrowParameters.begin(),
-          candidate.returnBorrowParameters.end(), [&](std::size_t supplier) {
-            const auto &admitted = base.returnBorrowParameters;
-            return std::find(admitted.begin(), admitted.end(), supplier) ==
-                       admitted.end() &&
-                   (base.returnBorrowOrigin != BorrowOriginKind::Argument ||
-                    supplier != base.returnBorrowParameter);
-          });
+          candidate.returnBorrowParameters.end(),
+          [&](std::size_t supplier) { return !lends(base, supplier); });
       const bool opaqueResult = !containsBorrowedState(candidate.returnType) &&
                                 holdsOpaqueBorrows(candidate.returnType);
       // A text result that writes no lifetime, or `static`, has no contract
       // here. Calls read the root's, and the checks of the bodies hold every
-      // override to it (validateWrittenTextOverride where it writes `this`),
-      // so only an override and a base with two different contracts disagree.
+      // override to it (validateWrittenTextOverride where it writes `this` or
+      // a parameter's lifetime), so only an override and a base with two
+      // different contracts disagree. A base's `T` has none either where the
+      // derived class makes a text of it, and cannot write one.
       const auto textOwner = [](const CallableCandidate &method) {
         return (method.returnType.kind == SemanticType::StringView ||
                 method.returnType.kind == SemanticType::CString) &&
                (method.returnBorrowOrigin == BorrowOriginKind::None ||
                 method.returnBorrowOrigin == BorrowOriginKind::Receiver);
       };
-      const bool sameTextOwner = textOwner(base) && textOwner(candidate);
+      const bool relaysArgument =
+          base.returnType.kind == SemanticType::StringView &&
+          candidate.returnType.kind == SemanticType::StringView &&
+          base.returnBorrowOrigin == BorrowOriginKind::None &&
+          !hasExplicitBorrowContract(*base.declaration) &&
+          candidate.returnBorrowOrigin == BorrowOriginKind::Argument;
+      const bool sameTextOwner =
+          (textOwner(base) && textOwner(candidate)) || relaysArgument;
       if (!sameTextOwner &&
           (candidate.returnType.kind == SemanticType::Reference ||
            opaqueResult || hasExplicitBorrowContract(*candidate.declaration) ||
@@ -6442,7 +6456,7 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
           (candidate.returnBorrowOrigin != base.returnBorrowOrigin ||
            candidate.returnBorrowAccess != base.returnBorrowAccess ||
            (candidate.returnBorrowOrigin == BorrowOriginKind::Argument &&
-            candidate.returnBorrowParameter != base.returnBorrowParameter) ||
+            !lends(base, candidate.returnBorrowParameter)) ||
            widensSuppliers)) {
         Diagnostic diagnostic = makeDiagnostic(
             "GTI-S2042", DiagnosticPhase::Semantics,
@@ -6465,21 +6479,13 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
         // parts (`Pair<b, a>`) or takes one from another parameter would
         // return borrows the caller does not keep (Rust: E0308). A part may
         // take fewer of its base suppliers (`Pair<b, a>` over `int&<a> x,
-        // int&<b> y` for `Pair<a, a>` over `int&<a> x, int&<a> y`), but
-        // dispatch keeps the base's suppliers, so together the parts must
-        // still borrow every one of them.
+        // int&<b> y` for `Pair<a, a>` over `int&<a> x, int&<a> y`).
         const auto layout = resultRegionLayout(
             *candidate.declaration, candidate.parameterTypes,
             candidate.staticMember ? 0 : candidate.ownerClass);
         const auto baseLayout =
             resultRegionLayout(*base.declaration, base.parameterTypes,
                                base.staticMember ? 0 : base.ownerClass);
-        const auto suppliers = [](const auto &parts) {
-          std::set<std::size_t> all;
-          for (const auto &part : parts)
-            all.insert(part.parameters.begin(), part.parameters.end());
-          return all;
-        };
         const auto same = [&] {
           return layout->size() == baseLayout->size() &&
                  std::equal(layout->begin(), layout->end(), baseLayout->begin(),
@@ -6489,8 +6495,7 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
                                                    allowed.parameters.end(),
                                                    supplier.parameters.begin(),
                                                    supplier.parameters.end());
-                            }) &&
-                 suppliers(*layout) == suppliers(*baseLayout);
+                            });
         };
         // A virtual method's elided result borrows its receiver, so an
         // elided result matches one that writes `this` in every part
@@ -9258,6 +9263,58 @@ auto SemanticVisitor::Impl::textBorrowSummaryInProgress(
                      });
 }
 
+auto SemanticVisitor::Impl::validateSelectedBases(const SemanticType &type,
+                                                  const Token &location)
+    -> bool {
+  if (exactClassSpecializations.empty())
+    return true;
+  const ClassInfo *owner = classInfo(type);
+  if (owner == nullptr || owner->bases.empty() ||
+      !isConcreteExactSpecializationType(type))
+    return true;
+  std::vector<SemanticType> pending{type};
+  std::unordered_set<ClassId> visited;
+  while (!pending.empty()) {
+    const SemanticType current = std::move(pending.back());
+    pending.pop_back();
+    owner = classInfo(current);
+    if (owner == nullptr)
+      continue;
+    if (!visited.insert(current.classId).second) {
+      Diagnostic diagnostic = makeDiagnostic(
+          "GTI-S2040", DiagnosticPhase::Semantics, location,
+          "'" + typeSpelling(type) + "' inherits from '" + owner->name.lexeme +
+              "' more than once, because an exact specialization in its bases "
+              "leads back to it.");
+      diagnostic.related.push_back(
+          {tokenSpan(owner->name), "The repeated class is declared here."});
+      diagnostics.emplace_back(std::move(diagnostic));
+      return false;
+    }
+    const GenericSubstitution substitution = classSubstitution(current);
+    for (const ClassBaseTypeInfo &base : owner->bases) {
+      SemanticType selected = substituteType(base.type, substitution);
+      const ClassInfo *generic = classInfo(base.type);
+      const ClassInfo *exact = classInfo(selected);
+      if (generic != nullptr && exact != nullptr && generic != exact &&
+          (generic->polymorphic || exact->polymorphic)) {
+        Diagnostic diagnostic = makeDiagnostic(
+            "GTI-S2040", DiagnosticPhase::Semantics, location,
+            "'" + typeSpelling(type) + "' cannot inherit from '" +
+                generic->name.lexeme +
+                "' here, because its base is an exact specialization and one "
+                "of the two has virtual methods.");
+        diagnostic.related.push_back(
+            {tokenSpan(exact->name), "The specialization is declared here."});
+        diagnostics.emplace_back(std::move(diagnostic));
+        return false;
+      }
+      pending.push_back(std::move(selected));
+    }
+  }
+  return true;
+}
+
 auto SemanticVisitor::Impl::inheritedClassInstance(const SemanticType &derived,
                                                    ClassId base) const
     -> std::optional<SemanticType> {
@@ -9282,23 +9339,51 @@ auto SemanticVisitor::Impl::inheritedClassInstance(const SemanticType &derived,
 
 void SemanticVisitor::Impl::validateWrittenTextOverride(
     const FunctionDecl &stmt, const FunctionInfo &function) {
+  const bool receiver =
+      function.returnBorrowOrigin == BorrowOriginKind::Receiver;
   if (!function.overrideMethod || function.virtualRoots.empty() ||
-      function.returnBorrowOrigin != BorrowOriginKind::Receiver ||
+      (!receiver &&
+       function.returnBorrowOrigin != BorrowOriginKind::Argument) ||
       (function.returnType.kind != SemanticType::StringView &&
        function.returnType.kind != SemanticType::CString))
     return;
-  const FunctionInfo *root =
-      semanticModel.findFunction(function.virtualRoots.front());
-  if (root == nullptr && instanceBaseModel != nullptr)
-    root = instanceBaseModel->findFunction(function.virtualRoots.front());
-  if (root == nullptr || root->declaration == nullptr ||
-      root->returnBorrowOrigin == BorrowOriginKind::Receiver)
+  const auto findRoot = [&](FunctionId id) {
+    const FunctionInfo *root = semanticModel.findFunction(id);
+    return root == nullptr && instanceBaseModel != nullptr
+               ? instanceBaseModel->findFunction(id)
+               : root;
+  };
+  const auto writesTheSame = [&](const FunctionInfo &root) {
+    return root.returnBorrowOrigin == function.returnBorrowOrigin &&
+           (receiver ||
+            root.returnBorrowParameter == function.returnBorrowParameter);
+  };
+  const FunctionInfo *root = findRoot(function.virtualRoots.front());
+  if (root == nullptr || root->declaration == nullptr)
     return;
-  // The unwritten summary of an override is that of its root.
+  // A call through any other root keeps what that one names borrowed.
+  const bool lentByOthers = std::all_of(
+      function.virtualRoots.begin() + 1, function.virtualRoots.end(),
+      [&](FunctionId id) {
+        const FunctionInfo *each = findRoot(id);
+        if (each == nullptr || writesTheSame(*each))
+          return each != nullptr;
+        const auto lent = dynamicTextReturnBorrowSummary(*each);
+        return receiver && lent && lent->origin == BorrowOriginKind::Receiver;
+      });
+  if (lentByOthers && writesTheSame(*root))
+    return;
+  // The unwritten summary of an override is that of its first root. It allows
+  // an argument only where it is the only root, and relays all of it.
   FunctionInfo unwritten = function;
   unwritten.returnBorrowOrigin = BorrowOriginKind::None;
   const auto summary = dynamicTextReturnBorrowSummary(unwritten);
-  if (summary && summary->origin == BorrowOriginKind::Receiver)
+  if (summary && summary->origin == function.returnBorrowOrigin &&
+      (receiver ? lentByOthers
+                : (function.virtualRoots.size() == 1 &&
+                   summary->parameter == function.returnBorrowParameter &&
+                   summary->fields.empty() &&
+                   function.returnBorrowParameters.empty())))
     return;
   report(stmt.name(),
          "Override reference lifetime must use the same borrow origin as the "
@@ -11649,6 +11734,8 @@ auto SemanticVisitor::Impl::recordClassTypes() -> void {
           staticTextDeclaration(field.declaration->type(), type);
       if (staticText && symbol != 0)
         staticTextSymbols.insert(symbol);
+      if (owner.kind == ClassKind::Union && symbol != 0)
+        unionMemberSymbols.insert(symbol);
       fields.push_back({.declaration = field.declaration,
                         .type = type,
                         .staticText = staticText});

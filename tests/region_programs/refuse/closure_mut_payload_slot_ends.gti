@@ -1,0 +1,26 @@
+// The closure must not outlive the enum that it captured.
+//! after its owner
+//! native
+import std.functional;
+import std.vector;
+enum class Slot {
+  none,
+  held(mut int& value)
+};
+int read(Slot& slot) {
+  switch (slot) {
+  case Slot::none: return 100;
+  case Slot::held(auto& value): return value;
+  }
+}
+int main() {
+  mut int number = 7;
+  mut std::vector<std::function_ref<int()>> calls{};
+  {
+    mut int inner = 3;
+    Slot slot = Slot::held(inner);
+    auto call = [&slot]() -> int { return read(slot); };
+    calls.push_back(std::function_ref<int()>(call));
+  }
+  return calls[0]() - number;
+}

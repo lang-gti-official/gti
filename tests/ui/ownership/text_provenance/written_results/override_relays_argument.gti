@@ -1,0 +1,25 @@
+// The base takes and returns `T`, which has no lifetime to write. An override
+// for a text type says that its result is the argument's (Rust: `impl<'a>
+// Picker<&'a str>`), and calls through the base hold it to that.
+//@ run-pass
+import std.string;
+class Picker<T> {
+public:
+  Picker() {}
+  virtual T pick(T a) { return a; }
+};
+class Same : public Picker<std::string_view> {
+public:
+  Same() : Picker<std::string_view>() {}
+  std::string_view<t> pick<lifetime t>(std::string_view<t> a) override {
+    return a;
+  }
+};
+int main() {
+  Same same{};
+  Picker<std::string_view>& picker = same;
+  std::string owner{"text"};
+  std::string_view direct = same.pick(owner.view());
+  std::string_view through = picker.pick(owner.view());
+  return direct == "text" && through == "text" ? 0 : 1;
+}

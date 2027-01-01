@@ -1,0 +1,16 @@
+// A closure can name a lifetime of the function around it.
+import std.io;
+import std.string;
+std::string_view<a> longest<lifetime a>(std::string_view<a> first, std::string_view<a> second) {
+    auto size = [](std::string_view<a> text) -> uint64_t {
+        std::string_view<a> same = text;
+        return same.size();
+    };
+    if (size(first) > size(second)) return first;
+    return second;
+}
+int main() {
+    std::string kept = std::string("a text that lives on the heap for a while");
+    std::println(longest(kept.view(), "short"));
+    return 0;
+}

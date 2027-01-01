@@ -1,0 +1,40 @@
+// A raw pointer that lies behind another raw pointer can be updated in place,
+// however its slot is named.
+//@ run-pass
+struct Cursor {
+  mut int* at = nullptr;
+  mut int*[2] both = {nullptr, nullptr};
+  Cursor(mut int* p) {
+    this.at = p;
+    this.both[0] = p;
+    this.both[1] = p;
+  }
+};
+int main() {
+  mut int[6] a = {0, 1, 2, 3, 4, 5};
+  mut int* p = &a[0];
+  mut Cursor c{&a[0]};
+  unsafe {
+    mut int** q = &p;
+    mut Cursor* s = &c;
+    int* before = (*q)++;
+    int* after = ++*q;
+    if (*before != 0 || *after != 2 || *p != 2) { return 1; }
+    q[0]++;
+    q[0u64] += 2;
+    if (*p != 5) { return 2; }
+    *q -= 1;
+    (*q)--;
+    q[0] -= 1;
+    if (*p != 2) { return 3; }
+    s->at++;
+    s->at += 1;
+    (*s).at++;
+    s[0].at += 2;
+    if (*c.at != 5) { return 4; }
+    s->both[1]++;
+    s->both[1] += 2;
+    if (*c.both[1] != 3 || *c.both[0] != 0) { return 5; }
+  }
+  return 0;
+}

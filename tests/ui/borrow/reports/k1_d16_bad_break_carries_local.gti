@@ -1,0 +1,5 @@
+// RFC 0021: A view of a loop's local leaves by break.
+//@ check-fail
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} int get() { return this.value; } };
+bool yes() { return true; }
+int main() { int outer = 1; mut View<_> v{outer}; while (yes()) { int local = 5; v = View<_>(local); break; } return v.get(); }  //~ ERROR GTI-S2017

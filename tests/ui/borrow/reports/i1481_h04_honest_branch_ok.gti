@@ -1,0 +1,9 @@
+// #1481: The stored item, which borrows from the caller, is returned by both arms of a compile-time branch.
+//@ check-pass
+import std.utility;
+import std.vector;
+import std.meta;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Cell<T> { mut T item; mut int m = 1; public: Cell(T item) : item(item) {} void set(T next) mut { this.item = next; } T& peek() { return this.item; } int& own() { return this.m; } T get() { if constexpr (std::meta::type_of<T>().is_struct()) { return this.item; } return this.item; } };
+void mix<T>(mut Cell<T>& to, mut Cell<T>& from) { to.set(from.get()); }
+int main() { int p = 1; int o = 1; mut Cell<View<_>> c = Cell<View<_>>(View<_>(p)); { mut Cell<View<_>> from = Cell<View<_>>(View<_>(o)); mix(c, from); } mut std::vector<int> junk{}; junk.push_back(9); return c.peek().value - 1; }

@@ -1,0 +1,1 @@
+Add explicit missing-native-proof admission guards for MIR verification, optimization, lowered programs, constants and staged artifacts. The policy marker is not yet produced by normal lowering and does not defer legacy borrow rules.

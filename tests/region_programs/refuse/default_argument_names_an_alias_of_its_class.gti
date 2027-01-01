@@ -1,0 +1,13 @@
+// The alias names the lifetime of the class, which is `static` for this call,
+// and the temporary ends earlier. The caller has no such lifetime to compare.
+//! a name in the body that can bring a lifetime: Mine
+struct Num { int v; Num(int v) : v(v) {} ~Num() {} int& ref() { return this.v; } };
+struct View<lifetime a> { int&<a> item; View(int&<a> item) : item(item) {} int read() { return this.item; } };
+struct Box<lifetime a> {
+  using Mine = View<a>;
+  int&<a> item;
+  Box(int&<a> item) : item(item) {}
+  int look(int seen = Mine(Num(3).ref()).read()) { return seen; }
+};
+int fixed = 3;
+int main() { return Box<static>(fixed).look() - 3; }

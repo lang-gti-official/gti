@@ -1,0 +1,7 @@
+// The value is copied before the change.
+//! native
+import std.vector;
+enum class E { many(std::vector<int> v), none };
+std::vector<int> one() { mut std::vector<int> v{}; v.push_back(1); return v; }
+void grow(mut std::vector<int>& v) { v.reserve(4096u64); v[0u64] = 9; }
+int main() { mut E e = E::many(one()); switch (e) { case E::many(auto& v): { int r = v[0u64]; e = E::none; return r; } case E::none: return 0; } return 0; }

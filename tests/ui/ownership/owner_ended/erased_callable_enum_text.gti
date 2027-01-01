@@ -1,0 +1,12 @@
+// A captured enum that keeps text is retained text for an owned callable, as a
+// struct with the same field is.
+import std.functional;
+import std.string;
+import std.string_view;
+enum class Slot<lifetime a> { none, some(std::string_view<a> value) };
+int main() {
+  std::string text = std::string("abc");
+  Slot<_> slot = Slot<_>::some(text.view());
+  std::function<int()> call{[slot]() -> int { return 1; }}; //~ ERROR GTI-S2019 retained text
+  return call();
+}

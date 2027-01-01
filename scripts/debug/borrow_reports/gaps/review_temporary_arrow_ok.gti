@@ -1,0 +1,28 @@
+// RFC 0021: The result is used before the temporary ends.
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Plain {
+public:
+  mut int n = 3;
+  Plain() = default;
+  View look() { return View<_>(this.n); }
+};
+
+class Peek<lifetime a> {
+  Plain&<a> owner;
+public:
+  Peek(Plain&<a> owner) : owner(owner) {}
+  ~Peek() {}
+  Plain&<this> operator->() { return this.owner; }
+};
+
+int main() {
+  Plain plain{};
+  int seen = Peek<_>(plain)->look().get();
+  return seen - 3;
+}

@@ -328,13 +328,13 @@ Observation observe(std::string_view source, lang::OptimizationLevel level,
     gti_fuzz::fail("pipeline", "optimizer produced an incoherent program");
   }
   appendString(result.phaseFacts,
-               lang::MirPrinter().print(optimized.sourceMir));
+               lang::MirPrinter().print(optimized.sourceMir()));
   appendString(result.phaseFacts, lang::MirPrinter().print(optimized.mir));
   appendString(result.phaseFacts, lang::serializeOptimizationReportJson(
                                       optimized.report, levelName(level)));
 
   lang::LoweredProgramBuild lowered = lang::LoweredProgramBuilder().build(
-      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
+      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
       optimized.mir, optimized.report.transformations, target);
   if (!lowered.valid() || inject.loweredRejection) {
     // The driver reports this as internal compiler error GTI-B0001: every

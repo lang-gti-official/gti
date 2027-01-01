@@ -1,0 +1,23 @@
+// The base of the class holds a callable for one lifetime. Seen as the base of
+// a callable for every lifetime, it could be called with a shorter one.
+//! One::run: an override whose base has other lifetimes
+import std.functional;
+import std.utility;
+class Holds<T> {
+public:
+  mut T item;
+  Holds(mut T item) : item(std::move(item)) {}
+  virtual int run(int& n) { return 1; }
+};
+class One<lifetime a> : public Holds<std::function<int(int&<a>)>> {
+public:
+  One(std::function<int(int&<a>)> f) : Holds<std::function<int(int&<a>)>>(std::move(f)) {}
+  int run(int& n) override { return 2; }
+};
+int look(int& n) { return n; }
+int main() {
+  int n = 1;
+  mut One<_> one = One<_>(std::function<int(int&)>(look));
+  Holds<std::function<int(int&)>>& base = one;
+  return base.run(n) - 2;
+}

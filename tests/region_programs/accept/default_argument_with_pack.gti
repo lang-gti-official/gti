@@ -1,0 +1,4 @@
+// A default argument names the type parameters around it.
+struct Keys<Ts...> { Keys() = default; };
+int count<Ts...>(Keys<Ts...> keys = Keys<Ts...>()) { return 1; }
+int main() { return count<int32_t, int64_t>() - 1; }

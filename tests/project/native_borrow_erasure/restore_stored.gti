@@ -1,0 +1,5 @@
+import std.memory;
+import std.string;
+class View<lifetime a>{public:mut std::string_view<a> text;View(std::string_view<a> t):text(t){}};
+unsafe mut View<a>& restore<lifetime a>(mut std::erased_object&<a> e){unsafe{return std::restore_mut<View<a>>(e);}}
+int main(){return 0;}

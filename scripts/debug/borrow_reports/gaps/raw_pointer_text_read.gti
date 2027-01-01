@@ -1,0 +1,12 @@
+// RFC 0021: Text read through the address of a local outlives its owner.
+import std.string;
+import std.string_view;
+int main() {
+  mut std::string_view out = "n";
+  {
+    std::string s = "a string on the heap that is long enough";
+    mut std::string_view v = s.view();
+    unsafe { out = *&v; }
+  }
+  return out[0u64] == 'a' ? 0 : 1;
+}

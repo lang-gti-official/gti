@@ -1,0 +1,8 @@
+import std.string;
+import std.utility;
+import std.vector;
+class V<lifetime a> { public: std::string&<a> n; V(std::string&<a> n) : n(n) {} };
+void take<T>(T x) {}
+struct K { static mut int hold = 0; using S = V<static>; K() = default; };
+void f<lifetime a, lifetime b>(V<a> x, V<b> y) { K::hold = 1; take<K::S>(y); }
+int main() { return 0; }

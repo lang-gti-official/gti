@@ -1,0 +1,23 @@
+// The members of a union are the same memory.
+//! main: an assignment
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+[[c_abi]] struct Pair {
+  mut int first;
+  mut int second;
+};
+union Pairs {
+  mut Pair one;
+  mut Pair other;
+};
+int main() {
+  mut Number number{};
+  unsafe {
+    number.whole = 1;
+    int& kept = number.whole;
+    number.bits = 2u32;
+    return kept - 1;
+  }
+}

@@ -1,0 +1,18 @@
+// RFC 0021: A view of the text in a cell outlives the guard that protects it, and the text is then replaced.
+import std.ref_cell;
+import std.string;
+import std.string_view;
+
+struct Text {
+  mut std::string value{};
+  Text() = default;
+  std::string_view view() { return this.value.view(); }
+};
+
+int main() {
+  std::ref_cell<Text> cell{Text()};
+  cell.borrow_mut()->value = std::string("a text long enough for the heap, yes");
+  std::string_view held = cell.borrow()->view();  //~ ERROR GTI-S2045
+  cell.borrow_mut()->value = std::string("another text, longer than the first one, so it needs new storage");
+  return held == "a text long enough for the heap, yes" ? 0 : 1;
+}

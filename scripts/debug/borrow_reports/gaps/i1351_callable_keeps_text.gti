@@ -1,0 +1,21 @@
+// #1351: The same with the text itself.
+import std.functional;
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.vector;
+
+struct Owned { mut std::move_only_function<void(std::string_view)> keep{}; Owned() = default; };
+int main() {
+  auto kept = std::make_shared<std::ref_cell<std::vector<std::string_view>>>(std::vector<std::string_view>());
+  mut Owned owned{};
+  owned.keep = std::move_only_function<void(std::string_view)>([target = kept.clone()](std::string_view x) -> void { target->borrow_mut()->push_back(x); });
+  {
+    std::string owner = std::string("a text long enough for the heap, yes");
+    owned.keep(owner.view());
+  }
+  std::string other = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  auto values = kept->borrow();
+  return values->at(0u64) == "a text long enough for the heap, yes" ? 0 : 1;
+}

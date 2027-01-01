@@ -793,6 +793,8 @@ struct MirInstruction {
   // The successor must contain the unique matching Initialize instruction.
   std::optional<MirPlaceId> successResultDestination;
   UnsafeOperationKind unsafeOperation = UnsafeOperationKind::None;
+  // See SemanticModel::vouchedForeignCall.
+  bool vouchedForeignCall = false;
   bool rawMemoryAccess = false;
   std::optional<MirValueId> result;
   std::optional<MirPlaceId> destination;
@@ -1454,7 +1456,10 @@ mirExclusiveResultThroughLoans(const MirBody &body, const MirInstruction &call);
 // Body-level refinement: a constructor whose lowering silently transferred a
 // subobject into `this` without arming rollback routes no defined-failure
 // edges at all.
-[[nodiscard]] bool mirBodyRoutesFailureEdges(const MirBody &body);
+// `payloadTransfers` admits a constructor that hands prepared payloads to an
+// enum value. Only the native judgment follows what such a value borrows.
+[[nodiscard]] bool mirBodyRoutesFailureEdges(const MirBody &body,
+                                             bool payloadTransfers = false);
 [[nodiscard]] bool
 requiresMirFailureControlFlow(const MirInstruction &instruction);
 // A read that leaves its place available has nothing for a failure edge to
@@ -2396,6 +2401,15 @@ public:
   }
 
   [[nodiscard]] bool valid() const { return valid_; }
+  // An admission obligation, never evidence that native checking succeeded.
+  [[nodiscard]] bool requiresNativeBorrowProof() const {
+    return nativeBorrowProofRequired_;
+  }
+  // Lowered for a constant or a macro. Such a program has only the signature of
+  // a function that can't run during compilation. It's never code to emit.
+  [[nodiscard]] bool isStagedForNativeCheck() const {
+    return stagedForNativeCheck_;
+  }
   // The bodies of an invalid program where lowering gave up on a part of the
   // source and went on. They lack that part, so no analysis of one of them can
   // show that it is safe.
@@ -2462,6 +2476,12 @@ public:
 
   [[nodiscard]] const std::vector<MirClassInstance> &classInstances() const {
     return classes;
+  }
+
+  // The members of every union. The members of one union are the same memory,
+  // so two paths that part at such a field still overlap.
+  [[nodiscard]] const std::unordered_set<SymbolId> &unionMembers() const {
+    return unionMembers_;
   }
 
   [[nodiscard]] std::vector<MirClassInstance>::const_iterator
@@ -2590,6 +2610,8 @@ private:
   std::vector<ForeignStorageInfo> foreignStorage_;
   friend class MirLowerer;
   friend struct MirProgramTestAccess;
+  friend struct MirNativePolicyTestAccess;
+  friend class Frontend;
   friend struct mir_detail::AsyncFrameLowering;
   friend struct mir_detail::StagedProgramIdentity;
   friend struct mir_detail::StagedProgramCodec;
@@ -2597,6 +2619,8 @@ private:
   bool nativeObjectLayout_ = false;
   std::uint64_t semanticSnapshot_ = 0;
   bool valid_ = true;
+  bool nativeBorrowProofRequired_ = false;
+  bool stagedForNativeCheck_ = false;
   std::vector<MirBodyAddress> incompleteBodies_;
   SourceDebugProfile sourceDebugProfile_ = SourceDebugProfile::None;
   TargetInfo target_ = TargetInfo::host();
@@ -2616,6 +2640,9 @@ private:
   std::vector<MirIntegralEnum> integralEnums_;
   std::vector<MirClassInstance> classes;
   ClassTypeIndex classesByType_;
+  // Derived from `classes` by collectUnionMembers, wherever that list changes.
+  std::unordered_set<SymbolId> unionMembers_;
+  void collectUnionMembers();
   // Only authenticated bodyless declarations may carry this contract.
   std::unordered_set<HirFunctionInstanceId> noAmbientStorageImports_;
   // Unlike a scalar facade, this is an ordinary GTI definition checked in
@@ -2654,11 +2681,6 @@ struct MirConstantAddress {
   const SemanticType *referent = nullptr;
   bool erased = false;
 };
-
-// The fields of every union in the program. The members of one union are the
-// same memory, so two paths that part at such a field still overlap.
-[[nodiscard]] std::unordered_set<SymbolId>
-mirUnionMembers(const MirProgram &program);
 
 [[nodiscard]] const MirPlace *findMirConstantStorage(const MirProgram &program,
                                                      SymbolId symbol);

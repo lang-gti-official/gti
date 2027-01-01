@@ -1,0 +1,8 @@
+// A payload that one branch makes borrows text that is cleared.
+//! main: a mutable borrow
+import std.string;
+enum class Any { Plain(int value), Text(std::string_view value), Empty };
+int main() { mut std::string s{"a text that is long enough"}; int k = 1;
+  Any b = k == 1 ? Any::Text(s.view()) : Any::Empty;
+  s.clear();
+  return b == Any::Text("abc") ? 1 : 0; }

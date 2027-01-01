@@ -1,0 +1,19 @@
+// A call through a by-value callable parameter lends from the parameter as a
+// call through a local does.
+import std.memory;
+class Own {
+public:
+  mut std::unique_ptr<int> n;
+  Own() : n(std::make_unique<int>(4)) {}
+  int& operator()() { return *this.n; }
+};
+void eat<F>(F f) {}
+int run<F>(mut F f) {
+  if constexpr (sizeof(F) > 0) {
+    int& r = f();
+    eat(std::move(f)); //~ ERROR GTI-S2017
+    return r;
+  }
+  return 0;
+}
+int main() { return run(Own()); }

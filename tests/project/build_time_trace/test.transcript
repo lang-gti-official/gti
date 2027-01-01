@@ -27,3 +27,9 @@ $ gti build --time-trace checked.json --progress=never -v
 stderr: region-check summary:
 !stderr: gti: cache hit
 $ python3 check_trace.py checked.json checked
+unset GTI_REGION_CHECK
+env GTI_NATIVE_BORROW_CHECK=1
+$ rm -r build
+$ gti build --time-trace enforced.json --progress=never -v
+!stderr: gti: cache hit
+$ python3 check_trace.py enforced.json checked

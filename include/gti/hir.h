@@ -265,6 +265,8 @@ struct HirValue {
   OptionalPayload<HirWrittenUse> writtenUse;
   ExpressionInfo info;
   UnsafeOperationKind unsafeOperation = UnsafeOperationKind::None;
+  // See SemanticModel::vouchedForeignCall.
+  bool vouchedForeignCall = false;
   SymbolId symbol = 0;
   std::vector<HirValueId> operands;
   // A semantic result region executes statements at this expression's
@@ -1364,7 +1366,10 @@ public:
     }
   };
   // `entry` stands for an expression of its own and is not in the source.
-  void note(const HirProgram &constant, const FunctionDecl *entry);
+  // `generic` says that the constant is in a body whose own parameters are
+  // open.
+  void note(const HirProgram &constant, const FunctionDecl *entry,
+            bool generic = false);
   [[nodiscard]] const std::vector<Instance> &all() const { return noted; }
   // Those that `program` does not have, or has without their code.
   [[nodiscard]] std::vector<Instance>
@@ -1412,6 +1417,9 @@ struct HirLoweringResult {
     std::string reason;
   };
   std::optional<ConstantRejection> constantRejection;
+  // Constant lowering only: a construction that takes a field's default while
+  // that same default is lowered, on no condition. Running it never ends.
+  std::optional<Token> endlessDefault;
 
   [[nodiscard]] bool valid() const {
     return requiredSemanticBodies.empty() &&
@@ -1469,6 +1477,12 @@ struct HirLoweringScope {
   // Lower every constructor that a package could export, as every function
   // is. Other lowering waits for a construction.
   bool packageConstructors = false;
+  // Constant lowering only: keep the signature of a constructor that is not
+  // constexpr, as of such a function, instead of refusing all code that names
+  // it. And lower every class and lambda that the code names. Only for a caller
+  // that judges the whole program, and whose evaluator stops where it reaches
+  // what it can't run.
+  bool constantSignatures = false;
   // Lower for inspection what only the compiler runs or nothing calls: each
   // constructor of a non-generic class, including those a package cannot
   // export, consteval functions, macros and what they call, and what the

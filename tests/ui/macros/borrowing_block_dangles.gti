@@ -1,0 +1,16 @@
+// A macro block of an initializer can't use a value whose owner has ended.
+struct View {
+  int& item;
+  View(int& item) : item(item) {}
+};
+int fixed = 3;
+#macro int look() {
+  mut View view = View(fixed);
+  {
+    int own = 4;
+    view = View(own);
+  }
+  return view.item; //~ ERROR GTI-S2017
+}
+int first = look!();
+int main() { return first; }

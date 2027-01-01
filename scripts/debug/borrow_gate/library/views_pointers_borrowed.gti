@@ -1,0 +1,186 @@
+// `pointers` with elements that are views. Today's compiler refuses some of it, but after the new checker.
+import std.array;
+import std.experimental.optional;
+import std.functional;
+import std.memory;
+import std.optional;
+import std.paired_span;
+import std.polymorphic;
+import std.ref_cell;
+import std.resource;
+import std.resource_vector;
+import std.simd;
+import std.span;
+import std.string;
+import std.string_view;
+import std.utility;
+
+interface Shape { int sides(); void grow() mut; };
+class Square : public Shape { mut int n = 4; public: Square() {} int sides() override { return this.n; } void grow() mut override { this.n += 1; } };
+using size_t = uint64_t;
+int num<T>(T& x) { return 1; }
+
+int use_14_memory() {
+  std::string text{"ab"};
+  mut int n = 0;
+  { std::shared_ptr<std::string_view> p = nullptr; };
+  return n;
+}
+
+int use_29_memory() {
+  std::string text{"ab"};
+  mut int n = 0;
+  { mut std::optional<std::string_view> o = text.view(); n += num(std::move(o).value()); };
+  return n;
+}
+
+int pool_ways_storage() {
+  std::string text{"ab"};
+  mut int n = 0;
+  mut auto p = std::try_make_pool<std::string_view>(size_t(4)).value();
+  for (mut auto i = p.cbegin(); i != p.cend(); ++i) { n += num(*i); }
+  for (mut auto i = p.crbegin(); i != p.crend(); ++i) { n += num(*i); }
+  { mut auto i = p.begin_mut(); }
+  { auto e = p.end_mut(); }
+  { mut auto i = p.rbegin_mut(); }
+  { auto e = p.rend_mut(); }
+  return n;
+}
+
+int use_1_resources() {
+  std::string text{"ab"};
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<std::string_view, std::process_resource> c{bound};
+  c.push_back(text.view());
+  c.push_back(text.view());
+  mut int n = 0;
+  c.emplace_back(text.view());
+  return n;
+}
+
+int use_2_resources() {
+  std::string text{"ab"};
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<std::string_view, std::process_resource> c{bound};
+  c.push_back(text.view());
+  c.push_back(text.view());
+  mut int n = 0;
+  [[discard]] c.try_push_back(text.view());
+  return n;
+}
+
+int use_3_resources() {
+  std::string text{"ab"};
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<std::string_view, std::process_resource> c{bound};
+  c.push_back(text.view());
+  c.push_back(text.view());
+  mut int n = 0;
+  [[discard]] c.try_emplace_back(text.view());
+  return n;
+}
+
+int use_4_resources() {
+  std::string text{"ab"};
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<std::string_view, std::process_resource> c{bound};
+  c.push_back(text.view());
+  c.push_back(text.view());
+  mut int n = 0;
+  [[discard]] c.try_reserve(9);
+  return n;
+}
+
+int use_5_resources() {
+  std::string text{"ab"};
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<std::string_view, std::process_resource> c{bound};
+  c.push_back(text.view());
+  c.push_back(text.view());
+  mut int n = 0;
+  c.reserve(9);
+  return n;
+}
+
+int use_6_resources() {
+  std::string text{"ab"};
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<std::string_view, std::process_resource> c{bound};
+  c.push_back(text.view());
+  c.push_back(text.view());
+  mut int n = 0;
+  n += int(c.size() + c.capacity());
+  return n;
+}
+
+int use_7_resources() {
+  std::string text{"ab"};
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<std::string_view, std::process_resource> c{bound};
+  c.push_back(text.view());
+  c.push_back(text.view());
+  mut int n = 0;
+  if (c.empty()) { n += 1; };
+  return n;
+}
+
+int use_15_resources() {
+  std::string text{"ab"};
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<std::string_view, std::process_resource> c{bound};
+  c.push_back(text.view());
+  c.push_back(text.view());
+  mut int n = 0;
+  c.pop_back();
+  return n;
+}
+
+int use_16_resources() {
+  std::string text{"ab"};
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<std::string_view, std::process_resource> c{bound};
+  c.push_back(text.view());
+  c.push_back(text.view());
+  mut int n = 0;
+  c.clear();
+  return n;
+}
+
+int use_17_resources() {
+  std::string text{"ab"};
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<std::string_view, std::process_resource> c{bound};
+  c.push_back(text.view());
+  c.push_back(text.view());
+  mut int n = 0;
+  c.release();
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_14_memory();
+  sum += use_29_memory();
+  sum += pool_ways_storage();
+  sum += use_1_resources();
+  sum += use_2_resources();
+  sum += use_3_resources();
+  sum += use_4_resources();
+  sum += use_5_resources();
+  sum += use_6_resources();
+  sum += use_7_resources();
+  sum += use_15_resources();
+  sum += use_16_resources();
+  sum += use_17_resources();
+  return sum >= 0 ? 0 : 1;
+}

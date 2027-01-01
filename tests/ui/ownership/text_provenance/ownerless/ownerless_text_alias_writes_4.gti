@@ -2,11 +2,11 @@
 //@ check-pass
 import std.string;
 import std.utility;
-struct Label {
-  mut std::string_view text;
+struct Label<lifetime a> {
+  mut std::string_view<a> text;
   Label() : text("literal") {}
-  mut std::string_view& slot() mut { return this.text; }
-  std::string_view take() && { return this.text; }
+  mut std::string_view<a>&<this> slot() mut { return this.text; }
+  std::string_view<a> take() && { return this.text; }
 };
 void write(mut std::string_view& output, std::string_view input) { output = input; }
 

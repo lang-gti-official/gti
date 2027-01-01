@@ -1,0 +1,16 @@
+// The body hides both callables, which is fine for any lifetime, but then swaps them.
+//! main: a callable for one lifetime where each call chooses
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+using A = std::function_ptr<int(std::string_view)>;
+using L = std::function_ptr<int(std::string_view<static>)>;
+int any(std::string_view t) { return 1; }
+mut std::vector<std::string_view<static>> kept{};
+int keep(std::string_view<static> t) { kept.push_back(t); return 1; }
+class T { mut int* tag = nullptr; public: T() {} virtual int call() { return 0; } };
+class M<std::copy_constructible F, std::copy_constructible G> : public T { public: mut F f; mut G g; M(F f, G g) : T(), f(f), g(g) {} int call() override { int a = this.f("a"); int b = this.g("b"); return a + b; } };
+int swap<X>(mut M<std::function_ptr<int(X)>, std::function_ptr<int(X)>>& m) { std::shared_ptr<T> t = std::upcast_shared<T, M<std::function_ptr<int(X)>, std::function_ptr<int(X)>>>(std::make_shared<M<std::function_ptr<int(X)>, std::function_ptr<int(X)>>>(m.f, m.g)); m.f = m.g; return 1; }
+int main() { mut M<A, A> m = M<A, A>(A(any), A(keep)); int r = swap<std::string_view>(m); std::string s{"not static at all, and it is long"}; return m.f(s.view()) - 1; }

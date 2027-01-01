@@ -1,0 +1,10 @@
+// Nothing is written for the task, which reads as `static` until part D.
+import std.async;
+import std.functional;
+import std.utility;
+
+void f() {
+  std::move_only_function<std::task<int>() mut> call = std::move_only_function<std::task<int>() mut>(async [mut n = 5]() -> int { n += 1; await std::async::yield_now(); return n; });
+}
+
+int main() { f(); return 0; }

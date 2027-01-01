@@ -5,8 +5,20 @@
 // Every flow of a value becomes subset constraints between the slots of its
 // source and destination, stated by one exhaustive switch over instruction
 // kinds. Conclusions of the older borrow analysis that MIR also carries (loan
-// dependencies, return borrow origins, declared stores, EndBorrow) are not
-// read. Anything the switch cannot state is reported as unsupported.
+// dependencies, return borrow origins, declared stores, EndBorrow, and what a
+// loan says of its own entry, phase, end or exclusiveness) are not read. Which
+// loans a caller made and which wait for their write follows from the
+// instructions: nothing in the body makes the first, and an ActivateBorrow
+// names the second. Of a loan these are read, which lowering writes down from
+// the source and which decide nothing by themselves:
+//
+//   source       the place that a loan of a caller stands for
+//   access       the type of a loan where no operand has one
+//   storedField  the field that a constructor fills with it. The constructor's
+//                own list has to name the same field for the same argument, and
+//                a field that nothing fills is an error
+//
+// Anything the switch cannot state is reported as unsupported.
 
 #include "types.h"
 #include "written.h"
@@ -44,8 +56,77 @@ needsInstruction(const MirConstructorInitializer &initializer) {
          !initializer.generatedDefault || !initializer.arguments.empty();
 }
 
+// Provenance retained by generation for ambient effects. References name the
+// same region graph the solver judges; no legacy MIR loan origin is consulted.
+struct GlobalObservation {
+  Point at = 0;
+  Place place;
+  AccessKind kind = AccessKind::Read;
+  std::vector<std::pair<std::size_t, Region>> references;
+  // The first overlapping union/payload selector, if any.
+  std::optional<std::size_t> widenAt;
+  MirInstructionId instruction = 0;
+  std::optional<LoanIndex> through;
+};
+
+// The exact fresh lifetimes of one invocation, shared with its ordinary
+// argument/result flows. A zero callee owner denotes an erased signature.
+// Converting a function is not an invocation and adds no entry here.
+struct CallSlots {
+  MirInstructionId instruction = 0;
+  Point at = 0;
+  CalleeKey callee;
+  std::vector<Region> regions;
+};
+
+struct GlobalOrigin {
+  RegionGlobalPlace place;
+  bool widened = false;
+  // Of a global that nothing writes after its initializer.
+  bool constant = false;
+  bool operator==(const GlobalOrigin &) const = default;
+};
+struct AmbientGlobalSource {
+  GlobalOrigin origin;
+  // The borrow whose source lifetime this represents, for exclusivity and
+  // diagnostics. Ambient sources are universal but never the static region.
+  LoanIndex loan = 0;
+};
+
 struct GeneratedBody {
   Problem problem;
+  std::map<std::uint32_t, SymbolId> globalRoots;
+  std::vector<GlobalObservation> globalAccesses;
+  std::vector<CallSlots> callSlots;
+  std::map<MirInstructionId, Point> instructionPoints;
+  // Call/Construct/InitializeBase: arguments and two-phase activations finish
+  // here. instructionPoints names the following invocation/result point.
+  // Values borrowed for the call are kept live across this boundary.
+  std::map<MirInstructionId, Point> invocationPreparationPoints;
+  // Where an async body waits, and any other code can run.
+  std::vector<Point> suspensions;
+  std::map<Region, AmbientGlobalSource> globalSources;
+  // Canonical numeric places have no TypeTable selector identities. Preserve
+  // their original ambient provenance explicitly; never reconstruct a suffix.
+  std::map<LoanIndex, GlobalOrigin> canonicalGlobalLoans;
+  // Caller-visible acquisition targets, separate from lifetime inference.
+  // Private result copies map back to their original signature positions.
+  std::map<Region, std::set<std::pair<RegionGlobalOutput::Kind, std::size_t>>>
+      globalOutputSlots;
+  // Parallel to problem.loans; only the reference path is needed here.
+  std::vector<std::vector<std::pair<std::size_t, Region>>> loanReferences;
+  std::vector<std::optional<std::size_t>> loanWidenAt;
+
+  // Parallel to the problem's blocks.
+  std::vector<MirBlockId> blocks;
+  // The variable or temporary behind each storage root of this body.
+  struct Storage {
+    HirBindingId binding = 0;
+    bool temporary = false;
+    VariableIndex variable = noVariable;
+  };
+  std::vector<Storage> storages;
+
   // Parallel to the problem's flows, loans and accesses.
   std::vector<FlowOrigin> flows;
   // Both directions of a fixed receiver/argument tie, by exact flow.
@@ -56,8 +137,12 @@ struct GeneratedBody {
   std::map<LoanIndex, std::string> threadLocals;
   std::vector<FlowOrigin> accesses;
   std::map<std::string, std::size_t> unsupported;
+  // The first instruction with `callableForOneLifetime` as its reason.
+  MirInstructionId oneLifetimeCallable = 0;
   // All that a called function without its body could need, by function.
   InferredTable missingNeeds;
+  // The classes of the objects that it makes, bases included.
+  std::set<HirClassInstanceId> created;
   // The functions it calls or converts whose needs were not known. A function
   // that is judged and needs nothing is among them.
   std::set<CalleeKey> withoutNeeds;

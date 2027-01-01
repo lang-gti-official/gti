@@ -1,0 +1,28 @@
+// The thread returns a function pointer that takes text for `static`. Whoever
+// joins it cannot make it one that takes any text.
+//! main: the end of its
+//! concurrent
+import std.functional;
+import std.string;
+import std.string_view;
+import std.thread;
+thread_local mut std::string_view<static> slot = "first";
+void keep(std::string_view<static> text) { slot = text; }
+[[unsafe_transfer]] struct Box<T> {
+  T f;
+  Box(T f) : f(f) {}
+};
+Box<std::function_ptr<void(std::string_view<static>)>> make() {
+  std::function_ptr<void(std::string_view<static>)> p{keep};
+  return Box<std::function_ptr<void(std::string_view<static>)>>(p);
+}
+int main() {
+  std::string local{"a text that is long enough to live on the heap"};
+  mut auto thread =
+      std::thread_result<Box<std::function_ptr<void(std::string_view)>>>();
+  [[discard]] thread.start(
+      []() -> Box<std::function_ptr<void(std::string_view<static>)>> { return make(); });
+  auto result = thread.join();
+  if (result.has_value()) result.value().f(local.view());
+  return 0;
+}

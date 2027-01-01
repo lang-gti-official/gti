@@ -1,0 +1,53 @@
+// pair int/class/written_in_body.alias_argument/once/write_after_use/value
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+import std.utility;
+import std.vector;
+
+bool yes() { return true; }
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+int read(View& c) { return c.value; }
+class Look<lifetime a> {
+public:
+  int&<a> n;
+  Look(int&<a> n) : n(n) {}
+};
+T same<T>(T x) { return std::move(x); }
+concept observed<T> {
+  typename element;
+  int id(T source);
+};
+class Home {
+public:
+  using Kind = Look<static>;
+#if target.os == "never"
+  using Placed = Look<static>;
+#else
+  using Placed = Look<static>;
+#endif
+  Home() {}
+};
+for concept observed<Home> {
+  using element = Look<static>;
+  int id(Home source) { return 1; }
+};
+using Near = Look<static>;
+using Far = observed<Home>::element;
+void filled<T, U = Look<static>>(T x, U y) {}
+void write<lifetime a, lifetime b>(Look<static> y) {
+  int n = same<Near>(y).n;
+}
+
+int main() {
+  mut int p = 1;
+  mut int o = 1;
+  View<_> out = View<_>(o);
+  int seen = read(out);
+  o = 2;
+  return seen - 1;
+}

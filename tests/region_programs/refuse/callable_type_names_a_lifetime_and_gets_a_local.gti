@@ -1,0 +1,13 @@
+// The type names a lifetime of the signature, and a local does not have it.
+//! use: the end of its storage
+import std.functional;
+struct View<lifetime a> {
+  int&<a> item;
+  View(int&<a> item) : item(item) {}
+  int read() { return this.item; }
+};
+int use<lifetime b>(std::function<int(View<b>)> f, View<b> given) {
+  int local = given.read();
+  return f(View<_>(local));
+}
+int main() { return 0; }

@@ -1,0 +1,29 @@
+// The object may not change under a name for one of its fields.
+//! reference borrowed from it may still be live
+//! native
+class Box<lifetime a> {
+public:
+  int&<a> v;
+  Box(int&<a> v) : v(v) {}
+  int get() { return v; }
+};
+class Keep<lifetime a> {
+public:
+  mut Box<a> box;
+  mut Box<a> other;
+  mut int k;
+  Keep(Box<a> box) : box(box), other(box), k(1) {}
+};
+int read(Box<_>& box) { return box.v; }
+int whole(Keep<_>& keep) { return keep.box.v; }
+void change<lifetime a>(mut Keep<a>& keep, Box<a> other) { keep.box = other; }
+int main() {
+  mut int number = 7;
+  mut Keep<_> keep{Box<_>(number)};
+  mut auto call = [mut &keep]() -> int {
+    Box<_>& b = keep.box;
+    change(keep, keep.other);
+    return read(b);
+  };
+  return call();
+}

@@ -1,0 +1,15 @@
+// #1474: The text changes before the copy is read.
+import std.string;
+import std.string_view;
+import std.vector;
+struct Name { std::string_view text; Name(std::string_view text) : text(text) {} };
+int main() {
+  mut std::string owner = std::string("abc");
+  mut std::vector<Name> list{};
+  list.push_back(Name(owner.view()));
+  Name& first = list[0u64];
+  Name copy = first;
+  list.clear();
+  owner = std::string("another text, long enough for the heap");
+  return int(copy.text.size()) - 3;
+}

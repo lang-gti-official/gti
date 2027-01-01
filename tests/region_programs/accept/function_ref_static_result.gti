@@ -1,0 +1,10 @@
+// The same through a view of a closure.
+//! native
+import std.functional;
+int main() {
+  auto c = [](int& x) -> std::string_view<static> { return "none"; };
+  std::function_ref<std::string_view<static>(int&)> f{c};
+  mut std::string_view<static> k = "a";
+  { int n = 1; k = f(n); }
+  return k.size() == 4u64 ? 0 : 1;
+}

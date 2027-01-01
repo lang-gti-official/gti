@@ -3,9 +3,9 @@
 import std.string;
 import std.string_view;
 
-struct Frame { std::string label; int& count; };
-Frame get(std::string_view name, int& x) {
-  Frame frame{.label = std::string(name), .count = x};
+struct Frame<lifetime a> { std::string label; int&<a> count; };
+Frame<a> get<lifetime a>(std::string_view name, int&<a> x) {
+  Frame<a> frame{.label = std::string(name), .count = x};
   return frame;
 }
 int main() {

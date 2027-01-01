@@ -8,6 +8,7 @@
 #include "../../src/compiler/mir_loan_liveness.h"
 #include "../../src/compiler/mir_storage_effects.h"
 #include "../../src/compiler/mir_verification_queries.h"
+#include "../verified_mir_test_access.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 
@@ -2043,7 +2044,7 @@ int use() {
   const lang::FrontendResult copyAssignment = lang::Frontend().analyze(
       "stored-carrier-copy-assignment.gti", copyAssignmentSource);
   expect(copyAssignment.canGenerateCode() &&
-             lang::verifyMirProgram(copyAssignment.mir).valid(),
+             gti_test::verifyMir(copyAssignment.mir).valid(),
          "whole-record shared replacement releases the previous owner and "
          "retains the replacement's referent");
   auto referenceCallSource =
@@ -2056,7 +2057,7 @@ int use() {
   const auto referenceCall = lang::Frontend().analyze(
       "stored-carrier-replaced-reference-argument.gti", referenceCallSource);
   expect(referenceCall.canGenerateCode() &&
-             lang::verifyMirProgram(referenceCall.mir).valid(),
+             gti_test::verifyMir(referenceCall.mir).valid(),
          "passing a replaced record's referent to a helper uses its current "
          "owner rather than retaining the previous value's dependency");
   auto referenceReturnSource = referenceCallSource;
@@ -2065,7 +2066,7 @@ int use() {
   const auto referenceReturn = lang::Frontend().analyze(
       "stored-carrier-replaced-reference-return.gti", referenceReturnSource);
   expect(referenceReturn.canGenerateCode() &&
-             lang::verifyMirProgram(referenceReturn.mir).valid(),
+             gti_test::verifyMir(referenceReturn.mir).valid(),
          "a reference-returning helper preserves the current field referent");
   if (referenceReturn.canGenerateCode()) {
     auto forged = referenceReturn.mir;
@@ -2096,7 +2097,7 @@ int use() {
           }
         }
     }
-    const auto verification = lang::verifyMirProgram(forged);
+    const auto verification = gti_test::verifyMir(forged);
     expect(
         changed &&
             std::any_of(
@@ -2145,7 +2146,7 @@ int main() {
 }
 )gti",
         {root / "stdlib/prelude.gti"}, {}, {root / "stdlib"});
-    expect(mixed.canGenerateCode() && lang::verifyMirProgram(mixed.mir).valid(),
+    expect(mixed.canGenerateCode() && gti_test::verifyMir(mixed.mir).valid(),
            "reference pack lanes preserve text and user-record contents like "
            "ordinary reference formals");
     if (mixed.canGenerateCode()) {
@@ -2173,7 +2174,7 @@ int main() {
         if (changed)
           break;
       }
-      expect(changed && !lang::verifyMirProgram(forged).valid(),
+      expect(changed && !gti_test::verifyMir(forged).valid(),
              "a text reference pack lane cannot lose its independently "
              "verified external-content dependency");
       auto wrongLane = mixed.mir;
@@ -2205,7 +2206,7 @@ int main() {
         if (switched)
           break;
       }
-      expect(switched && !lang::verifyMirProgram(wrongLane).valid(),
+      expect(switched && !gti_test::verifyMir(wrongLane).valid(),
              "distinct text reference lanes cannot exchange their content "
              "authorities even when their types match");
     }

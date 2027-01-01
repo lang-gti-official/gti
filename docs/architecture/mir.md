@@ -5236,12 +5236,9 @@ carries the source span of the HIR value or statement involved and uses the
 same diagnostic codes as the corresponding ownership errors, with the loan's
 origin and its later use as related notes. `mirBorrowDiagnostics` in
 `src/compiler/frontend.cpp` maps MIR rejections to them, and the LSP publishes
-the same diagnostics. The `OwnerlessRequirement` rejection kind, which the
-frontend reports as GTI-S2017 at the storage or call site, has no producer
-since the text contracts were retired (L-OWN-02 phase 4). Missing producer
-evidence remains a verifier failure rather than being treated as proof of
-ownerless data. MIR types and
-both backends see only erased types; lifetimes never change MIR shape, layout
+the same diagnostics. Missing producer evidence remains a verifier failure
+rather than being treated as proof of ownerless data. MIR types and both
+backends see only erased types; lifetimes never change MIR shape, layout
 or emitted code, so a lifetime-free program produces the same MIR as before
 RFC 0004.
 

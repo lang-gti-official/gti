@@ -1,0 +1,28 @@
+import std.string;
+import std.string_view;
+import std.vector;
+
+interface Store {
+  void put(mut std::vector<std::string_view>& all, std::string_view text);
+};
+
+class Counter : public Store {
+public:
+  int calls = 0;
+  Counter() {}
+  void put(mut std::vector<std::string_view>& all, std::string_view text) override { std::string_view first = text; }
+};
+
+void pass<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& all, std::string_view<b> text, Store& to) {
+  to.put(all, text);
+}
+
+int main() {
+  mut std::vector<std::string_view> all{};
+  {
+    std::string name{"a name that is long enough to live on the heap"};
+    Counter to{};
+    pass(all, name.view(), to);
+  }
+  return int(all.size());
+}

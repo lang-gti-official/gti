@@ -1,0 +1,21 @@
+export module lib;
+import std.functional;
+import std.memory;
+import std.string_view;
+export class Base { mut int* tag = nullptr; public: Base() {} virtual int id() { return 0; } };
+export class Taker<lifetime a> : public Base {
+  std::function_ptr<int(std::string_view<a>)> f;
+public:
+  Taker(std::function_ptr<int(std::string_view<a>)> f) : Base(), f(f) {}
+  int id() override { return 1; }
+  int run(std::string_view<a> text) { return this.f(text); }
+};
+int size(std::string_view<static> text) { return int(text.size()); }
+export std::shared_ptr<Base> make() {
+  std::function_ptr<int(std::string_view<static>)> f{size};
+  return std::upcast_shared<Base, Taker<static>>(std::make_shared<Taker<static>>(f));
+}
+export std::shared_ptr<D> back<std::storage_element D>(std::shared_ptr<Base>& base)
+    requires outlives<D, static> {
+  return base.downcast<D>();
+}

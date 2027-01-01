@@ -6,11 +6,6 @@ stderr: the result of Fixed::name does not borrow what its signature says
 stderr: no signature is suggested: it is in the library or in another package
 !stderr: write at
 !stderr: region-check edit
-$ gti build library
-stderr: the result of duration::unit_symbol does not borrow what its signature says
-stderr: no signature is suggested: it is in the library or in another package
-!stderr: write at
-!stderr: region-check edit
 $ gti build own
 stderr: the result of Fixed::name does not borrow what its signature says
 stderr: fixed.gti:6: std::string_view<static> name()

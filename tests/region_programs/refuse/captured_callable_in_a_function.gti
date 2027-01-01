@@ -1,0 +1,25 @@
+// The closure needs text that lives as long as what its captured pointer takes,
+// and `std::function` calls it with any.
+//! This callable takes borrows of one lifetime only
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+
+mut std::vector<std::string_view<static>> kept{};
+
+int keep(std::string_view<static> text) {
+  kept.push_back(text);
+  return 0;
+}
+
+int store() {
+  std::function_ptr<int(std::string_view<static>)> pointer{keep};
+  std::function<int(std::string_view)> function{
+      [pointer](std::string_view text) -> int { return pointer(text); }};
+  std::string text{"a text that is long enough to live on the heap"};
+  return function(text.view());
+}
+
+int main() { return store(); }

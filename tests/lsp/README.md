@@ -117,8 +117,8 @@ int main() { int /*@x*/x = 0; return x; }
 For the few tests whose subject is protocol sequencing (initialize/shutdown,
 version ordering, cancellation, malformed input). Each line after the `// `
 purpose line (further `//` lines are comments; `//@ execution-profile:` and
-`//@ raw-pointer-audit:` lines are the server's options) is one step against
-a fresh `gti_lsp`. An `expect` fails at once, naming what it awaited, when
+`//@ raw-pointer-audit:` lines are the server's options, and `//@ env:
+NAME=value` sets a variable for it) is one step against a fresh `gti_lsp`. An `expect` fails at once, naming what it awaited, when
 the server falls idle (no message and no CPU for a second), or after 3 s
 without any message once the server has published diagnostics, rather than
 waiting for the whole test deadline:

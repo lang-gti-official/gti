@@ -2,6 +2,7 @@
 
 #include "gti/driver/compilation.h"
 #include "gti/frontend.h"
+#include "gti/region_link_records.h"
 
 #include <optional>
 
@@ -16,7 +17,14 @@ FrontendResult analyzeForArtifact(
 // With `retain`, a successful generation moves the analysis there.
 CompilationResult generateArtifact(const CompilationRequest &, FrontendResult,
                                    Backend &, ProgressObserver *,
-                                   FrontendResult *retain = nullptr);
+                                   FrontendResult *retain = nullptr,
+                                   const LlvmMaterialization * = nullptr);
+// Metadata/transport boundary, also used to test incomplete native selections.
+[[nodiscard]] std::optional<ApplicationRegionLinkSelection>
+bindApplicationRegionLinkSelection(const RegionLinkRecords &,
+                                   const RegionLinkBodyNames &,
+                                   const LlvmMaterialization &,
+                                   const BackendArtifact &);
 
 class ApplicationRecords;
 // Compiles only what was edited since a recorded build. Nothing if that does

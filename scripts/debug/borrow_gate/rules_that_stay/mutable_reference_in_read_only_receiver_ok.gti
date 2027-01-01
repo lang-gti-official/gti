@@ -1,0 +1,4 @@
+struct Cell { mut int value = 1; int fixed = 2; Cell() = default; void edit() mut { mut int& w = this.value; w = 5; } };
+int main() {
+  mut Cell c{}; c.edit(); return c.value - 5;
+}

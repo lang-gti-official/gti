@@ -1,0 +1,32 @@
+// A reference to an object that borrows implies which region lives longer.
+//@ run-pass
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+mut int&<a> pass<lifetime a, lifetime b, lifetime c>(mut int&<b> x,
+                                                     View<b>&<a> hint) {
+  return x;
+}
+
+class Holder {
+public:
+  Holder() {}
+  mut int&<a> pass<lifetime a, lifetime b>(View<b>&<a> hint, mut int&<b> x) {
+    return x;
+  }
+};
+
+int main() {
+  mut int o = 1;
+  int p = 2;
+  View<_> v{p};
+  mut int& r = pass(o, v);
+  r = 5;
+  if (o != 5) { return 1; }
+  Holder h{};
+  h.pass(v, o) = 6;
+  return o - 6;
+}

@@ -1,0 +1,343 @@
+{
+ "about": "Errors of today's compiler that the borrow checker of RFC 0021 doesn't replace. For each a program that only this error stops (`NAME_bad.gti`), and one beside it that compiles (`NAME_ok.gti`). `stay`: the checker replaces nothing of this code. `split`: it replaces other messages of the code, so this one needs a code of its own first. `until`: the checker still lacks a rule. `lost`: the switch loses the error, and no memory error follows from that. `without` says what happens if the error is gone. `old_errors.json` says it for each message. `beside` is another code that stops the same program. `valid_twin` is `refused` where the rule stops the valid program too: a loss as long as the rule stays.",
+ "stay": [
+  {
+   "program": "constant_with_destructor",
+   "code": "GTI-S2061",
+   "beside": "GTI-S2057",
+   "message": "constexpr program storage cannot retain runtime ownership",
+   "without": "Nothing is lost as long as GTI-S2057 stops the same constants; this message says the reason. Every other use of this code goes: globals are never destroyed."
+  },
+  {
+   "program": "initializer_reads_later_global",
+   "code": "GTI-S2068",
+   "without": "A global would be read before it is initialized. That globals are never destroyed changes nothing here."
+  },
+  {
+   "program": "thread_takes_view",
+   "code": "GTI-S2084",
+   "without": "A thread that is never joined would keep a borrow of a local of a function that has returned."
+  },
+  {
+   "program": "transferable_interface",
+   "code": "GTI-S2059",
+   "without": "An owner of the interface may go to another thread, and nobody could see that it holds a borrow."
+  },
+  {
+   "program": "pool_job_takes_view",
+   "code": "GTI-S2029",
+   "without": "A pool's job would keep a borrow of a local after the function has returned."
+  },
+  {
+   "program": "blocking_job_takes_reference",
+   "code": "GTI-S2046",
+   "without": "The job runs on a thread of its own and would keep the reference."
+  },
+  {
+   "program": "concurrent_global_changes",
+   "code": "GTI-S2060",
+   "without": "Two threads could change the global at once, and a borrow of it could be written over by another thread."
+  },
+  {
+   "program": "used_after_move",
+   "code": "GTI-S2018",
+   "message": "has already been moved",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "switched_after_move",
+   "code": "GTI-S2018",
+   "message": "has already been moved",
+   "without": "The new checker accepts it."
+  },
+  {
+   "program": "moved_on_one_path",
+   "code": "GTI-S2018",
+   "message": "may have been moved on another",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "moved_in_loop",
+   "code": "GTI-S2018",
+   "message": "is not available at a reachable loop backedge",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "moved_out_of_reference",
+   "code": "GTI-S2018",
+   "message": "std::move cannot consume a reference",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "receiver_left_moved",
+   "code": "GTI-S2018",
+   "message": "while part of",
+   "without": "The new checker accepts it."
+  },
+  {
+   "program": "copied_without_copying",
+   "code": "GTI-S2018",
+   "message": "would call the deleted copy constructor",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "moved_thread_local",
+   "code": "GTI-S2018",
+   "message": "cannot consume thread-local",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "moved_global",
+   "code": "GTI-S2018",
+   "message": "cannot consume global",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "moved_unknown_element",
+   "code": "GTI-S2018",
+   "message": "constant fixed-array index",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "moved_in_destructor",
+   "code": "GTI-S2018",
+   "message": "in a destructor",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "consuming_method_on_named_object",
+   "code": "GTI-S2022",
+   "message": "A consuming method requires",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "mutable_pattern_on_fixed_enum",
+   "code": "GTI-S2067",
+   "message": "A mutable payload pattern requires",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "enum_that_contains_itself",
+   "code": "GTI-S2067",
+   "message": "recursive by-value",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "no_room_for_the_object",
+   "code": "GTI-S2019",
+   "message": "inline capacity",
+   "without": "The new checker accepts it."
+  },
+  {
+   "program": "missing_operator",
+   "code": "GTI-S2022",
+   "message": "does not define",
+   "without": "The new checker has no verdict."
+  },
+  {
+   "program": "switch_misses_a_case",
+   "code": "GTI-S2067",
+   "message": "is not exhaustive",
+   "without": "The new checker accepts it."
+  },
+  {
+   "program": "group_keeps_task_with_text",
+   "code": "GTI-S2140",
+   "message": "keeps it beyond the call",
+   "without": "Without the error the compiler fails with an internal error."
+  }
+ ],
+ "split": [
+  {
+   "program": "mutable_reference_of_fixed_value",
+   "code": "GTI-S2017",
+   "message": "A mutable reference requires a mutable initializer",
+   "without": "The new checker accepts it."
+  },
+  {
+   "program": "mutable_argument_of_fixed_value",
+   "code": "GTI-S2017",
+   "message": "requires a mutable value for parameter",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "mutable_result_of_fixed_value",
+   "code": "GTI-S2017",
+   "message": "Mutable reference return requires a mutable value",
+   "without": "The new checker accepts it."
+  },
+  {
+   "program": "mutable_result_of_read_only_receiver",
+   "code": "GTI-S2017",
+   "message": "A mutable reference return requires a mutable receiver",
+   "without": "The new checker accepts it."
+  },
+  {
+   "program": "mutable_reference_in_read_only_receiver",
+   "code": "GTI-S2017",
+   "message": "Cannot bind a mutable reference to field",
+   "without": "The new checker accepts it."
+  },
+  {
+   "program": "mutable_argument_of_temporary",
+   "code": "GTI-S2017",
+   "message": "cannot bind a mutable reference to a temporary",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "reference_without_initializer",
+   "code": "GTI-S2017",
+   "message": "Reference bindings require an initializer",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "reference_to_void",
+   "code": "GTI-S2017",
+   "message": "References cannot refer to void",
+   "without": "The new checker accepts it."
+  },
+  {
+   "program": "reference_of_another_type",
+   "code": "GTI-S2017",
+   "message": "Reference requires an exact",
+   "without": "The new checker has no verdict."
+  },
+  {
+   "program": "reference_result_of_another_type",
+   "code": "GTI-S2017",
+   "message": "Reference return requires an exact",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "reference_of_temporary",
+   "code": "GTI-S2017",
+   "message": "Reference initializer must be an addressable value",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "reference_result_of_temporary",
+   "code": "GTI-S2017",
+   "message": "Reference return requires an addressable value",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "reference_field_without_constructor",
+   "code": "GTI-S2045",
+   "message": "A stored reference field requires a declared constructor",
+   "without": "The new checker accepts it."
+  },
+  {
+   "program": "mutable_reference_of_read_only_reference",
+   "code": "GTI-S2017",
+   "message": "A read-only loan cannot be upgraded",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "mutable_reference_of_read_only_parameter",
+   "code": "GTI-S2017",
+   "message": "A mutable reference requires a mutable initializer",
+   "without": "The new checker accepts it."
+  },
+  {
+   "program": "reference_as_type_argument",
+   "code": "GTI-S2017",
+   "message": "A reference type substituted into a",
+   "without": "The new checker accepts it."
+  },
+  {
+   "program": "argument_that_is_no_place",
+   "code": "GTI-S2017",
+   "message": "cannot bind a reference to a temporary",
+   "without": "Without the error the compiler fails with an internal error."
+  },
+  {
+   "program": "reference_to_reference",
+   "code": "GTI-S2017",
+   "message": "References cannot refer to another reference",
+   "without": "The new checker accepts it."
+  },
+  {
+   "program": "type_pattern_with_two_lifetimes",
+   "code": "GTI-S2127",
+   "message": "fixed by the patterned primary",
+   "without": "The new checker has no verdict."
+  },
+  {
+   "program": "temporary_union",
+   "code": "GTI-S2017",
+   "message": "is not a concrete class or struct temporary",
+   "without": "Without the error the compiler fails with an internal error."
+  }
+ ],
+ "until": [
+  {
+   "program": "global_holds_borrow",
+   "code": "GTI-S2045",
+   "without": "A global would hold a borrow of something that ends or changes while the program still runs.",
+   "needs": "a rule of the new checker: a global borrows only from an immutable global",
+   "message": "cannot have global or static storage duration"
+  },
+  {
+   "program": "thread_local_holds_borrow",
+   "code": "GTI-S2045",
+   "message": "cannot have global or static storage duration",
+   "without": "Without the error the compiler fails with an internal error.",
+   "needs": "a rule of the new checker for what a thread_local may hold"
+  },
+  {
+   "program": "static_of_thread_local",
+   "code": "GTI-S2127",
+   "message": "cannot borrow thread-local storage",
+   "without": "The new checker accepts it.",
+   "needs": "a thread_local that ends with its thread in the new checker"
+  },
+  {
+   "program": "bound_on_type",
+   "code": "GTI-S2127",
+   "message": "This call requires type",
+   "without": "The new checker accepts it.",
+   "needs": "a rule of the new checker for a bound on a type itself, #1560"
+  },
+  {
+   "program": "associated_type_that_ends",
+   "code": "GTI-S2127",
+   "message": "Associated type",
+   "without": "The new checker accepts it.",
+   "needs": "a rule of the new checker for a bound on a type itself, #1560"
+  },
+  {
+   "program": "pointer_result_text",
+   "code": "GTI-S2045",
+   "message": "result is ownerless, but this target returns text from",
+   "without": "The compiler can't build HIR, so there is no verdict.",
+   "needs": "a verdict of the new checker on what a call through a pointer returns",
+   "valid_twin": "refused"
+  },
+  {
+   "program": "pointer_result_captured_text",
+   "code": "GTI-S2045",
+   "message": "cannot be returned through a GTI invocation pointer",
+   "without": "The compiler can't build HIR, so there is no verdict.",
+   "needs": "a verdict of the new checker on the conversion of a closure to a pointer, because the text comes from a capture",
+   "valid_twin": "refused"
+  },
+  {
+   "program": "pointer_result_class",
+   "code": "GTI-S2093",
+   "message": "A signature-erased borrowed-state result needs a result-origin contract",
+   "without": "There is no MIR, so there is no verdict.",
+   "needs": "a verdict of the new checker on what a call through a pointer returns",
+   "valid_twin": "refused"
+  }
+ ],
+ "lost": [
+  {
+   "program": "second_lock_of_same_mutex",
+   "code": "GTI-S2017",
+   "message": "Cannot read storage while an overlapping mutable borrow may still be live.",
+   "without": "The program compiles and stops for ever, or fails when the system reports the deadlock. That is no memory error, and rustc accepts it too.",
+   "today": "One special case: `isDefaultLibraryMutexGuardCarrier` recognizes the library's `mutex_guard` by its fields, and `borrowAccess` calls what the guard borrows `mut`, although `lock()` takes a read-only mutex. The rest is the ordinary rule for loans, which the new checker replaces, so nothing of it stays by itself. It sees only the same named mutex: two references to one mutex and two `shared_ptr` to it compile today. `ref_cell` has no such case.",
+   "needs": "a rule in the new checker: `lock()` also borrows, as `mut` and for as long as the guard lives, a part of the mutex that only `lock()` uses. Then only a second `lock()` conflicts. Today's rule also refuses to pass the mutex on by reference while the guard lives"
+  }
+ ]
+}

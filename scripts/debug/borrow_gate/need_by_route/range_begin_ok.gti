@@ -1,0 +1,12 @@
+import std.string;
+import std.utility;
+import std.functional;
+import std.vector;
+import std.optional;
+import std.memory;
+class V<lifetime a> { public: std::string&<a> n; V(std::string&<a> n) : n(n) {} };
+void take<T>(T x) {}
+class It { public: mut int i; It(int i) : i(i) {} int operator*() { return 1; } void operator++() mut { this.i += 1; } bool operator!=(It& o) { return this.i != o.i; } };
+class R { public: V v; R(V v) : v(v) {} It begin() { take<V<static>>(this.v); return It(0); } It end() { return It(1); } };
+void f<lifetime a, lifetime b>(V<a> x, V<static> y) { R r{y}; for (int i : r) {} }
+int main() { return 0; }

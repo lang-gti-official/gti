@@ -1,0 +1,14 @@
+// #1409: The guard has no destructor.
+class Guard<lifetime a> {
+public:
+  mut int&<a> owner;
+  Guard(mut int&<a> value) : owner(value) {}
+};
+mut int&<a> escape<lifetime a>(mut Guard<a> value) {
+  return value.owner;
+}
+int main() {
+  mut int value = 7;
+  mut int& r = escape(Guard<_>(value));
+  return r - 7;
+}

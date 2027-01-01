@@ -1,0 +1,2 @@
+import std.memory;
+int main(){int x=42;std::erased_object& e=std::erase_ref(x);unsafe{return std::restore_ref<int>(e)-42;}}

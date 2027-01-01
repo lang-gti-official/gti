@@ -1,0 +1,6 @@
+// The same in a type argument of a call.
+//! main: a lifetime written in the body
+import std.meta;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} int read() { return this.n; } };
+int peek<T>(T x) { return 1; }
+int main() { int k = 1; return peek<std::meta::callable_return_type<V<static>()>>(V(k)) - 1; }

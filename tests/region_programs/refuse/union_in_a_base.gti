@@ -1,0 +1,6 @@
+// Members of a union share their memory: also in a base.
+//! main: an assignment
+union Number { mut int whole; mut uint32_t bits; };
+class UB { public: mut Number n{}; UB() = default; };
+class UD : public UB { public: UD() : UB() {} };
+int main() { mut UD d{}; unsafe { d.n.whole = 1; int& k = d.n.whole; d.n.bits = 2u32; return k - 1; } }

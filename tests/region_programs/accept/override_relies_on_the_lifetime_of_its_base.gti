@@ -1,0 +1,54 @@
+// What the type of the base names, a call through it gives. An override can
+// keep it, or just name it.
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+interface Target<T> { int invoke(T value); };
+class Keep : public Target<std::string_view<static>> {
+public:
+  Keep() {}
+  int invoke(std::string_view<static> value) override {
+    slot = value;
+    return 1;
+  }
+};
+struct View<lifetime a> {
+  int&<a> item;
+  View(int&<a> item) : item(item) {}
+  int read() { return this.item; }
+};
+int fixed = 3;
+class Base<T> {
+public:
+  Base() {}
+  virtual int invoke(T value) mut { return 0; }
+};
+class Keeper<U> : public Base<U> {
+public:
+  mut U kept;
+  Keeper(U first) : Base<U>(), kept(first) {}
+  int invoke(U value) mut override {
+    this.kept = value;
+    return 1;
+  }
+};
+class Size<lifetime a> : public Target<std::string_view<a>> {
+public:
+  Size() {}
+  int invoke(std::string_view<a> value) override { return int(value.size()); }
+};
+int text(Target<std::string_view<static>>& target) {
+  return target.invoke("text");
+}
+int number(mut Base<View<static>>& target) {
+  return target.invoke(View<static>(fixed));
+}
+int main() {
+  Keep keep{};
+  if (text(keep) != 1 || slot.size() != 4) return 1;
+  mut Keeper<View<static>> keeper{View<static>(fixed)};
+  if (number(keeper) != 1 || keeper.kept.read() != 3) return 2;
+  std::string local{"abc"};
+  Size<_> size{};
+  return size.invoke(local.view()) - 3;
+}

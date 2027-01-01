@@ -1,0 +1,26 @@
+// The field belongs to the object, which need not live as long as what it borrows.
+//! The result can borrow from 'own'
+//! native
+import std.utility;
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  mut int count;
+  Own(int&<a> link) : link(link), count(link) {}
+};
+enum class Slot<lifetime a> {
+  none,
+  some(int&<a> value)
+};
+Slot<a> of<lifetime a>(int&<a> value) { return Slot<_>::some(value); }
+int read<lifetime a>(Slot<a>& slot) {
+  switch (slot) {
+  case Slot::none: return 1;
+  case Slot::some(auto& value): return value;
+  }
+}
+Slot<a> bad<lifetime a>(Own<a>& own) {
+  auto r = of(own.count);
+  return std::move(r);
+}
+int main() { return 0; }

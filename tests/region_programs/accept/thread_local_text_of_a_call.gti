@@ -1,0 +1,24 @@
+// A function gives a thread-local variable its static text.
+//! native
+import std.string;
+import std.string_view;
+std::string make() { return std::string("a text that is long enough for the heap"); }
+std::string_view same(std::string_view text) { return text; }
+std::string_view<static> fixed() { return "abcd"; }
+std::string_view<static> name(uint64_t size) {
+  if (size > 3u64) { return "abc"; }
+  return "abcd";
+}
+bool pick() { return true; }
+thread_local std::string_view word = same("abc");
+thread_local std::string_view other = fixed();
+thread_local std::string_view chosen = pick() ? "abc" : "abcd";
+thread_local std::string_view named = name(make().size());
+class Box {
+public:
+  thread_local static std::string_view word = same("abc");
+};
+int main() {
+  thread_local std::string_view local = same("abc");
+  return int(word.size() + other.size() + chosen.size() + named.size() + Box::word.size() + local.size()) - 19;
+}

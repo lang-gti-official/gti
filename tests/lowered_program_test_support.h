@@ -23,7 +23,7 @@ inline lang::LoweredProgram lowerProgram(
     const std::vector<lang::MirTransformRecord> &transformations = {}) {
   lang::LoweredProgramBuild lowered = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, sourceMir,
-      optimizedMir, transformations, target);
+      optimizedMir, transformations, target, {}, frontend.nativeRegionProof());
   if (!lowered.valid()) {
     throw std::logic_error(
         lowered.issues.empty()
@@ -46,11 +46,12 @@ optimizeProgram(const lang::FrontendResult &frontend,
         lang::OptimizationPipeline().run(frontend.hir, level));
     compatibility = &*ownedCompatibility;
   }
-  lang::OptimizedProgram optimized =
-      lang::OptimizationPipeline().run({.hir = frontend.hir,
-                                        .mir = frontend.mir,
-                                        .level = level,
-                                        .compatibility = compatibility});
+  lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
+      {.hir = frontend.hir,
+       .mir = frontend.mir,
+       .level = level,
+       .compatibility = compatibility,
+       .nativeProof = frontend.nativeRegionProof()});
   if (!optimized.valid()) {
     throw std::logic_error(
         "test fixture did not produce a coherent optimized MIR program");
@@ -65,7 +66,7 @@ inline lang::LoweredProgram lowerOptimizedProgram(
     lang::OptimizationLevel level = lang::OptimizationLevel::O0,
     const lang::TargetInfo &target = lang::TargetInfo::host()) {
   const lang::OptimizedProgram optimized = optimizeProgram(frontend, level);
-  return lowerProgram(frontend, optimized.sourceMir, optimized.mir, target,
+  return lowerProgram(frontend, optimized.sourceMir(), optimized.mir, target,
                       optimized.report.transformations);
 }
 

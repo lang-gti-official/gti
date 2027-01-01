@@ -1,0 +1,40 @@
+// `invoke` passes any text to its callable, and this one keeps it for good. The
+// call through the base cannot tell, so the object must not be made.
+//! This callable takes borrows of one lifetime only
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+
+mut std::vector<std::string_view<static>> kept{};
+
+int keep(std::string_view<static> text) {
+  kept.push_back(text);
+  return 0;
+}
+
+interface Target {
+  int invoke(std::string_view text);
+};
+
+class Model<F> : public Target {
+  F f;
+
+public:
+  Model(F f) : f(std::move(f)) {}
+  int invoke(std::string_view text) override { return this.f(text); }
+};
+
+int run(Target& target) {
+  std::string text{"a text that is long enough to live on the heap"};
+  return target.invoke(text.view());
+}
+
+int store() {
+  std::function_ptr<int(std::string_view<static>)> pointer{keep};
+  Model<std::function_ptr<int(std::string_view<static>)>> model{pointer};
+  return run(model);
+}
+
+int main() { return store(); }

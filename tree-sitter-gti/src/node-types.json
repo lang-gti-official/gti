@@ -3112,6 +3112,16 @@
             "named": true
           }
         ]
+      },
+      "type_parameter": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
       }
     },
     "children": {
@@ -7439,6 +7449,10 @@
   },
   {
     "type": "delete",
+    "named": false
+  },
+  {
+    "type": "destroys_only",
     "named": false
   },
   {

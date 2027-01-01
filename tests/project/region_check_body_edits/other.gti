@@ -1,0 +1,10 @@
+export module other;
+import std.vector;
+
+export class View<lifetime a> {
+public:
+  int&<a> at;
+  View(int&<a> at) : at(at) {}
+};
+
+export void looks(mut std::vector<View<_>>& all, View<_> one) {}

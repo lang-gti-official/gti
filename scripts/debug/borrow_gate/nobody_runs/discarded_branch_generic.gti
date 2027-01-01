@@ -1,0 +1,2 @@
+int f<T>(int x) { if constexpr (sizeof(T) == 1000) { mut int y = x; int& r = y; y = 5; return r; } return x; }
+int main() { return f<int>(0); }

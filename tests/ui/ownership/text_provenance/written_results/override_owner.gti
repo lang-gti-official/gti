@@ -25,7 +25,7 @@ class Again : public Written {
 public:
   Again() : Written() {}
   std::string_view name() override { return this.own.view(); }
-  std::string_view<this> constant() override { return this.own.view(); }
+  std::string_view<static> constant() override { return "a constant"; }
 };
 class Root {
 public:

@@ -4,7 +4,7 @@ import std.string;
 class Owner {
   mut std::string text{"field"};
 public:
-  std::string_view view(std::string& text) { return text.view(); }
+  std::string_view<a> view<lifetime a>(std::string&<a> text) { return text.view(); }
   void edit() mut { text.clear(); }
 public:
   Owner() = default;

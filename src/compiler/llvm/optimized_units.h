@@ -57,9 +57,9 @@ public:
 
   // The bytes of the unit, written to bitcode, depend only on the contents
   // listed above.
-  [[nodiscard]] std::unique_ptr<llvm::Module> load(llvm::StringRef bitcode,
-                                                   llvm::LLVMContext &context,
-                                                   unsigned unit) const;
+  [[nodiscard]] std::unique_ptr<llvm::Module>
+  load(llvm::StringRef bitcode, llvm::LLVMContext &context, unsigned unit,
+       llvm::function_ref<void(llvm::Module &)> observeLoaded = {}) const;
 
   // Whether the unit holds application code, which imports library functions
   // instead of copying them.

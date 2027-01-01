@@ -1,0 +1,279 @@
+// Uses of `unordered_set`: every function calls another part of the library.
+import std.unordered_set;
+
+using C = std::unordered_set<int>;
+
+int use_1() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  n += int(c.size());
+  return n;
+}
+
+int use_2() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  if (c.empty()) { n += 1; };
+  return n;
+}
+
+int use_3() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  n += int(c.count(1));
+  return n;
+}
+
+int use_4() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  if (c.contains(1)) { n += 1; };
+  return n;
+}
+
+int use_5() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  if (c.find(1) != c.end()) { n += 1; };
+  return n;
+}
+
+int use_6() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_7() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_8() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  n += int(c.erase(1));
+  return n;
+}
+
+int use_9() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  c.clear();
+  return n;
+}
+
+int use_10() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  n += int(c.bucket_count());
+  return n;
+}
+
+int use_11() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  n += int(c.bucket(1));
+  return n;
+}
+
+int use_12() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  n += int(c.bucket_size(0));
+  return n;
+}
+
+int use_13() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  if (c.load_factor() > 0.0) { n += 1; };
+  return n;
+}
+
+int use_14() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  if (c.max_load_factor() > 0.0) { n += 1; };
+  return n;
+}
+
+int use_15() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_16() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_17() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  c.max_load_factor(0.5);
+  return n;
+}
+
+int use_18() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_19() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  c.reserve(20);
+  return n;
+}
+
+int use_20() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  c.rehash(32);
+  return n;
+}
+
+int use_21() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  [[discard]] c.insert(5);
+  return n;
+}
+
+int use_22() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  [[discard]] c.emplace(7);
+  return n;
+}
+
+int use_23() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  { mut C d{}; c.swap(d); };
+  return n;
+}
+
+int use_24() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  [[discard]] c.erase_if([](int& k) -> bool { return k > 1; });
+  return n;
+}
+
+int use_25() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  [[discard]] std::erase_if(c, [](int& k) -> bool { return k > 1; });
+  return n;
+}
+
+int use_26() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  { auto at = c.insert(9); if (at.second) { n += *at.first; } };
+  return n;
+}
+
+int use_27() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_28() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_29() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+
+  return n;
+}
+
+int use_30() {
+  mut C c{};
+  [[discard]] c.insert(1);
+  mut int n = 0;
+  { auto at = c.find(1); if (at == c.end()) { n += 1; } };
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_1();
+  sum += use_2();
+  sum += use_3();
+  sum += use_4();
+  sum += use_5();
+  sum += use_6();
+  sum += use_7();
+  sum += use_8();
+  sum += use_9();
+  sum += use_10();
+  sum += use_11();
+  sum += use_12();
+  sum += use_13();
+  sum += use_14();
+  sum += use_15();
+  sum += use_16();
+  sum += use_17();
+  sum += use_18();
+  sum += use_19();
+  sum += use_20();
+  sum += use_21();
+  sum += use_22();
+  sum += use_23();
+  sum += use_24();
+  sum += use_25();
+  sum += use_26();
+  sum += use_27();
+  sum += use_28();
+  sum += use_29();
+  sum += use_30();
+  return sum >= 0 ? 0 : 1;
+}

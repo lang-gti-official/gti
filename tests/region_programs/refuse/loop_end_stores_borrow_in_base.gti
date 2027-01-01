@@ -1,0 +1,21 @@
+// The end of a loop has no field, but its base keeps a borrow of the range.
+//! main: a borrow
+import std.vector;
+class Bag {
+public:
+  mut std::vector<int> items{};
+  Bag() {}
+  Walk begin_mut() mut { return Walk(this); }
+  Stop<_> end() { return Stop<_>(this.items[0]); }
+};
+class Keeps<lifetime a> { public: int&<a> item; Keeps(int&<a> item) : item(item) {} };
+class Stop<lifetime a> : public Keeps<a> { public: Stop(int&<a> item) : Keeps<a>(item) {} };
+class Walk {
+  mut Bag& bag; mut int at = 0;
+public:
+  Walk(mut Bag& bag) : bag(bag) {}
+  mut int& operator*() mut { return this.bag.items[0]; }
+  void operator++() mut { this.at++; }
+  bool operator!=(Stop end) { return this.at < end.item; }
+};
+int main() { mut Bag bag{}; bag.items.push_back(1); for (mut int& x : bag) { x = 2; } return 0; }

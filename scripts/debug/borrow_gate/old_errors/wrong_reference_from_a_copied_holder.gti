@@ -1,0 +1,9 @@
+class Two<lifetime a> { public: int&<a> left; int&<a> right; Two(int&<a> left, int&<a> right) : left(left), right(right) {} };
+class Holder<lifetime a> { public: Two<a>&<a> kept; Holder(Two<a>&<a> kept) : kept(kept) {} };
+Two<a>&<a> relay<lifetime a>(Holder<a> holder) { int own = 2; Two<_> two{own, own}; Holder<_> copy{two}; return copy.kept; }
+
+int main() {
+  int number = 1;
+  Two<_> two{number, number};
+  return relay(Holder<_>(two)).left - 1;
+}

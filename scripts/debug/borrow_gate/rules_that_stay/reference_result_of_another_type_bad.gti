@@ -1,0 +1,4 @@
+int64_t& wide(int& x) { return x; }
+int main() {
+  int a = 0; return int(wide(a));
+}

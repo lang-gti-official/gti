@@ -1,0 +1,20 @@
+// The call in the branch that is left out has the name of a parameter and of an
+// alias that names a lifetime. The program has nothing of that branch.
+import std.meta;
+import std.string;
+class View<lifetime a> {
+public:
+  using Same = View<a>;
+  std::string_view<a> text;
+  View(std::string_view<a> text) : text(text) {}
+  int pick<T>(T Same) {
+    if constexpr (std::meta::is_polymorphic<T>())
+      return Same("a").pick(1);
+    else
+      return 1;
+  }
+};
+int main() {
+  View<_> view{"abc"};
+  return view.pick(1) - 1;
+}

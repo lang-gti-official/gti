@@ -1,0 +1,47 @@
+// The closures take a parameter pack and hold captures next to it.
+import std.utility;
+import std.vector;
+struct View<lifetime a> { int&<a> number; View(int&<a> number) : number(number) {} };
+struct Own { int number; Own(int number) : number(number) {} };
+class Holder<F> {
+  mut F call;
+public:
+  Holder(F call) : call(std::move(call)) {}
+  int run<Args...>(Args... args) mut { return this.call(args...); }
+};
+Holder<F> hold<F>(F call) { return Holder<F>(std::move(call)); }
+int pass<F, Args...>(F& call, Args... args) { return call(args...); }
+int by_value<Args...>(View<_> held, Args... args) {
+  auto f = [held](Args... rest) -> int { return held.number; };
+  return f(args...) + f(args...) + pass(f, args...);
+}
+int by_reference<Args...>(Args... args) {
+  mut int count = 0;
+  {
+    mut auto f = [mut &count](int step, Args... rest) -> int { count += step; return count; };
+    [[discard]] f(1, args...);
+    [[discard]] f(2, args...);
+  }
+  count += 1;
+  return count;
+}
+int by_move<Args...>(Args... args) {
+  mut Own own{3};
+  auto f = [own = std::move(own)](Args... rest) -> int { return own.number; };
+  return f(args...) + f(args...);
+}
+int stored<Args...>(Args... args) {
+  int three = 3;
+  View<_> held{three};
+  auto f = [held](Args... rest) -> int { return held.number; };
+  mut auto holder = hold(std::move(f));
+  return holder.run(args...);
+}
+int main() {
+  int x = 3;
+  int y = 4;
+  int none = by_value(View<_>(x)) + by_reference() + by_move();
+  int one = by_value(View<_>(x), View<_>(y)) + by_reference(View<_>(y)) + by_move(View<_>(y));
+  int three = by_value(View<_>(x), 1, View<_>(y), 2) + by_reference(1, View<_>(y), 2) + by_move(1, 2, 3);
+  return none + one + three - 57;
+}

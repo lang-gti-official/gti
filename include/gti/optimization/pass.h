@@ -21,6 +21,9 @@
 #include <vector>
 
 namespace lang {
+namespace mir_detail {
+class NativeBorrowVerification;
+}
 
 enum class MirAnalysisKind : std::uint8_t {
   CfgReachability,
@@ -174,6 +177,7 @@ private:
   [[nodiscard]] bool accepts(const MirProgram &program);
 
   friend class OptimizationPipeline;
+  const mir_detail::NativeBorrowVerification *nativeVerification = nullptr;
   const MirProgram *verifiedInput = nullptr;
   bool verifyEdits = true;
   const MirProgram *programIdentity = nullptr;

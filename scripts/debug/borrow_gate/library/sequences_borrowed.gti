@@ -1,0 +1,68 @@
+// The sequence containers, with elements that borrow.
+import std.vector;
+import std.string;
+import std.string_view;
+
+using size_t = uint64_t;
+
+/// A text that is borrowed, with an order and a hash of its own.
+class Name<lifetime a> {
+public:
+  std::string&<a> text;
+  Name(std::string&<a> value) : text(value) {}
+  size_t size() { return this.text.size(); }
+  bool empty() { return this.text.empty(); }
+  bool operator==(Name<_>& other) { return this.text.size() == other.text.size(); }
+  bool operator!=(Name<_>& other) { return this.text.size() != other.text.size(); }
+  bool operator<(Name<_>& other) { return this.text.size() < other.text.size(); }
+  bool operator<=(Name<_>& other) { return this.text.size() <= other.text.size(); }
+  bool operator>(Name<_>& other) { return this.text.size() > other.text.size(); }
+  bool operator>=(Name<_>& other) { return this.text.size() >= other.text.size(); }
+};
+
+int vectors(Name<_> a, Name<_> b) {
+  mut std::vector<Name<_>> v{};
+  v.reserve(4);
+  v.push_back(a);
+  v.push_back(b);
+  v.insert(0, b);
+  [[discard]] v.emplace_back(a);
+  v.swap_elements(0, 1);
+  int found = v.contains(a) ? 1 : 0;
+  Name<_> first = v.front();
+  Name<_> last = v.back();
+  Name<_> one = v.at(1);
+  Name<_> two = v[1];
+  v[0] = last;
+  v.front() = first;
+  v.back() = one;
+  v.at(0) = two;
+  mut size_t bytes = 0;
+  for (auto& x : v) { bytes += x.size(); }
+  auto read = v.as_span();
+  bytes += read.size();
+  mut std::vector<Name<_>> w = v.clone();
+  v.swap(w);
+  w.erase(0);
+  w.pop_back();
+  w.resize(3, a);
+  w.shrink_to_fit();
+  bytes += w.capacity() + w.size() + (w.empty() ? size_t(1) : size_t(0));
+  bytes += size_t(std::erase(w, b)) + size_t(std::erase_if(w, [](Name<_>& x) -> bool { return x.empty(); }));
+  w.clear();
+  return found + int(bytes);
+}
+
+int views(std::string_view a) {
+  mut std::vector<std::string_view> v{};
+  v.push_back(a);
+  v[0] = a;
+  return int(v[0].size());
+}
+
+int main() {
+  std::string text{"first"};
+  std::string other{"second"};
+  int sum = views(text.view()) + vectors(Name<_>(text), Name<_>(other));
+  return sum > 0 ? 0 : 1;
+}

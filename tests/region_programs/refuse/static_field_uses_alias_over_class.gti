@@ -1,0 +1,8 @@
+// An alias in the class hides a harmless class of the same name.
+//! the end of its value
+struct Num { int v; Num(int v) : v(v) {} ~Num() {} int& ref() { return this.v; } };
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} int read() { return this.n; } };
+mut int count = 1;
+class W { public: int v; W(int& n) : v(n) {} int read() { return this.v; } };
+class Holder { public: using W = V<static>; static int first = W(Num(5).ref()).read(); };
+int main() { return Holder::first - 5; }

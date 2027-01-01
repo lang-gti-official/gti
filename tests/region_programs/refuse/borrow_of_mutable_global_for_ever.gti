@@ -1,0 +1,7 @@
+// A mutable global cannot lend for ever.
+//! main: the end of what a mutable global can lend for
+import std.vector;
+class Late<lifetime a> { public: int&<a> of; Late(int&<a> of) : of(of) {} };
+mut int counter = 1;
+mut std::vector<Late<static>> held{};
+int main() { held.push_back(Late<static>(counter)); counter = 2; return held[0u64].of; }

@@ -1,0 +1,4 @@
+// A default argument names its function's type parameter.
+struct Token<T> { Token() = default; int width() { return int(sizeof(T)); } };
+int width<T>(Token<T> value = Token<T>()) { return value.width(); }
+int main() { return width<int32_t>() - 4; }

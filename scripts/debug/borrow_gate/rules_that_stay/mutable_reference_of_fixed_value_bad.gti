@@ -1,0 +1,3 @@
+int main() {
+  int a = 1; mut int& w = a; w = 5; return a - 5;
+}

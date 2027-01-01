@@ -694,6 +694,20 @@ stores in that region, not storage of the receiver. In
 - a fresh temporary, as in `int& r = holder.window().get();` or
   `bytes.as_span().first(n)`.
 
+A function whose text result has no written lifetime can return text from any
+parameter that could lend it. A reference to a number or a `bool` cannot, so the
+result does not borrow it when there is another source:
+
+```gti
+std::string_view next(std::string_view text, mut uint64_t& position) {
+  position = position + 1u64;
+  return text.substr(0u64, position);
+}
+```
+
+The caller may change `position` while it uses the result. `text` stays
+borrowed. The body is checked against the same choice.
+
 A text result can write its lifetime too. It then borrows the parameters that
 name it, and a method's receiver may change while the text is in use. Each of
 those parameters, and each whose lifetime `outlives` the written one, must be a
@@ -1025,7 +1039,10 @@ represented. Literal text and text the caller supplied (a parameter's) are
 exempt; a callee with declared lifetimes is checked by its lifetimes.
 
 MIR checks every body against signature contracts only, so some programs Rust
-accepts are still rejected, never the reverse:
+accepts are still rejected. GTI is never more lenient than Rust about memory: a
+borrow that ends too early or conflicts in Rust is rejected here too. GTI may
+accept a signature for which Rust wants a lifetime written out. These programs
+are rejected here only:
 
 - A region cannot travel through a type argument: `transform` with a mapper
   returning `int&<static>` is rejected (GTI-S2022), unlike Rust's
@@ -3188,6 +3205,16 @@ captured values alone preserves the type. Separate lambda expressions
 remain distinct even with identical bodies. A function item, an unresolved
 signature or a missing source identity still causes static rejection.
 The identity is internal to a build and cannot be supplied by the caller.
+It contains no lifetimes. So every lifetime of the requested type must be
+`static`, as the upcast asked, and a generic function that downcasts to its type
+parameter `D` needs `requires outlives<D, static>`. A type argument with a
+callable that takes or returns a borrow, such as
+`Handler<std::function_ptr<void(std::string_view)>>`, has no identity and is
+rejected; a class of its own with that callable as a field has one. With
+`GTI_NATIVE_BORROW_CHECK=1` a callable that a closure captures is rejected as
+well. Without it the closure keeps its identity, and a downcast can confuse one
+that captured a callable for `static` text with one for any text
+([#1762](https://github.com/lang-gti-official/gti/issues/1762)).
 
 Shared handles can cross threads only when `T` is both transfer-capable and
 share-capable: another thread can perform the last release. Atomic reference

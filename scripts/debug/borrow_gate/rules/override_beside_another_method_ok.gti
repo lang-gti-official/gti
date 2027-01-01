@@ -1,0 +1,4 @@
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Base { public: Base() {} virtual View<a> f<lifetime a, lifetime b>(View<a> x, View<b> y) { return x; } virtual View<b> g<lifetime a, lifetime b>(View<a> x, View<b> y) { return y; }  };
+class Derived : public Base { public: Derived() : Base() {} View<a> f<lifetime a, lifetime b>(View<a> x, View<b> y) override { return x; } };
+int main() { return 0; }

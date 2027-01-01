@@ -1,0 +1,18 @@
+// RFC 0021 LC-10: The number lives as long as the view.
+//@ check-pass
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+};
+void put(mut V<_>& to, V<_> from) {
+  auto add = [&from](int n) { return from.n + n; };
+  if (add(1) > 0) { to = from; }
+}
+int main() {
+  int x = 0;
+  mut V<_> held{x};
+  int y = 0;
+  put(held, V<_>(y));
+  return held.n;
+}

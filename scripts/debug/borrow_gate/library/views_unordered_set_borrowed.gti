@@ -1,0 +1,445 @@
+// `unordered_set` with elements that are views. Today's compiler refuses some of it, but after the new checker.
+import std.string;
+import std.string_view;
+import std.unordered_set;
+
+struct H {
+  H() = default;
+  uint64_t operator()(std::string_view& v) { return v.size(); }
+};
+int num<T>(T& x) { return 1; }
+
+int cursor_read() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  mut auto at = c.begin();
+  auto end = c.end();
+  if (at != end) { n += 1; }
+  if (at == end) { n += 1; }
+  auto& value = *at;
+  ++at;
+  return n;
+}
+
+int cursor_arrow() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  auto at = c.begin();
+
+  return n;
+}
+
+int cursor_same() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  auto one = c.cbegin();
+  auto two = c.begin();
+  if (one == two) { n += 1; }
+  if (one != two) { n += 1; }
+  if (one != c.cend()) { n += 1; }
+  return n;
+}
+
+int cursor_back() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  mut auto at = c.end_iterator();
+  return n;
+}
+
+int cursor_reverse() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+
+  return n;
+}
+
+int cursor_reverse_const() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+
+  return n;
+}
+
+int cursor_jump() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  mut auto at = c.begin();
+
+  return n;
+}
+
+int cursor_apart() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  auto at = c.begin();
+  auto start = c.begin();
+
+  return n;
+}
+
+int cursor_mut_steps() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+
+  return n;
+}
+
+int cursor_mut_ends() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  auto end = c.end();
+
+  return n;
+}
+
+int cursor_mut_ends_direct() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  auto count = c.size();
+
+  return n;
+}
+
+int cursor_mut_read() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+
+  return n;
+}
+
+int cursor_mut_index_read() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+
+  return n;
+}
+
+int cursor_mut_reverse_end() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+
+  return n;
+}
+
+int cursor_loop() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  for (auto& value : c) { n += 1; }
+  return n;
+}
+
+int use_1() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  n += int(c.size());
+  return n;
+}
+
+int use_2() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  if (c.empty()) { n += 1; };
+  return n;
+}
+
+int use_3() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  n += int(c.count(text.view()));
+  return n;
+}
+
+int use_4() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  if (c.contains(text.view())) { n += 1; };
+  return n;
+}
+
+int use_5() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  if (c.find(text.view()) != c.end()) { n += 1; };
+  return n;
+}
+
+int use_6() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+
+  return n;
+}
+
+int use_7() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+
+  return n;
+}
+
+int use_9() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  c.clear();
+  return n;
+}
+
+int use_10() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  n += int(c.bucket_count());
+  return n;
+}
+
+int use_12() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  n += int(c.bucket_size(0));
+  return n;
+}
+
+int use_13() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  if (c.load_factor() > 0.0) { n += 1; };
+  return n;
+}
+
+int use_14() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  if (c.max_load_factor() > 0.0) { n += 1; };
+  return n;
+}
+
+int use_15() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+
+  return n;
+}
+
+int use_16() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+
+  return n;
+}
+
+int use_17() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  c.max_load_factor(0.5);
+  return n;
+}
+
+int use_18() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+
+  return n;
+}
+
+int use_19() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  c.reserve(20);
+  return n;
+}
+
+int use_20() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  c.rehash(32);
+  return n;
+}
+
+int use_21() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  [[discard]] c.insert(text.view());
+  return n;
+}
+
+int use_23() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  { mut std::unordered_set<std::string_view, H> d{}; c.swap(d); };
+  return n;
+}
+
+int use_26() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  { auto at = c.insert(text.view()); if (at.second) { n += num(*at.first); } };
+  return n;
+}
+
+int use_27() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+
+  return n;
+}
+
+int use_28() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+
+  return n;
+}
+
+int use_29() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+
+  return n;
+}
+
+int use_30() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, H> c{};
+  [[discard]] c.insert(text.view());
+  mut int n = 0;
+  { auto at = c.find(text.view()); if (at == c.end()) { n += 1; } };
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += cursor_read();
+  sum += cursor_arrow();
+  sum += cursor_same();
+  sum += cursor_back();
+  sum += cursor_reverse();
+  sum += cursor_reverse_const();
+  sum += cursor_jump();
+  sum += cursor_apart();
+  sum += cursor_mut_steps();
+  sum += cursor_mut_ends();
+  sum += cursor_mut_ends_direct();
+  sum += cursor_mut_read();
+  sum += cursor_mut_index_read();
+  sum += cursor_mut_reverse_end();
+  sum += cursor_loop();
+  sum += use_1();
+  sum += use_2();
+  sum += use_3();
+  sum += use_4();
+  sum += use_5();
+  sum += use_6();
+  sum += use_7();
+  sum += use_9();
+  sum += use_10();
+  sum += use_12();
+  sum += use_13();
+  sum += use_14();
+  sum += use_15();
+  sum += use_16();
+  sum += use_17();
+  sum += use_18();
+  sum += use_19();
+  sum += use_20();
+  sum += use_21();
+  sum += use_23();
+  sum += use_26();
+  sum += use_27();
+  sum += use_28();
+  sum += use_29();
+  sum += use_30();
+  return sum >= 0 ? 0 : 1;
+}

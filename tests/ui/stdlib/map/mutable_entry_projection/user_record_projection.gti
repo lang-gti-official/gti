@@ -7,20 +7,20 @@ struct Record {
   Record(int identity, int payload) : identity(identity), payload(payload) {}
 };
 
-class RecordProjection {
-  mut Record& owner;
+class RecordProjection<lifetime a> {
+  mut Record&<a> owner;
 public:
-  RecordProjection(mut Record& owner) : owner(owner) {}
+  RecordProjection(mut Record&<a> owner) : owner(owner) {}
   int& key() { return this.owner.identity; }
   mut int& mapped() mut { return this.owner.payload; }
 };
 
-class RecordCursor {
-  mut RecordProjection projection;
+class RecordCursor<lifetime a> {
+  mut RecordProjection<a> projection;
 public:
-  RecordCursor(mut Record& owner) : projection(RecordProjection(owner)) {}
-  mut RecordProjection& operator*() mut { return this.projection; }
-  mut RecordProjection& operator->() mut { return *this; }
+  RecordCursor(mut Record&<a> owner) : projection(RecordProjection<a>(owner)) {}
+  mut RecordProjection<a>&<this> operator*() mut { return this.projection; }
+  mut RecordProjection<a>&<this> operator->() mut { return *this; }
 };
 
 int main() {

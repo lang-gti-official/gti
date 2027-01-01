@@ -742,7 +742,7 @@ int main() {
     throw std::runtime_error("invalid square offset source");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   if (!lowered.valid())
     throw std::runtime_error("invalid square offset lowering");
   std::vector<LoweredProgramIssue> issues;
@@ -1007,20 +1007,25 @@ int main() {
     throw std::runtime_error("invalid discharged-check fixture");
   for (const auto level : {OptimizationLevel::O0, OptimizationLevel::O3}) {
     const auto optimized = OptimizationPipeline().run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+        {.hir = frontend.hir,
+         .mir = frontend.mir,
+         .level = level,
+         .nativeProof = frontend.nativeRegionProof()});
     if (!optimized.valid())
       throw std::runtime_error("invalid discharged-check MIR");
     if (level == OptimizationLevel::O3 &&
         (optimized.report.transformations.empty() ||
          LoweredProgramBuilder()
              .build(frontend.program, frontend.semantics, frontend.hir,
-                    optimized.sourceMir, optimized.mir, {}, TargetInfo::host())
+                    optimized.sourceMir(), optimized.mir, {},
+                    TargetInfo::host(), {}, frontend.nativeRegionProof())
              .valid()))
       throw std::runtime_error("discharged-check fixture must require "
                                "independently verified proofs");
     auto lowered = LoweredProgramBuilder().build(
-        frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
-        optimized.mir, optimized.report.transformations, TargetInfo::host());
+        frontend.program, frontend.semantics, frontend.hir,
+        optimized.sourceMir(), optimized.mir, optimized.report.transformations,
+        TargetInfo::host(), {}, frontend.nativeRegionProof());
     if (!lowered.valid())
       throw std::runtime_error("invalid discharged-check lowering");
     std::vector<LoweredProgramIssue> issues;
@@ -1082,8 +1087,9 @@ void verifyColdTerminalFailures() {
   const auto optimized = OptimizationPipeline().run(
       {frontend.hir, frontend.mir, OptimizationLevel::O3});
   auto lowered = LoweredProgramBuilder().build(
-      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
-      optimized.mir, optimized.report.transformations, TargetInfo::host());
+      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
+      optimized.mir, optimized.report.transformations, TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   if (!optimized.valid() || !lowered.valid())
     throw std::runtime_error("invalid cold terminal failure MIR");
   std::vector<LoweredProgramIssue> issues;
@@ -1185,8 +1191,9 @@ int main() {
   const auto optimized = OptimizationPipeline().run(
       {frontend.hir, frontend.mir, OptimizationLevel::O3});
   auto lowered = LoweredProgramBuilder().build(
-      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
-      optimized.mir, optimized.report.transformations, TargetInfo::host());
+      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
+      optimized.mir, optimized.report.transformations, TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   if (!optimized.valid() || !lowered.valid())
     throw std::runtime_error("invalid inductive dispatch MIR");
   std::vector<LoweredProgramIssue> issues;
@@ -1267,7 +1274,7 @@ int main() {
   }
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   if (!lowered.valid())
     throw std::runtime_error("invalid lowered pipeline source");
   std::vector<LoweredProgramIssue> issues;

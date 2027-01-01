@@ -1168,6 +1168,16 @@ struct LambdaInfo {
   std::vector<bool> inferredParameters;
   std::optional<SemanticType> environmentType;
   const FunctionDecl *lexicalFunction = nullptr;
+  // The constructor around it, whose initializers and body can both have one.
+  const ConstructorDecl *lexicalConstructor = nullptr;
+  // Where the names in it are looked up, for a closure outside of every
+  // function and class: in the initializer of a global or in a default
+  // argument. Absent where a type parameter is visible.
+  struct Place {
+    SourceUnitId sourceUnit = 0;
+    std::vector<std::string> namespaceScope;
+  };
+  std::optional<Place> place;
   const Lambda *declaration = nullptr;
   // The lambda's type in the body that analyzed it. A model records one
   // LambdaInfo per written lambda, but a lambda written in generic code has
@@ -2854,6 +2864,9 @@ public:
 
   [[nodiscard]] UnsafeOperationKind
   unsafeOperation(const Expr &expression) const;
+  // A call of a C function that needs no `unsafe` but stands in an `unsafe`
+  // block. The block answers for the callbacks that C has kept.
+  [[nodiscard]] bool vouchedForeignCall(const Expr &expression) const;
 
   [[nodiscard]] const DefinedFailureOperation *
   findDefinedFailure(const Expr &expression) const;
@@ -3073,6 +3086,10 @@ public:
   findFunction(const FunctionDecl &declaration) const;
 
   [[nodiscard]] const FunctionInfo *findFunction(FunctionId id) const;
+  // Enters what the callee says about its callable parameters into the call.
+  // The analysis does it for every call at its end; code that is lowered
+  // earlier, such as a constant, asks for its own copy.
+  void finalizeCallableArguments(ResolvedCallInfo &call) const;
   // Declaration records owned by this analysis layer. Inherited preamble
   // records belong to other source files and require no traversal here.
   struct RegisteredSignatures {
@@ -3501,6 +3518,7 @@ private:
 
   void recordConstant(const Expr &expression, ConstantValue value);
 
+  void recordVouchedForeignCall(const Expr &expression, bool vouched);
   void recordUnsafeOperation(const Expr &expression,
                              UnsafeOperationKind operation);
 
@@ -3738,8 +3756,6 @@ private:
   [[nodiscard]] std::unordered_map<SourceUnitId, std::size_t>
   occurrenceCounts() const;
 
-  void finalizeCallableArguments(ResolvedCallInfo &call) const;
-
   void finalizeCallableArguments();
   // One late-demand batch: the calls it recorded and the occurrences of the
   // units it extended.
@@ -3824,6 +3840,7 @@ private:
   std::unordered_map<const ExpressionStmt *, ImmediateVoidCompletion>
       immediateVoidCompletions;
   std::unordered_map<const Expr *, UnsafeOperationKind> unsafeOperations;
+  std::unordered_map<const Expr *, bool> vouchedForeignCalls;
   std::unordered_map<const Expr *, DefinedFailureOperation> definedFailures;
   std::unordered_map<const Expr *, CallerLocationOrigin> callerLocations;
   ProgramInitializationPlan programInitialization;

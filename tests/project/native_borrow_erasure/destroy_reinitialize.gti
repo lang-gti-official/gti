@@ -1,0 +1,5 @@
+import std.memory;
+class Writer { public: mut int& at; Writer(mut int& at) : at(at) {} };
+unsafe mut Writer& restore_writer(mut std::erased_object& e){unsafe{return std::restore_mut<Writer>(e);}}
+void build(mut std::erased_object& object,mut int& to){unsafe{mut Writer& writer=restore_writer(object);std::destroy_at(&writer);std::initialize_owned_at(&writer,writer,Writer(to));}}
+int main(){mut int count=4;mut Writer writer{count};{mut int inner=1;mut std::erased_object& e=std::erase_mut(writer);build(e,inner);}return writer.at;}

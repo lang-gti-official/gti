@@ -1,0 +1,13 @@
+// Two references share a lifetime with the list that keeps them, so the two
+// lifetimes are not independent of each other. What they name ends first.
+//! show: a callable's signature that names a lifetime
+import std.functional;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+using Put = for<lifetime a> void(mut std::vector<V<a>>&, int&<a>, int&<a>);
+int show(std::function_ptr<Put> f) {
+  mut std::vector<V<_>> list{};
+  { int k = 2; f(list, k, k); }
+  return list[1].n;
+}
+int main() { return 0; }

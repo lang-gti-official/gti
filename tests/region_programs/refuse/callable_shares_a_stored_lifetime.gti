@@ -1,0 +1,24 @@
+// The first parameter is no reference and has one lifetime, but the function can
+// store the second argument through it. The two lifetimes are one.
+//! main: a callable's signature that names a lifetime
+import std.functional;
+import std.string;
+class Sink<lifetime a> {
+  mut std::string_view<a>* to = nullptr;
+public:
+  unsafe Sink(mut std::string_view<a>* to) : to(to) {}
+  void put(std::string_view<a> text) { unsafe { *this.to = text; } }
+};
+using Put = for<lifetime a> void(Sink<a>, std::string_view<a>);
+void put<lifetime a>(Sink<a> to, std::string_view<a> from) { to.put(from); }
+int main() {
+  std::function_ptr<Put> f{put};
+  std::string one = std::string("one");
+  mut std::string_view<_> kept = one.view();
+  unsafe {
+    Sink<_> sink{&kept};
+    std::string two = std::string("second");
+    f(sink, two.view());
+  }
+  return kept.size() == 6u64 ? 0 : 1;
+}

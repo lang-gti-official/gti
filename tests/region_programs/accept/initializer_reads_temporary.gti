@@ -1,0 +1,9 @@
+// Initializers read a temporary that nothing keeps.
+import std.string;
+struct Num { int v; Num(int v) : v(v) {} ~Num() {} int& ref() { return this.v; } };
+struct Held<lifetime a> { int&<a> item; Held(int&<a> item) : item(item) {} int read() { return this.item; } };
+int peek(int& x) { return x; }
+int g = peek(Num(3).ref());
+thread_local int t = peek(Num(3).ref());
+struct F { int f = peek(Num(4).ref()); static int s = peek(Num(5).ref()); F() {} };
+int main() { F f{}; return g + t + f.f + F::s - 15; }

@@ -1,0 +1,12 @@
+// A signature is resolved before a constant that calls a function is
+// evaluated. That is reported, and an extent that is known is checked.
+constexpr int two() { return 2; }
+constexpr int computed = two();
+constexpr int known = 4;
+int first(int[computed]& a) { return a[0]; } //~ ERROR GTI-S2026 The value of constexpr binding 'computed' is not known
+int last(int[known]& a) { return a[3]; }
+int beyond(int[known]& a) { return a[4]; } //~ ERROR GTI-S2016
+int main() {
+  int[3] three = {1, 2, 3};
+  return last(three); //~ ERROR GTI-S2003 the parameter requires 'int32_t[4]&'
+}

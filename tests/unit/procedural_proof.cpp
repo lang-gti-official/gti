@@ -7,6 +7,9 @@
 #include <map>
 
 GTI_UNIT_TEST_OWN_ENGINE(procedural_proof) {
+  gti_unit::useEarlierBorrowCheck(
+      "a stored macro proof, which a native analysis does not make");
+
   using namespace lang;
   const auto require = [](bool ok) {
     if (!ok)
@@ -128,6 +131,9 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_proof) {
 
 // A proof keeps only what the build that saves it has proved itself.
 GTI_UNIT_TEST_OWN_ENGINE(procedural_proof_proves_again) {
+  gti_unit::useEarlierBorrowCheck(
+      "a stored macro proof, which a native analysis does not make");
+
   using namespace lang;
   const auto require = [](bool ok, const char *what) {
     if (!ok) {

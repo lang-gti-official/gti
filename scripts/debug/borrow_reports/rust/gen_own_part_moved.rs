@@ -1,0 +1,29 @@
+#![allow(warnings)]
+fn yes() -> bool { true }
+#[derive(Clone, Copy)]
+struct View<'a> { value: &'a i32 }
+fn read(c: &View) -> i32 { *c.value }
+struct Inner { n: i32 }
+struct Own<'a> { inner: Inner, n: i32, m: i32, link: &'a i32 }
+impl<'a> Own<'a> {
+  fn new(link: &'a i32) -> Self {
+    Own { inner: Inner { n: 1i32 }, n: 1i32, m: 5, link }
+  }
+  fn part(&self) -> &i32 { &self.n }
+}
+fn take_own(_: Own) {}
+fn part_of<'a, 'h>(h: &'a Own<'h>) -> &'a i32 { &h.n }
+
+fn main() {
+  let mut x = 1i32;
+  let mut y = 1i32;
+  let mut p = Own::new(&y);
+  let mut o = Own::new(&x);
+  let mut out: Vec<_> = Vec::new();
+  for _ in 0..2 {
+  out.push(View { value: part_of(&o) });
+  }
+  take_own(o);
+  let seen = read(&out[0]);
+  std::process::exit(seen - 1);
+}

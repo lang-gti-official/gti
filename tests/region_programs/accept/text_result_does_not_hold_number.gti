@@ -1,0 +1,7 @@
+// Text of a scanner that takes a string view and a position.
+import std.string;
+std::string_view next(std::string_view text, mut uint64_t& position) {
+  position = position + 1u64;
+  return text.substr(0u64, position);
+}
+int main() { mut uint64_t p = 0u64; std::string_view a = next("abc", p); std::string_view b = next("abc", p); return int(a.size() + b.size()) - 3; }

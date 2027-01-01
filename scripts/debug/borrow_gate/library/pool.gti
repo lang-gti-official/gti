@@ -1,0 +1,107 @@
+// Uses of `pool`: every function calls another part of the library.
+import std.memory;
+
+int use_5() {
+  mut auto made = std::try_make_pool<int>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(1);
+  mut int n = 0;
+  n += int(c.capacity());
+  return n;
+}
+
+int use_6() {
+  mut auto made = std::try_make_pool<int>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(1);
+  mut int n = 0;
+  n += c.get(0);
+  return n;
+}
+
+int use_7() {
+  mut auto made = std::try_make_pool<int>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(1);
+  mut int n = 0;
+  c.get_mut(0) = 4;
+  return n;
+}
+
+int use_8() {
+  mut auto made = std::try_make_pool<int>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(1);
+  mut int n = 0;
+  c.clear();
+  return n;
+}
+
+int use_10() {
+  mut auto made = std::try_make_pool<int>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(1);
+  mut int n = 0;
+  n += int(c.size());
+  return n;
+}
+
+int use_11() {
+  mut auto made = std::try_make_pool<int>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(1);
+  mut int n = 0;
+  if (c.empty()) { n += 1; };
+  return n;
+}
+
+int use_12() {
+  mut auto made = std::try_make_pool<int>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(1);
+  mut int n = 0;
+  if (c.full()) { n += 1; };
+  return n;
+}
+
+int use_13() {
+  mut auto made = std::try_make_pool<int>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(1);
+  mut int n = 0;
+  if (c.contains(0)) { n += 1; };
+  return n;
+}
+
+int use_14() {
+  mut auto made = std::try_make_pool<int>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(1);
+  mut int n = 0;
+  c.erase(0);
+  return n;
+}
+
+int use_16() {
+  mut auto made = std::try_make_pool<int>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(1);
+  mut int n = 0;
+  [[discard]] c.try_insert(3);
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_5();
+  sum += use_6();
+  sum += use_7();
+  sum += use_8();
+  sum += use_10();
+  sum += use_11();
+  sum += use_12();
+  sum += use_13();
+  sum += use_14();
+  sum += use_16();
+  return sum >= 0 ? 0 : 1;
+}

@@ -1,0 +1,188 @@
+// Uses of `mutable_span`: every function calls another part of the library.
+import std.span;
+import std.vector;
+
+int use_1() {
+  mut std::vector<int> o{};
+  o.push_back(1);
+  o.push_back(2);
+  o.push_back(3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  n += int(s.size());
+  return n;
+}
+
+int use_2() {
+  mut std::vector<int> o{};
+  o.push_back(1);
+  o.push_back(2);
+  o.push_back(3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  if (s.empty()) { n += 1; };
+  return n;
+}
+
+int use_3() {
+  mut std::vector<int> o{};
+  o.push_back(1);
+  o.push_back(2);
+  o.push_back(3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  n += s.front() + s.back();
+  return n;
+}
+
+int use_4() {
+  mut std::vector<int> o{};
+  o.push_back(1);
+  o.push_back(2);
+  o.push_back(3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  n += s.at(0);
+  return n;
+}
+
+int use_5() {
+  mut std::vector<int> o{};
+  o.push_back(1);
+  o.push_back(2);
+  o.push_back(3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  n += s[1];
+  return n;
+}
+
+int use_6() {
+  mut std::vector<int> o{};
+  o.push_back(1);
+  o.push_back(2);
+  o.push_back(3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  s.front() = 4;
+  return n;
+}
+
+int use_7() {
+  mut std::vector<int> o{};
+  o.push_back(1);
+  o.push_back(2);
+  o.push_back(3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  s.back() = 4;
+  return n;
+}
+
+int use_8() {
+  mut std::vector<int> o{};
+  o.push_back(1);
+  o.push_back(2);
+  o.push_back(3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  s.at(0) = 4;
+  return n;
+}
+
+int use_9() {
+  mut std::vector<int> o{};
+  o.push_back(1);
+  o.push_back(2);
+  o.push_back(3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  s[1] = 4;
+  return n;
+}
+
+int use_10() {
+  mut std::vector<int> o{};
+  o.push_back(1);
+  o.push_back(2);
+  o.push_back(3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  n += int(s.first(1).size());
+  return n;
+}
+
+int use_11() {
+  mut std::vector<int> o{};
+  o.push_back(1);
+  o.push_back(2);
+  o.push_back(3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  n += int(s.last(1).size());
+  return n;
+}
+
+int use_12() {
+  mut std::vector<int> o{};
+  o.push_back(1);
+  o.push_back(2);
+  o.push_back(3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  n += int(s.subspan(1, 1).size());
+  return n;
+}
+
+int use_13() {
+  mut std::vector<int> o{};
+  o.push_back(1);
+  o.push_back(2);
+  o.push_back(3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  n += int(s.as_span().size());
+  return n;
+}
+
+int use_14() {
+  mut std::vector<int> o{};
+  o.push_back(1);
+  o.push_back(2);
+  o.push_back(3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  unsafe { n += s.get_unchecked(0); };
+  return n;
+}
+
+int use_15() {
+  mut std::vector<int> o{};
+  o.push_back(1);
+  o.push_back(2);
+  o.push_back(3);
+  mut auto s = o.as_mutable_span();
+  mut int n = 0;
+  unsafe { s.get_unchecked_mut(0) = 4; };
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_1();
+  sum += use_2();
+  sum += use_3();
+  sum += use_4();
+  sum += use_5();
+  sum += use_6();
+  sum += use_7();
+  sum += use_8();
+  sum += use_9();
+  sum += use_10();
+  sum += use_11();
+  sum += use_12();
+  sum += use_13();
+  sum += use_14();
+  sum += use_15();
+  return sum >= 0 ? 0 : 1;
+}

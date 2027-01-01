@@ -1,7 +1,9 @@
 // A getter's text may be lent to a call without a loan only if the MIR proves
 // that no owner stands behind it: the text comes from one named field, and that
-// field holds none. Without either fact the verifier refuses the program.
+// field holds none. Without either fact the verifier refuses the program. With
+// the lifetime check the text may have an owner, but the field must be named.
 #include "../compiler_test_fixture.h"
+#include "../verified_mir_test_access.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
@@ -18,7 +20,7 @@ void eachInstruction(const lang::MirBody &body, Function function) {
 }
 
 bool refusesTheArgument(const lang::MirProgram &program) {
-  const auto result = lang::verifyMirProgram(program);
+  const auto result = gti_test::verifyMir(program);
   return std::any_of(result.errors.begin(), result.errors.end(),
                      [](const auto &error) {
                        return error.message.find("temporary argument input") !=
@@ -49,7 +51,7 @@ int main() {
 )",
                                                {standardLibraryPrelude()}, {},
                                                {standardLibraryRoot()});
-  if (!result.canGenerateCode() || !lang::verifyMirProgram(result.mir).valid())
+  if (!result.canGenerateCode() || !gti_test::verifyMir(result.mir).valid())
     return 1;
 
   // The getter's one text field, and the calls that take its text.
@@ -110,7 +112,8 @@ int main() {
   });
   if (!replaced || !lang::rebuildMirValueUses(body))
     return 4;
-  if (!refusesTheArgument(ownedText))
+  // The lifetime check follows the text to its string, which lives long enough.
+  if (refusesTheArgument(ownedText) == ownedText.requiresNativeBorrowProof())
     return 5;
   return 0;
 }

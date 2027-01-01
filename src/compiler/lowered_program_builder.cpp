@@ -2,6 +2,7 @@
 #include "gti/application_functions.h"
 #include "gti/mir_effects.h"
 #include "gti/mir_verifier.h"
+#include "gti/native_region_proof.h"
 #include "gti/support.h"
 
 #include "gti/ast.h"
@@ -1651,6 +1652,16 @@ lowered_detail::deriveSourceValueRanges(const MirBody &body) {
   return ranges;
 }
 
+namespace {
+MirDebugAvailabilityBatch
+debugAvailability(const MirProgram &program, MirBodyAddress address,
+                  std::span<const MirDebugAvailabilityRequest> requests,
+                  const NativeRegionProof *proof) {
+  return proof ? proof->queryDebugAvailability(program, address, requests)
+               : queryMirDebugAvailability(program, address, requests);
+}
+} // namespace
+
 std::vector<LoweredSourceFragmentRange> lowered_detail::deriveSourceFragments(
     const MirProgram &program, MirBodyAddress address,
     std::span<const LoweredSourceRange> readable) {
@@ -1769,7 +1780,8 @@ std::vector<LoweredSourceFragmentRange> lowered_detail::deriveSourceFragments(
 
 std::vector<LoweredSourceParameterFragment>
 lowered_detail::deriveSourceParameterFragments(const MirProgram &program,
-                                               MirBodyAddress address) {
+                                               MirBodyAddress address,
+                                               const NativeRegionProof *proof) {
   std::vector<LoweredSourceParameterFragment> fragments;
   const auto *body = findMirBody(program, address);
   if (!body || !body->sourceDebug.tables)
@@ -1805,7 +1817,7 @@ lowered_detail::deriveSourceParameterFragments(const MirProgram &program,
   }
   if (requests.empty())
     return fragments;
-  const auto observed = queryMirDebugAvailability(program, address, requests);
+  const auto observed = debugAvailability(program, address, requests, proof);
   if (!observed.verification.valid() ||
       observed.requested.size() != requests.size())
     return fragments;
@@ -1848,7 +1860,8 @@ lowered_detail::deriveSourceParameterFragments(const MirProgram &program,
 
 std::optional<std::vector<LoweredSourceRange>>
 lowered_detail::deriveSourceRanges(const MirProgram &program,
-                                   MirBodyAddress address) {
+                                   MirBodyAddress address,
+                                   const NativeRegionProof *proof) {
   const auto *body = findMirBody(program, address);
   if (!body)
     return std::nullopt;
@@ -1936,7 +1949,7 @@ lowered_detail::deriveSourceRanges(const MirProgram &program,
       first = last;
     }
   }
-  const auto observed = queryMirDebugAvailability(program, address, requests);
+  const auto observed = debugAvailability(program, address, requests, proof);
   if (!observed.verification.valid() ||
       observed.requested.size() != candidates.size())
     return std::nullopt;
@@ -2026,9 +2039,11 @@ LoweredProgramBuild LoweredProgramBuilder::build(
     const HirProgram &hir, const MirProgram &sourceMir,
     const MirProgram &optimizedMir,
     const std::vector<MirTransformRecord> &transformations,
-    const TargetInfo &target, LoweredProgramVerifiedInputs verified) const {
+    const TargetInfo &target, LoweredProgramVerifiedInputs verified,
+    std::shared_ptr<const NativeRegionProof> nativeProof) const {
   return buildImpl(program, semantics, hir, sourceMir, optimizedMir,
-                   transformations, target, verified, nullptr);
+                   transformations, target, verified, nullptr,
+                   std::move(nativeProof));
 }
 
 LoweredProgramBuild LoweredProgramBuilder::build(
@@ -2036,9 +2051,11 @@ LoweredProgramBuild LoweredProgramBuilder::build(
     const HirProgram &hir, const MirProgram &sourceMir,
     MirProgram &&optimizedMir,
     const std::vector<MirTransformRecord> &transformations,
-    const TargetInfo &target, LoweredProgramVerifiedInputs verified) const {
+    const TargetInfo &target, LoweredProgramVerifiedInputs verified,
+    std::shared_ptr<const NativeRegionProof> nativeProof) const {
   return buildImpl(program, semantics, hir, sourceMir, optimizedMir,
-                   transformations, target, verified, &optimizedMir);
+                   transformations, target, verified, &optimizedMir,
+                   std::move(nativeProof));
 }
 
 LoweredProgramBuild LoweredProgramBuilder::buildImpl(
@@ -2047,8 +2064,21 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
     const MirProgram &optimizedMir,
     const std::vector<MirTransformRecord> &transformations,
     const TargetInfo &target, LoweredProgramVerifiedInputs verified,
-    MirProgram *ownedMir) const {
+    MirProgram *ownedMir,
+    std::shared_ptr<const NativeRegionProof> nativeProof) const {
   LoweredProgramBuild build;
+  if ((sourceMir.requiresNativeBorrowProof() ||
+       optimizedMir.requiresNativeBorrowProof()) &&
+      !nativeProof) {
+    addIssue(build.issues, LoweredProgramIssueKind::InvalidSourceMir,
+             "lowered program requires native borrow proof authority");
+    return build;
+  }
+  if (nativeProof && sourceMir != nativeProof->sourceMir()) {
+    addIssue(build.issues, LoweredProgramIssueKind::InvalidSourceMir,
+             "native proof does not match lowered-program source MIR");
+    return build;
+  }
   if (!target.supported()) {
     addIssue(build.issues, LoweredProgramIssueKind::UnsupportedTarget,
              "lowered program requires a supported target data layout");
@@ -2083,6 +2113,8 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   const MirVerificationResult sourceVerification = [&] {
     if (verified.sourceMirVerified)
       return MirVerificationResult{};
+    if (nativeProof)
+      return nativeProof->verifySource();
     const PhaseTimeScope timeScope("lowered-verify-source-mir");
     return verifyMirProgram(sourceMir);
   }();
@@ -2098,6 +2130,13 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
     const PhaseTimeScope timeScope("lowered-verify-optimized-mir");
     if (verified.optimizedMirVerified)
       return MirVerificationResult{};
+    if (nativeProof) {
+      auto checked =
+          nativeProof->verifyOptimized(optimizedMir, transformations);
+      for (auto &error : checked.errors)
+        error.message = "native proof lineage failed: " + error.message;
+      return checked;
+    }
     return optimizedMir == sourceMir ? sourceVerification
                                      : verifyMirProgram(optimizedMir);
   }();
@@ -2118,6 +2157,8 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
                  : failureVerification.errors.front());
   }
   const MirVerificationResult optimization = [&] {
+    if (nativeProof)
+      return optimizedVerification;
     if (verified.optimizationCoherenceVerified &&
         sourceMir.sourceDebugProfile() == SourceDebugProfile::None)
       return MirVerificationResult{};
@@ -2146,6 +2187,9 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   }
 
   LoweredProgram lowered;
+  lowered.nativeProof_ = std::move(nativeProof);
+  if (lowered.nativeProof_)
+    lowered.nativeTransformations_ = transformations;
   lowered.target_ = target;
   lowered.identities_ = persistentInstanceIdentities(semantics, hir);
   // Recompute after discovery. Editor-only omissions have no record, and
@@ -2447,14 +2491,14 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
       debug.tables->locals = mir.sourceDebug.tables->locals;
       debug.tables->locations = captureSourceLocations(mir);
       debug.tables->valueRanges = lowered_detail::deriveSourceValueRanges(mir);
-      if (auto ranges =
-              lowered_detail::deriveSourceRanges(optimizedMir, address)) {
+      if (auto ranges = lowered_detail::deriveSourceRanges(
+              optimizedMir, address, lowered.nativeProof_.get())) {
         debug.tables->ranges = std::move(*ranges);
         debug.tables->fragments = lowered_detail::deriveSourceFragments(
             optimizedMir, address, debug.tables->ranges);
         debug.tables->parameterFragments =
-            lowered_detail::deriveSourceParameterFragments(optimizedMir,
-                                                           address);
+            lowered_detail::deriveSourceParameterFragments(
+                optimizedMir, address, lowered.nativeProof_.get());
       } else
         addIssue(build.issues, LoweredProgramIssueKind::InvalidBodyInventory,
                  "source-local ranges require valid current MIR availability",
@@ -2485,7 +2529,8 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   else
     lowered.mir_ = optimizedMir;
   lowered.indexDeclarations();
-  // The backend checks the same program when it takes it.
+  // Checking the program again tests the compiler, not the source, with either
+  // borrow checker.
   if (loweredProgramSealValidation()) {
     const PhaseTimeScope timeScope("lowered-verify-contents");
     build.issues = lowered_detail::verifyLoweredProgramContents(lowered);

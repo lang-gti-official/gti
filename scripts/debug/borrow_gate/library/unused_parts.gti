@@ -1,0 +1,235 @@
+// The functions of the library that no other program here used: each by the shortest call.
+import std.array;
+import std.cstdio;
+import std.format;
+import std.functional;
+import std.io;
+import std.iostream;
+import std.map;
+import std.memory;
+import std.numeric;
+import std.ostream;
+import std.paired_span;
+import std.resource;
+import std.resource_vector;
+import std.set;
+import std.simd;
+import std.span;
+import std.string;
+import std.string_view;
+import std.tcp;
+import std.unordered_map;
+import std.unordered_set;
+import std.utility;
+import std.vector;
+
+struct P { mut int n; P(int n) : n(n) {} P(P& o) = default; bool operator==(P& o) { return this.n == o.n; } bool operator!=(P& o) { return this.n != o.n; } bool operator<(P& o) { return this.n < o.n; } bool operator<=(P& o) { return this.n <= o.n; } bool operator>(P& o) { return this.n > o.n; } bool operator>=(P& o) { return this.n >= o.n; } };
+struct Q { int n; Q(int n) : n(n) {} Q operator+(Q& o) { return Q(this.n + o.n); } Q operator-(Q& o) { return Q(this.n - o.n); } Q operator*(int t) { return Q(this.n * t); } Q operator-() { return Q(-this.n); } };
+struct L { bool operator()(P& a, P& b) { return a.n < b.n; } };
+struct HP { HP() = default; uint64_t operator()(P& k) { return uint64_t(k.n); } };
+struct Ha { Ha() = default; uint64_t operator()(int& k) { return uint64_t(1); } };
+struct Eq { Eq() = default; bool operator()(int& a, int& b) { return a == b; } };
+
+int expected_error_mut() {
+  mut expected<int, int> e = unexpected(1);
+  e.error() = 2;
+  mut expected<void, int> f = unexpected(1);
+  f.error() = 2;
+  int k = 1;
+  mut expected<int&, int> g = unexpected(3);
+  g.error() = 4;
+  return e.error() + f.error() + g.error();
+}
+
+int array_mut_difference() {
+  mut std::array<int, 3> a{};
+  auto i = a.begin_mut();
+  return int(i - i);
+}
+
+int map_entry_read() {
+  mut std::map<int, int> m{};
+  m.insert(1, 2);
+  mut int n = 0;
+  { mut auto i = m.begin_mut(); auto& e = *i; n = e.second() + e.mapped(); }
+  return n;
+}
+
+int unordered_map_entry_read() {
+  mut std::unordered_map<int, int> m{};
+  m.insert(1, 2);
+  mut int n = 0;
+  { mut auto i = m.begin_mut(); auto& e = *i; n = e.second() + e.mapped(); }
+  return n;
+}
+
+int duplex() {
+  mut std::byte_buffer bytes{std::size_t(64)};
+  mut auto memory = std::io::memory_stream(bytes.as_mutable_span());
+  mut std::basic_iostream<std::io::memory_stream> s{std::move(memory)};
+  std::string t{"ab"};
+  s.write("text");
+  s << t;
+  s << std::endl;
+  s << std::flush;
+  return 1;
+}
+
+int istream_reads() {
+  mut std::byte_buffer bytes{std::size_t(64)};
+  mut auto memory = std::io::memory_stream(bytes.as_mutable_span());
+  mut std::basic_iostream<std::io::memory_stream> s{std::move(memory)};
+  s.write("abc");
+  s.put(char(10));
+  s.seekg(int64_t(0));
+  mut char c = 'x';
+  s.get(c);
+  mut std::string line{};
+  s.getline(line);
+  return 1;
+}
+
+int ostream_writes() {
+  mut std::byte_buffer bytes{std::size_t(64)};
+  mut auto memory = std::io::memory_stream(bytes.as_mutable_span());
+  mut std::basic_ostream<std::io::memory_stream> s{std::move(memory)};
+  std::string t{"ab"};
+  s.write("text");
+  s << t;
+  return 1;
+}
+
+int arena_arrows() {
+  mut auto made = std::try_make_arena<P>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(P(1));
+  [[discard]] c.try_insert(P(2));
+  auto i = c.begin();
+  mut int n = i->n;
+  { mut auto j = c.begin_mut(); j->n = 3; }
+  { auto j = c.begin_mut(); n += j->n; }
+  return n;
+}
+
+int pool_end() {
+  mut auto made = std::try_make_pool<P>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(P(1));
+  [[discard]] c.try_insert(P(2));
+  auto i = c.end_iterator();
+  return c.begin() == i ? 0 : 1;
+}
+
+int numeric() {
+  Q a{1};
+  Q b{3};
+  return std::lerp(a, b, 1).n + std::negated(a).n;
+}
+
+int paired() {
+  mut std::vector<int> x{};
+  x.push_back(1);
+  x.push_back(2);
+  mut std::vector<int> y{};
+  y.push_back(3);
+  y.push_back(4);
+  auto v = std::paired_span<int, int>(x.as_span(), y.as_span());
+  auto i = v.begin();
+  auto j = v.end_iterator();
+  mut int n = int(i - v.end()) + int(i - j);
+  if (i != j) { n += 1; }
+  if (i == v.end()) { n += 1; }
+  if (i == j) { n += 1; }
+  auto& e = *i;
+  return n * n + int(e.position());
+}
+
+int resource_arrows() {
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<P, std::process_resource> c{bound};
+  c.push_back(P(1));
+  c.push_back(P(2));
+  mut int n = 0;
+  { mut auto i = c.begin_mut(); i->n = 3; }
+  { auto i = c.begin_mut(); n += i->n; n += int(i - i); if (i != i) { n += 1; } if (i == i) { n += 1; } }
+  return n;
+}
+
+int set_arrow() {
+  mut std::set<P> s{};
+  s.insert(P(1));
+  auto i = s.begin();
+  return i->n;
+}
+
+int set_insert_cursor() {
+  mut std::set<P> s{};
+  s.insert(P(0));
+  mut int n = 0;
+  auto end = s.end();
+  { mut auto r = s.insert(P(1)); mut auto& i = r.first; n = i->n; if (i != end) { n += 1; } if (i == end) { n += 1; } --i; ++i; }
+  return n;
+}
+
+int unordered_set_arrow() {
+  mut std::unordered_set<P, HP> s{};
+  s.insert(P(1));
+  auto i = s.begin();
+  return i->n;
+}
+
+int unordered_set_insert_cursor() {
+  mut std::unordered_set<P, HP> s{};
+  mut int n = 0;
+  auto end = s.end();
+  { mut auto r = s.insert(P(1)); mut auto& i = r.first; n = i->n; if (i != end) { n += 1; } if (i == end) { n += 1; } ++i; }
+  return n;
+}
+
+int string_view_index() {
+  std::string_view v = "abc";
+  auto i = v.begin();
+  return i[1i64] == v[1u64] ? 1 : 0;
+}
+
+int address6() {
+  auto a = std::tcp::ipv6_address::loopback();
+  return int(std::format("{}", a).size());
+}
+
+int unordered_map_sized() {
+  std::unordered_map<int, int, Ha, Eq> m{8u64, Ha(), Eq()};
+  return int(m.size());
+}
+
+int simd_mask_ends() {
+  mut std::simd<float, 4> c{1.0};
+  auto m = c.equal(c);
+  return m.begin() == m.end_iterator() ? 0 : 1;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += expected_error_mut();
+  sum += array_mut_difference();
+  sum += map_entry_read();
+  sum += unordered_map_entry_read();
+  sum += duplex();
+  sum += istream_reads();
+  sum += ostream_writes();
+  sum += arena_arrows();
+  sum += pool_end();
+  sum += numeric();
+  sum += paired();
+  sum += resource_arrows();
+  sum += set_arrow();
+  sum += set_insert_cursor();
+  sum += unordered_set_arrow();
+  sum += unordered_set_insert_cursor();
+  sum += string_view_index();
+  sum += address6();
+  sum += unordered_map_sized();
+  sum += simd_mask_ends();
+  return sum >= 0 ? 0 : 1;
+}

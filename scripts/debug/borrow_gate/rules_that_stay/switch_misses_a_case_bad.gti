@@ -1,0 +1,4 @@
+enum class Kind { one, two(int value) };
+int main() {
+  Kind k = Kind::one; mut int r = 0; switch (k) { case Kind::one: r = 0; break; } return r;
+}

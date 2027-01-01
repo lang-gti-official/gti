@@ -1,0 +1,9 @@
+import std.vector;
+import std.utility;
+import std.functional;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+struct Wrap<T> { mut T item; Wrap(T item) : item(std::move(item)) {} void set(T x) mut { this.item = x; } };
+enum Choice<T> { none, some(T item) };
+int go<lifetime a>(int&<a> one, int& local) { View<a> v = View<_>(local); return v.value; }
+int run(int& local) { int one = 1; return go(one, local); }
+int main() { mut int seen = 0; { int local = 1; seen = run(local); } return seen - 1; }

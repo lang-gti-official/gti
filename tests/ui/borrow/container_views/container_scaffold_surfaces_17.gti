@@ -4,7 +4,7 @@ import std.string;
 class StaticText {
   static std::string_view text = "static";
 public:
-  std::string_view view() { return text; }
+  std::string_view<static> view() { return text; }
 public:
   StaticText() = default;
 };

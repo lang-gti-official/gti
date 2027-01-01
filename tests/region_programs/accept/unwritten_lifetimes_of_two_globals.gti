@@ -1,0 +1,9 @@
+// What one initializer leaves open is another lifetime than in the next one.
+mut int count = 3;
+int fixed = 4;
+struct View<lifetime a> { int&<a> item; View(int&<a> item) : item(item) {} int read() { return this.item; } };
+int keep(View<static> view) { return view.read(); }
+int first = View<_>(count).read();
+int second = keep(View<_>(fixed));
+struct Holder { static int third = View<_>(count).read(); };
+int main() { count = 7; return first + second + Holder::third - 10; }

@@ -1,0 +1,4 @@
+// RFC 0021: A view of a loop's local outlives the iteration.
+//@ check-fail
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} int get() { return this.value; } };
+int main() { int outer = 1; mut View<_> v{outer}; for (mut int i = 0; i < 2; ++i) { int local = i; v = View<_>(local); } return v.get(); }  //~ ERROR GTI-S2017

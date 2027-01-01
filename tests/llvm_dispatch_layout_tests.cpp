@@ -10,6 +10,7 @@
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "lowered_program_test_support.h"
+#include "verified_mir_test_access.h"
 
 #include <algorithm>
 #include <array>
@@ -3679,12 +3680,12 @@ int main() {
         break;
       }
   expect(removed && rebuildMirValueUses(owner.fieldInitializers) &&
-             verifyMirProgram(erased).valid(),
+             gti_test::verifyMir(erased).valid(),
          "erasing a real scalar initializer can resemble an otherwise valid "
          "core placeholder");
-  const auto forged =
-      LoweredProgramBuilder().build(mixed.program, mixed.semantics, mixed.hir,
-                                    erased, erased, {}, TargetInfo::host());
+  const auto forged = LoweredProgramBuilder().build(
+      mixed.program, mixed.semantics, mixed.hir, erased, erased, {},
+      TargetInfo::host(), {}, mixed.nativeRegionProof());
   expect(!forged.valid(), "source coherence rejects erasing a real declaration "
                           "initializer value/store");
   const auto missing = Frontend().analyze("llvm-missing-required-field.gti", R"(
@@ -3729,13 +3730,14 @@ int main() { return apply(40) - 41; }
       OptimizationPipeline().run({.hir = frontend.hir,
                                   .mir = frontend.mir,
                                   .level = OptimizationLevel::O2,
-                                  .target = TargetInfo::host()});
+                                  .target = TargetInfo::host(),
+                                  .nativeProof = frontend.nativeRegionProof()});
   expect(optimized.valid(), "real exact-receiver optimization verifies");
   if (!optimized.valid())
     return;
   std::vector<LoweredProgramIssue> issues;
   const auto input = verifiedLoweredProgram(
-      gti_test::lowerProgram(frontend, optimized.sourceMir, optimized.mir,
+      gti_test::lowerProgram(frontend, optimized.sourceMir(), optimized.mir,
                              TargetInfo::host(),
                              optimized.report.transformations),
       issues);

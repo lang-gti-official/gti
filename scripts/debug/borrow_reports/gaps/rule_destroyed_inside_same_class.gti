@@ -1,0 +1,23 @@
+// RFC 0021 LC-8: A class template that holds another object of the same template ends, and the innermost destructor writes what was returned.
+import std.utility;
+class Guard<lifetime a> {
+public:
+  mut int&<a> owner;
+  Guard(mut int&<a> v) : owner(v) {}
+  Guard(Guard<a>&& other) = default;
+  ~Guard() { this.owner = 0; }
+};
+struct Box<T> {
+  mut T item;
+  Box(mut T item) : item(std::move(item)) {}
+};
+mut int&<a> field<lifetime a>(mut int&<a> s) {
+  mut Box<Box<Guard<_>>> v = Box<Box<Guard<_>>>(Box<Guard<_>>(Guard<_>(s)));
+  return v.item.item.owner;
+}
+int main() {
+  mut int x = 1;
+  mut int& y = field(x);
+  y = 0;
+  return x;
+}

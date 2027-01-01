@@ -63,10 +63,150 @@ introducing another store or a second set of invalidation rules.
 
 ### Reuse and the borrow check of RFC 0021
 
+For pre-switch qualification, `GTI_REQUIRE_REGIONS=1` makes a full frontend
+request require both the existing checks and a complete RFC 0021 judgment.
+It checks the widest diagnostic program before executable trimming, including
+otherwise unused constructors and constant instances. A gap in that lowering
+is an error. The compiler keeps structural, publication and await checks in
+force. A caller-store rejection retains its exact destination root and
+retained loan alongside the rejecting body and instruction. This typed witness
+distinguishes that rule from persistent-storage rejections with the same
+diagnostic category; it grants no permission to accept the store. Native proof
+transfer must account for the exact obligation, not filter a diagnostic code.
+Verification retains encountered exact caller-store rejections and continues
+the ordinary loan-state walk. It deduplicates worklist visits by operation,
+destination and retained group, and preserves a later independent failure.
+The body remains invalid and cannot acquire a verification receipt. This is
+not a complete retention inventory: earlier failures can stop the walk, and
+unresolved effects remain unresolved. A captured destination may have a symbol
+root, so a witness alone never proves a formal-parameter relation.
+Only the final lowering attempt contributes diagnostics. The editor
+uses this path for full verification. Partial editor queries provide no
+evidence that a program passed.
+
+An internal opt-in, `FrontendOptions::retainNativeProof`, retains a private
+`NativeRegionProof` only alongside required native checking. The frontend
+issues it inside its own final lowering transaction, while the exact HIR and
+semantic visitor remain alive. After reachable trimming and hidden-target
+replacement it verifies MIR again and performs a fresh complete native check.
+Retries and cancellation discard the candidate. Inspection callbacks still
+run but make issuance unavailable because they expose mutable semantic state.
+An uninstantiated generic declaration is not a missing executable instance;
+every actual instance remains subject to complete checking.
+
+The proof owns immutable source MIR and final relations, independently of the
+public compatibility MIR and diagnostic reports. No caller-supplied provider,
+validity flag, report, or fingerprint can issue it. Optimizer adoption compares
+the entire mutable input with the certified source, even when compiler
+validation is disabled, and shares source ownership while consuming the
+existing working copy. Qualification artifact requests opt into this transfer.
+The final accepted relation rows are written before freezing; later observation
+reports cannot overwrite them. The lowered-program builder and immutable
+admission both replay transformation claims from the retained source, even
+when compiler validation is disabled or callers claim all prior checks passed.
+The proof and rewrite records remain owned by the detached lowered program.
+
+The off-by-default qualification switch `GTI_NATIVE_BORROW_CHECK=1` (or
+`BorrowCheckOptions::enforce`) enables native admission for the exact
+witnessed nonstatic caller-store rule, including retained text. It requires a
+fresh complete native judgment, retained source authority and canonical optimizer replay.
+The same private context can defer an overlap between exact direct binding
+paths and a local loan with no parent or hidden dependencies. Fields, bases
+and constant indices retain their physical storage root; ambiguous paths,
+dereferences, accessors and persistent symbols do not qualify. Availability,
+permissions, publication and unknown-effect checks remain mandatory, as do
+all later state updates. Only the complete native judgment can authorize the
+resulting program; a provisional graph alone cannot execute. Other legacy
+rules remain active. Missing authority rejects instead of selecting a legacy path.
+Replacing a stored view can still conservatively retain the previous owner's
+borrow, including when every branch assigns a new live owner. Such safe
+overwrite-then-release programs remain a known false rejection.
+Native erasure preserves the input reference's lifetime and access. Read-only
+restoration propagates the erased input's loans to every restored lifetime slot.
+Until operation-scoped unknown lifetimes are implemented, mutable restoration
+of a borrow-bearing type and shared restoration of a type with noncovariant
+lifetime slots fail closed. These refusals also apply to uncalled generic
+helpers in the checked graph. Scalar restoration and shared covariant reads
+can obtain complete proof; retained reads must still end before owner mutation
+or expiry. The native erasure project tests both executable behavior and
+refusal with compiler validation disabled, and its unit tests require actual
+frontend proof issuance without observation callbacks or ignored diagnostics.
+The required safe reference-field and reference-capture restoration cases,
+including the output-view case, remain switch prerequisites.
+This does not switch the compiler default or complete the RFC acceptance gates.
+
+Native reporting retains an owned observation of the actual checked graph
+instead of installing a mutable semantic callback. The report and optional
+MIR text come from the same widest graph; successful publication may share
+the report allocation. Retries and cancellation discard observations. A
+failed final native proof cannot leave an earlier accepted observation looking
+like qualification. Reports remain diagnostic output and cannot issue proof
+authority or overwrite certified rows.
+
+The provisional verification context is private to the frontend transaction
+or retained-proof replay. It passes explicitly through body lowering, endpoint
+relowering, cleanup retries, whole-program verification and persistent storage
+checks. It may defer only that caller-store obligation; structural, address,
+storage and all other lifetime checks remain mandatory. Contextual checking
+neither consumes nor publishes ordinary success receipts. The context alone
+cannot authorize execution. Persistent-storage diagnostic collection uses the
+same private context as verification, so a source borrow conflict stays a
+source diagnostic. Diagnostic findings cannot publish an ordinary reusable
+storage summary.
+
+Compile-time-only instances can be absent from final executable MIR. Only a
+successful structural and complete native judgment of the wider paired graph
+can record supplemental coverage. That coverage is private to the current
+semantic provider and uses exact declaration, owner, type and value arguments.
+An omitted body, a different instance or provider, and a newly discovered
+constant not in the snapshot remain unproven. Final issuance consumes the
+coverage without retaining compile-time syntax MIR in the executable.
+
+MIR also has an explicit native-proof-required admission marker. It records
+an obligation, not a successful check. Ordinary whole-program, program-aware
+body, loan and optimization-coherence verification reject it before receipt
+lookup or caller verification hints. Optimization, frontend success and lowered
+admission likewise require authority. Legacy staged encoding and the constant
+execution of a bare `MirProgram` reject it rather than erase the requirement or
+treat a trusted-staging flag as proof. Native qualification sets the marker
+before lowering creates retaining snapshots. Constants and macros have an
+admission path of their own: a native `StagedMirProgram` exists only after the
+lifetime check accepted its MIR (see
+[the borrow checker](borrow-checker.md#what-runs-during-compilation)). The
+identity of a macro unit names that check. Such programs and proofs are not
+stored, and the preamble cache key names the mode.
+
+Qualification rechecks source-backed records. Executable/object keys,
+build-script host input records, checked-library shortcuts and detached bundle
+configurations distinguish ordinary, additive qualification and native
+caller-store policies. Disabling the native switch cannot reuse a native
+success receipt before ordinary analysis. For a detached library the bundle
+configuration identifies the required checker, policy and rules version.
+A comparison build cannot supply that bundle, even when its exported
+functions have accepted rows. Every dependency needs the same producer
+check. A qualified library publishes the relations of each accepted concrete
+callable only after the driver applies its final warning policy. When a private
+proof exists, its final rows are already frozen in the frontend's MIR; an
+observation report cannot change them. Without the
+required row, a call across the boundary remains unproved.
+
+Both modes below and qualification use
+`BorrowCheckOptions::needsFreshAnalysis()` to rule out an old executable, object or build
+script as proof. For diagnostic replay, `GTI_REGION_PROOF=1` appends a
+machine-readable hint to a region error without changing the verdict.
+Reporting alone leaves normal checking in charge.
+
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
+The optional `callbacks` comparison reports how many global effect rows
+remain unknown and how many callback obligations they carry in total.
+A requirement inherited by two callers counts in both rows. This pass
+reconstructs borrowers after inference settles, derives conditions at
+invocation and propagates them through recursive calls. Its instruction
+sites belong only to the inspected MIR generation. The comparison never
+changes a verdict or supplies a saved judgment.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A
 body that the run doesn't judge has to be named, so **with the check on, nothing
-saved is used**. A new cache or shortcut asks `regionCheckRequested()` before it
+saved is used**. A new cache or shortcut asks `BorrowCheckOptions::needsFreshAnalysis()` before it
 takes an earlier result, and gets a test like
 `tests/project/region_check_relinked_objects`: the second build judges the same
 bodies as the first.
@@ -122,14 +262,6 @@ Every other program gets a second analysis that uses nothing saved. The word
 | Target that a stopped build doesn't reach | Named as not reached |
 | Build script where nothing compiles it: under `gti check`, and when a package library is built | Named as not judged |
 
-For a closure with a direct parameter pack, the comparison checker matches
-the expanded arguments before it matches the captures. Each argument keeps
-its own lifetime information, even when several arguments have the same
-type. The checker compares the receiver and ordered captures with the HIR
-instance. A generic argument used only in the enclosing context distinguishes
-instances without supplying a storage lifetime. Saved comparison rows from
-before this change use a different rules version.
-
 Generic code that nothing instantiates has no body to judge. The report counts it
 as `uninstantiated`, and `all` names each one. Rust would judge it once for every
 use, so **a package that exports such code isn't proven by its own check**.
@@ -141,6 +273,180 @@ lifetime positions. An empty set of relations can be a checked result.
 An absent or incompatible row leaves the call unproven. A conflict that holds
 for every possible callee still counts as a rejection. Foreign calls use
 their declared contracts, and virtual calls use the checked interface contract.
+
+`RegionRelations` also has an independent global-effect row. Its canonical
+encoding distinguishes missing facts, a checked empty set, and conservative
+read-all/write-all effects. Stable storage projections, callback-family link
+obligations and global loan origins in result/mutable-input signature slots are
+preserved separately. Instantiating an origin requires an explicit slot mapping;
+a missing mapping cannot become an empty effect. An undetermined lifetime row
+cannot carry global facts that its encoding would discard. An older relation row
+without global facts remains missing, even for a closed signature. Symbolic native
+and function-pointer dependencies survive even when a body has no local global
+loan. Foreign-wide effects remain separate from accesses to GTI-owned storage;
+checking them needs a validated storage-domain inventory. Unresolved family
+markers or output acquisitions prevent family discharge. The `G3`
+encoding preserves whether an output origin is precise or was widened to a
+containing prefix. Projection and slot remapping preserve that distinction;
+reborrowing from a widened origin cannot append a narrower suffix. Earlier `G1`
+and `G2` records are rejected because they lack widening or family/domain facts.
+
+For one verified source unit, `collectMirRegionConversions` records function
+and lambda pointer formation, native callbacks and thread tasks, including
+each scoped lane. Instruction sites are local to an authenticated body.
+A declaration needs an independently resolved target in another unit.
+Omitted bodies, unresolved targets or mismatched adapter tables leave the
+contribution unknown. A known-empty contribution covers only the selected
+MIR. Runtime and imported units still need their own inventories.
+
+The `L1` link inventory format records each body’s signature digest and each
+conversion’s owner, site, callback family and target unit and body. The codec
+rejects duplicate or unordered keys, unknown owners, malformed identities and
+inventories over 16 MiB. An empty inventory has an explicit encoding. Missing
+evidence stays unknown. Decoding alone cannot establish that a unit is complete.
+
+The `R1` record pairs that inventory with one checked effects row per owner,
+including private bodies. Only a full recording pass can supply it. A partial
+or later unsuccessful analysis invalidates the previous observations.
+The package D format carries this optional record inside its checked section.
+Format C retains its previous native eligibility and supplies no link evidence.
+Detached objects lose the record if their native closure changes. Application
+records (schema 21) retain it only when each source unit matches the full
+producer in bytes, selected syntax, procedural input grammar and package
+identity. This includes dependencies. An edit withholds the entire contribution.
+These are observations of producer MIR. Final-link use still requires matching
+the selected native bodies, rebuilt entry point, and runtime independently.
+
+In records mode, native selection compares the full application's private
+rows with the definitions observed immediately before LLVM machine emission.
+A deleted or replaced function loses its owner identity. Unknown definitions,
+aliases, assembly, missing startup coverage and unobserved objects leave gaps.
+For partitioned applications each worker binds owners to its input bitcode
+before renaming or optimization. The coordinator collects definitions by
+object index and checks the ordered object digests against the artifact.
+A cache hit lacks an owner record, so even one restored unit leaves the
+comparison incomplete.
+A selected package member carries its archive identity, native closure, exact
+object digest and dependency identities independently of public symbol use.
+Detached members require a matching closure after relocation. The driver
+compares staged GTI files in native request order, including ordered operands.
+This observation covers neither external inputs nor the runtime. It cannot
+establish which definitions a linker retained or grant permission to build.
+
+A fresh application can supply a generated startup row. The comparison checks
+the verified startup schedule against actual calls and requires the target
+judgments, including initialization and argument construction. It retains
+callback obligations. Unproved target lifetime requirements or acquisitions,
+C-thread boundaries, thread-local handling and cleanup or retirement of
+program storage leave coverage incomplete. Terminal failure services belong
+to the pending runtime inventory. Startup is never persisted as a source row.
+
+The failure originator has a separate, comparison-only owner. Before LLVM
+optimization, the emitter checks that the helper is local and every use is
+a recorded call from a known owner with the original failure channel and
+artifact operands. This relies on the lowering factories and the coordinator
+preserving the operation until that check. Creating the helper leaves a
+pending memory-service requirement on every object, even if optimization
+removes the helper or the build restores an object. Neither the owner nor
+the requirement supplies a checked body or permits link approval. Other
+operations such as copying a failure channel need their own evidence.
+
+The comparison-only `checkRegionGlobalLink` checks global loan obligations
+against a closed set of units. Its caller must authenticate the rows, storage
+domains and expected conversion sites independently, including private and
+runtime bodies. Each site belongs to a body in a specific unit. Ordinary call
+effects must already be transitively complete. A conversion adds a possible
+target. If that target invokes the other family, its targets also contribute.
+With two families a return edge adds no further targets. Missing evidence or
+an acquisition through a converted target leaves the proof incomplete.
+A satisfied result covers only global conflicts. The driver does not yet use
+it to admit programs or authorize reuse.
+
+The comparison helper `bodyGlobalCallbackObligations` replays the MIR call
+map and verifies the original solution. It copies ambient loans and their
+retirement points into a separate problem, then probes each callback boundary
+with a write to each ambient root. Conflicts identify live origins, retaining
+their precise places and exclusivity. The helper verifies this second solution
+and checks that variable liveness is unchanged. It does not authorize a call.
+The caller still has to establish stable site identities, callee summaries
+and the correspondence between the MIR and the original problem.
+
+The opt-in checker separates argument preparation from invocation. It keeps
+prepared loans live through the call and observes callee effects after activation.
+A consuming receiver borrows its fields using the caller's storage lifetimes
+before transferring those loans to the callee's signature at invocation.
+An identity reborrow that reaches its own source at issuance retains all other
+origins. A cycle without an independent source or with a projected suffix
+remains unsupported.
+
+The opt-in check collects direct ambient accesses from its generated places and
+solved loan holdings. Declaration metadata supplies mutability and thread-local
+status; a body that only reads a declaration does not make it immutable. Dynamic
+indexes and overlapping union/payload selectors widen before persistence.
+Read-only global loans and relevant caller lifetimes are propagated for origin
+observation even when no access can conflict, and the independent solution
+verifier requires their holdings, including a caller source with no flow edges.
+Type-derived destructor writer paths widen their synthesized suffix because it
+does not carry overlapping-storage provenance.
+A separate invocation graph reaches a fixed point over actual calls, construction,
+cleanup and reached initializers. Merely converting a function is not an invocation:
+sealed intrinsic definitions keep stateless pointer formation free of runtime
+access effects. A scalar defined-failure detector does not itself read or write
+ambient storage: the graph visits its explicit failure successor and cleanup.
+Hosted containment ends the invocation after cleanup, without resuming its normal
+continuation; the current embedding backend admits only infallible closures.
+Sealed unknown-memory reads and writes retain their access modes; a read does
+not imply a write. A loan-starting unknown read requires the MIR verifier's
+complete readonly owner-witness shape before dropping its write barrier.
+Missing, malformed and mutable witnesses retain both effects. Opaque runtime,
+user-code and synchronization operations still conservatively read and write
+ambient storage; raw-pointer destruction has no inferred receiver permission.
+Place-bearing intrinsic operations retain their previous failure barrier until
+holder-access coverage is established even with missing intrinsic scheme facts.
+Each signature instantiation retains the same fresh slot mapping
+used by its ordinary argument/result flows, including separate maps for repeated
+calls of one callee. Generated provenance retains instruction points and access
+loan authority. Separate acquisition targets map private result copies and writable
+input slots to signature positions without changing ordinary lifetime inference.
+Origin queries distinguish ordinary caller sources from explicit ambient sources,
+retain widening through aliases, and leave missing source holdings unknown.
+Each reference-load prefix is resolved through its preceding hops, so an ambient
+carrier read is retained even when the final referent is caller-owned.
+Canonical ambient-place interning uses fresh solver roots and widens mixed
+selector kinds at their common prefix. It preserves disjoint outer fields, storage
+roots and constant indices; ordinary reference flows retain the original loans.
+The constraint helper interns direct ambient loans/accesses and known invocation
+accesses as one set, preserving original origins separately from numeric selectors.
+It gives mutable, thread-local and foreign loans distinct nonstatic source
+lifetimes, leaves ordinary alias authority intact, and rejects incomplete facts
+before mutation. Its independent solver checks cover disjoint targets, escapes
+and exact activation authority. The opt-in program check refreshes the ambient
+closure after lifetime inference settles, then revisits ambient borrowers and
+any lifetime callers affected by their new requirements. Ordinary non-global
+bodies do not get an extra solve. A need that a body has published stays
+published, so direct, mutual and transitive-effect cycles cannot oscillate. At
+the end every body is judged once more, and each row of effects is compared with
+those of its callees (see [the borrow checker](borrow-checker.md)).
+Complete local and invocation facts plus a
+verified augmented solution discharge the mutable-global guard.
+Cleanup output acquisition still needs its receiver mapping.
+For a direct, safe C declaration with matching HIR and MIR and no borrowed
+output, the row records foreign reads and writes plus a requirement to check
+the linked native callback family. Callers inherit that requirement even
+when the declaration takes no callback. An unresolved family still blocks
+the global loan proof. Missing identities, omitted bodies, unsafe C calls
+and missing output acquisition mappings leave the global row unknown. This includes global origins
+reaching private result-lifetime copies or unnamed caller-owned regions, not only
+numbered input positions. Runtime and virtual effects
+retain conservative reads and writes. A virtual call with a borrowed result or
+writable lifetime input also needs an acquisition contract, including a readonly
+receiver with noncovariant inner storage; read/write-all alone
+leaves its row unknown. Direct and transitive known accesses now constrain
+mutable namespace, static-field and thread-local borrows at actual invocation
+points. Mutable global receivers use the same two-phase reservation and exclusive
+activation as local receivers, including the exact reserved loan authority.
+Linked callback obligations and output acquisitions remain incomplete;
+those bodies retain the conservative guard rather than an empty effect.
 
 Only a successful build with `records` (optionally `all`) can save the
 observed rows. Each row requires a unique match in both programs and an
@@ -170,7 +476,8 @@ erased lifetime to each lifetime in the result, so reads keep their owners
 borrowed. The erased type cannot tell the checker how long a replacement
 borrow must live. The checker reports a restoration as unsupported if mutable
 access can replace a borrow, or if shared access reaches a lifetime slot
-that is not covariant. This verdict appears in the comparison report only.
+that is not covariant. This verdict appears in the comparison report and, under explicit native
+qualification, prevents proof issuance.
 
 Semantic lifetime schemes record both material storage and callable-signature
 occurrences of a type parameter, including specialization patterns and nested

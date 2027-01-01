@@ -15,28 +15,28 @@ import std.string;
 
 mut std::string_view kept = "";
 
-enum Word { text(std::string_view value), none };
+enum Word<lifetime a> { text(std::string_view<a> value), none };
 
-void keepWordRef(Word& word) {
+void keepWordRef(Word<static>& word) {
   switch (word) {
   case Word::text(value): kept = value; break;
   case Word::none: break;
   }
 }
 
-class Line {
+class Line<lifetime a> {
 public:
-  Word word;
-  Word other;
-  Line(std::string_view value) : word(Word::text(value)), other(Word::none) {}
-  Word& wordRef() { return this.word; }
-  Word& either(bool first) {
+  Word<a> word;
+  Word<a> other;
+  Line(std::string_view<a> value) : word(Word<a>::text(value)), other(Word<a>::none) {}
+  Word<a>&<this> wordRef() { return this.word; }
+  Word<a>&<this> either(bool first) {
     if (first) { return this.word; }
     return this.other;
   }
 };
 
-Word& pickWord(Line& line) { return line.word; }
+Word<a>&<l> pickWord<lifetime a, lifetime l>(Line<a>&<l> line) { return line.word; }
 
 int main() {
   std::string input{"owned text"};

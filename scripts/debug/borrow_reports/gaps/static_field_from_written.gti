@@ -1,0 +1,17 @@
+// RFC 0021: The parameter writes a lifetime that is not `static`, so the function itself is wrong.
+import std.vector;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+struct Box { mut std::vector<View<static>> all{}; Box() {} };
+int run<lifetime a>(int&<a> local) {
+  mut Box b{};
+  b.all.push_back(View<_>(local));
+  return b.all[0u64].value;
+}
+int main() {
+  mut int seen = 0;
+  {
+    int local = 1;
+    seen = run(local);
+  }
+  return seen - 1;
+}

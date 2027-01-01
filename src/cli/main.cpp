@@ -3408,9 +3408,10 @@ projectBuildCompilation(const lang::driver::ProjectBuildPlan &plan,
 }
 
 void reportUncompiledBuildScripts(const lang::driver::ProjectBuildPlan &plan) {
+  const auto options = lang::BorrowCheckOptions::fromEnvironment();
   for (const lang::driver::BuildScriptPlan &script : plan.buildScripts())
     if (script.source)
-      lang::printUncompiledBuildScript(*script.source);
+      lang::printUncompiledBuildScript(options, *script.source);
 }
 
 // Reports the targets a stopped build never analysed, unless it starts again
@@ -3425,10 +3426,11 @@ public:
   ~UnreachedTargets() {
     if (reached || (startsAgain && !startsAgain->empty()))
       return;
+    const auto borrowCheck = lang::BorrowCheckOptions::fromEnvironment();
     const auto &dependencies = plan.compiledBuildDependencies();
     for (std::size_t i = started; i < dependencies.size(); ++i)
-      lang::printUnreachedTarget(dependencies[i].targetName());
-    lang::printUnreachedTarget(plan.targetName());
+      lang::printUnreachedTarget(borrowCheck, dependencies[i].targetName());
+    lang::printUnreachedTarget(borrowCheck, plan.targetName());
   }
 
   std::size_t started = 0; // Of the plan's dependencies.

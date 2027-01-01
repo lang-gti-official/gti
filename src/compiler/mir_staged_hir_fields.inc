@@ -140,7 +140,8 @@ MIR_RECEIPT_FIELDS(HirThreadTaskAdapter, id, taskType, spawnValue,
 MIR_RECEIPT_FIELDS(HirWrittenUse, lexeme, source, position, callPosition,
                    callLine, functionItemParameter)
 #define HIR_VALUE_MEMBERS(idOf) \
-  id, kind, source, writtenUse, info, unsafeOperation, idOf(Symbol, symbol), operands, \
+  id, kind, source, writtenUse, info, unsafeOperation, vouchedForeignCall, \
+  idOf(Symbol, symbol), operands, \
       regionBody, defaultArguments, parameterTypes, operation, literal, \
       constant, programConstantSubstitution, intrinsic, \
       intrinsicCallContractProof, objectLayoutType, neverReturns, \

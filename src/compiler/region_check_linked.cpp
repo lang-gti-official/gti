@@ -3,8 +3,13 @@
 // that stay the same across analyses, and not by instance number.
 #include "gti/hir.h"
 #include "gti/instance_identities.h"
+#include "gti/mir_verifier.h"
 #include "gti/region_check.h"
+#include "gti/region_link_records.h"
 #include "gti/semantic_model.h"
+#include "mir_invocation_queries.h"
+#include "regions/globals.h"
+#include "regions/types.h"
 
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/BLAKE3.h>
@@ -13,6 +18,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <unordered_map>
 
@@ -259,6 +265,71 @@ private:
       bySource;
 };
 
+// Count only actual substitutions, never a function's parameter types or its
+// name. Methods and special members also instantiate their enclosing class.
+RegionCheckReport::Name::GenericArguments
+argumentCoverage(const HirProgram &hir, MirBodyAddress address,
+                 regions::TypeTable &types) {
+  RegionCheckReport::Name::GenericArguments result;
+  std::optional<HirClassInstanceId> owner;
+  const std::vector<SemanticType> *arguments = nullptr;
+  switch (address.kind) {
+  case MirBodyKind::Function:
+    if (const auto *row = hir.findFunctionInstance(address.owner)) {
+      owner = row->owner;
+      arguments = &row->typeArguments;
+    } else
+      result.complete = false;
+    break;
+  case MirBodyKind::Constructor:
+    if (const auto *row = hir.findConstructorInstance(address.owner)) {
+      owner = row->owner;
+      arguments = &row->typeArguments;
+    } else
+      result.complete = false;
+    break;
+  case MirBodyKind::Destructor:
+    if (const auto *row = hir.findDestructorInstance(address.owner))
+      owner = row->owner;
+    else
+      result.complete = false;
+    break;
+  case MirBodyKind::FieldInitializers:
+  case MirBodyKind::StaticFieldInitializers:
+    owner = address.owner;
+    break;
+  case MirBodyKind::Lambda:
+    // Captures and signature types are not generic argument substitutions.
+    result.complete = false;
+    break;
+  default:
+    break;
+  }
+  const auto count = [&](const std::vector<SemanticType> &arguments) {
+    for (const auto &argument : arguments) {
+      ++result.count;
+      bool complete = true;
+      types.setReport([&](std::string) { complete = false; });
+      const auto slots = types.slots(argument);
+      types.setReport({});
+      result.complete = result.complete && complete;
+      if (complete && slots != 0)
+        ++result.withLifetimes;
+    }
+  };
+  if (arguments)
+    count(*arguments);
+  if (owner) {
+    const auto &classes = hir.classInstances();
+    if (*owner != 0 && *owner <= classes.size() &&
+        classes[*owner - 1].id == *owner)
+      count(classes[*owner - 1].typeArguments);
+    else
+      result.complete = false;
+  }
+  return result;
+}
+
 // A query is about the entire set of direct implementations, including
 // an empty set. Resolve identities before crossing an analysis boundary.
 // Matching old members individually would miss a newly added implementation.
@@ -352,10 +423,14 @@ private:
 } // namespace
 
 void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
-                        const RegionSchemeProvider &schemes,
-                        RegionCheckReport &report) {
+                        RegionSchemeProvider &schemes,
+                        RegionCheckReport &report,
+                        bool collectGenericArguments) {
   const BodyNames names(hir, schemes.instanceIdentities(hir));
   const Evaluated evaluated(hir, schemes.constantInstances());
+  std::optional<regions::TypeTable> argumentTypes;
+  if (collectGenericArguments)
+    argumentTypes.emplace(mir, schemes);
   if (!report.classQueries.empty()) {
     const ClassSnapshot snapshot(hir, mir, names.classes());
     for (auto &[key, observation] : report.classQueries) {
@@ -376,6 +451,8 @@ void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
              names.written(address) ? names.declaration(address) : "",
              regionDeclaration(hir, address), evaluated.contains(address),
              omitted(hir, address)};
+    if (argumentTypes)
+      entry.genericArguments = argumentCoverage(hir, address, *argumentTypes);
     if (judged.contains({address.kind, address.owner})) {
       entry.coverage = Coverage::Judged;
       continue;
@@ -470,14 +547,17 @@ std::string formatLinkedBodies(const FrontendResult &built,
 
 std::string recordRegionRows(FrontendResult &result,
                              const RegionCheckReport &report, bool part,
-                             RegionRecordMode mode) {
+                             RegionRecordMode mode, bool trace) {
+  result.regionLinkJudgments.reset();
   if (mode == RegionRecordMode::Disabled)
     return {};
   // An inspection may have succeeded before a later step failed. Even then
   // its observations are useful for comparison, never for a later build.
   const bool store =
-      mode == RegionRecordMode::Store && report.hasMir &&
-      result.canGenerateCode() && !result.cancelled &&
+      // Private native issuance already froze the final exact rows. An
+      // observation report cannot replace them after publication.
+      mode == RegionRecordMode::Store && !result.nativeRegionProof() &&
+      report.hasMir && result.canGenerateCode() && !result.cancelled &&
       !result.hadSuppressedDiagnostics && result.inspectionGap.empty() &&
       !result.mirBorrowRejected &&
       std::ranges::none_of(result.diagnostics, [](const Diagnostic &d) {
@@ -485,6 +565,8 @@ std::string recordRegionRows(FrontendResult &result,
       });
   const BodyNames names(
       result.hir, persistentInstanceIdentities(result.semantics, result.hir));
+  if (store && !part)
+    result.regionLinkJudgments.emplace();
   // Compare observed class lookups by stable identity only. These lines
   // are evidence for a later link check. They grant no saved verdict.
   std::optional<ClassSnapshot> snapshot;
@@ -567,6 +649,8 @@ std::string recordRegionRows(FrontendResult &result,
       }
     }
     if (omitted(result.hir, address)) {
+      if (!trace)
+        continue;
       const RegionRelations *row = result.mir.regionRelations(address);
       out << "region-check reused: " << names.declaration(address)
           << " row=" << encodeRegionRelations(row ? *row : RegionRelations{})
@@ -578,11 +662,16 @@ std::string recordRegionRows(FrontendResult &result,
     const RegionBodyReport &body = *match.judgment;
     if (store && body.verdict == RegionVerdict::Accepted &&
         body.errors.empty() && body.unsupported.empty() && !body.verification &&
-        body.row.determined &&
-        (address.kind == MirBodyKind::Function ||
-         address.kind == MirBodyKind::Constructor ||
-         address.kind == MirBodyKind::Destructor))
-      result.mir.recordRegionRelations(address, body.row);
+        body.row.determined) {
+      if (result.regionLinkJudgments)
+        result.regionLinkJudgments->emplace(name, body.row);
+      if (address.kind == MirBodyKind::Function ||
+          address.kind == MirBodyKind::Constructor ||
+          address.kind == MirBodyKind::Destructor)
+        result.mir.recordRegionRelations(address, body.row);
+    }
+    if (!trace)
+      continue;
     out << (part ? "region-check part record: " : "region-check record: ")
         << verdicts[static_cast<std::size_t>(body.verdict)] << ' '
         << names.declaration(address)
@@ -593,13 +682,314 @@ std::string recordRegionRows(FrontendResult &result,
   return out.str();
 }
 
+std::optional<RegionRelations>
+hostedStartupRegionComparison(const FrontendResult &built) {
+  if (!built.canGenerateCode() || !built.mirValid || built.cancelled ||
+      built.hadSuppressedDiagnostics || built.mirBorrowRejected ||
+      !built.inspectionGap.empty() || !built.regionLinkJudgments ||
+      !built.mir.hostedStartupPlan() || !built.mir.hostedStartup() ||
+      !verifyMirProgram(built.mir).valid())
+    return std::nullopt;
+  const auto &plan = *built.mir.hostedStartupPlan();
+  const auto &body = *built.mir.hostedStartup();
+  if (!plan.entry || body.kind != MirBodyKind::HostedStartup ||
+      plan.operations.empty())
+    return std::nullopt;
+  // Full MIR verification checks the plan against HIR-free startup
+  // instructions, initialization steps, argument construction, failure routes,
+  // cleanup and runtime boundary targets. Retain an explicit closed vocabulary
+  // here too.
+  std::string numbering = "hosted-startup-comparison-v1;";
+  for (std::size_t i = 0; i < plan.operations.size(); ++i) {
+    const auto &operation = plan.operations[i];
+    if (operation.id != i + 1)
+      return std::nullopt;
+    switch (operation.kind) {
+    case MirHostedStartupOperationKind::ValidateArgumentCount:
+    case MirHostedStartupOperationKind::ConvertArgumentCount:
+    case MirHostedStartupOperationKind::CallProgramInitialization:
+    case MirHostedStartupOperationKind::ConstructArgumentVector:
+    case MirHostedStartupOperationKind::InitializeArgumentIndex:
+    case MirHostedStartupOperationKind::EnterArgumentLoop:
+    case MirHostedStartupOperationKind::LoadArgumentIndex:
+    case MirHostedStartupOperationKind::TestArgumentIndex:
+    case MirHostedStartupOperationKind::BranchArgumentLoop:
+    case MirHostedStartupOperationKind::ReadArgumentView:
+    case MirHostedStartupOperationKind::PrepareStringConstructorArgument:
+    case MirHostedStartupOperationKind::ConstructArgumentString:
+    case MirHostedStartupOperationKind::PrepareAppendReceiver:
+    case MirHostedStartupOperationKind::PrepareAppendArgumentMove:
+    case MirHostedStartupOperationKind::CallAppend:
+    case MirHostedStartupOperationKind::ComputeNextArgumentIndex:
+    case MirHostedStartupOperationKind::AdvanceArgumentIndex:
+    case MirHostedStartupOperationKind::ContinueArgumentLoop:
+    case MirHostedStartupOperationKind::PrepareEntryCount:
+    case MirHostedStartupOperationKind::PrepareEntryArgumentsMove:
+    case MirHostedStartupOperationKind::CallEntry:
+    case MirHostedStartupOperationKind::ReturnEntry:
+    case MirHostedStartupOperationKind::RouteOperationFailure:
+    case MirHostedStartupOperationKind::DropFailureCleanup:
+    case MirHostedStartupOperationKind::RouteCleanupFailure:
+    case MirHostedStartupOperationKind::EndFailureCleanup:
+    case MirHostedStartupOperationKind::ContainFailure:
+    case MirHostedStartupOperationKind::TerminateCleanupFailure:
+    case MirHostedStartupOperationKind::BeginCThreadRuntime:
+    case MirHostedStartupOperationKind::EndCThreadRuntime:
+    case MirHostedStartupOperationKind::DrainThreadLocals:
+    case MirHostedStartupOperationKind::BeginThreadLocals:
+      break;
+    default:
+      return std::nullopt;
+    }
+    numbering += std::to_string(static_cast<unsigned>(operation.kind)) + ";";
+  }
+  std::set<MirHostedStartupOperationId> represented;
+  for (const auto &block : body.blocks) {
+    // The global invocation collector skips unreachable blocks. Until a
+    // separate reachability receipt exists, do not silently drop their effects.
+    if (!block.reachable && block.id != body.entry)
+      return std::nullopt;
+    const auto match = [&](MirHostedStartupOperationId id,
+                           MirInstructionId instruction, bool terminator) {
+      const auto *op = plan.findOperation(id);
+      return op && op->block == block.id && op->instruction == instruction &&
+             op->terminator == terminator && represented.insert(id).second;
+    };
+    for (const auto &instruction : block.instructions)
+      if (instruction.tombstone ||
+          !match(instruction.hostedStartupOperation, instruction.id, false))
+        return std::nullopt;
+    if (!match(block.terminator.hostedStartupOperation, 0, true))
+      return std::nullopt;
+  }
+  if (represented.size() != plan.operations.size())
+    return std::nullopt;
+  const BodyNames names(
+      built.hir, persistentInstanceIdentities(built.semantics, built.hir));
+  mir_detail::MirInvocationQueries queries(built.mir);
+  const auto invocations =
+      regions::bodyGlobalInvocations(body, built.hir, built.mir, queries);
+  // Check the actual invocation edges against the independently verified
+  // plan. An omitted entry (or constructor) is not evidence of no effects.
+  std::map<MirInstructionId, std::set<regions::CalleeKey>> calls;
+  for (const auto &invocation : invocations)
+    calls[invocation.instruction].insert(invocation.invokes.begin(),
+                                         invocation.invokes.end());
+  for (const auto &operation : plan.operations) {
+    using Op = MirHostedStartupOperationKind;
+    const auto reaches = [&](MirBodyKind kind, std::size_t owner) {
+      const auto found = calls.find(operation.instruction);
+      return found != calls.end() && found->second.contains({kind, owner});
+    };
+    switch (operation.kind) {
+    case Op::CallEntry:
+      if (!reaches(MirBodyKind::Function, plan.entry))
+        return std::nullopt;
+      break;
+    case Op::CallProgramInitialization:
+      if (!reaches(plan.programInitializationTarget.kind,
+                   plan.programInitializationTarget.owner))
+        return std::nullopt;
+      break;
+    case Op::ConstructArgumentVector:
+    case Op::ConstructArgumentString:
+      if (!reaches(MirBodyKind::Constructor,
+                   operation.kind == Op::ConstructArgumentVector
+                       ? plan.vectorConstructor
+                       : plan.stringConstructor))
+        return std::nullopt;
+      break;
+    case Op::CallAppend:
+      if (!reaches(MirBodyKind::Function, plan.appendFunction))
+        return std::nullopt;
+      break;
+    case Op::ContainFailure:
+    case Op::TerminateCleanupFailure:
+      // Terminal runtime reporting remains outside this GTI object proof.
+      // It cannot resume the entry and still needs a runtime inventory.
+      break;
+    case Op::BeginCThreadRuntime:
+    case Op::EndCThreadRuntime:
+    case Op::DrainThreadLocals:
+    case Op::BeginThreadLocals:
+    case Op::DropFailureCleanup:
+      // These need independent runtime/cleanup coverage, including hooks.
+      return std::nullopt;
+    default:
+      break;
+    }
+  }
+  RegionGlobalEffects effects{.known = true};
+  const auto include = [&](const RegionGlobalEffects &from) {
+    if (!from.known || !from.outputs.empty())
+      return false;
+    effects.accesses.readsAll |= from.accesses.readsAll;
+    effects.accesses.writesAll |= from.accesses.writesAll;
+    effects.accesses.readsForeign |= from.accesses.readsForeign;
+    effects.accesses.writesForeign |= from.accesses.writesForeign;
+    effects.accesses.reads.insert(effects.accesses.reads.end(),
+                                  from.accesses.reads.begin(),
+                                  from.accesses.reads.end());
+    effects.accesses.writes.insert(effects.accesses.writes.end(),
+                                   from.accesses.writes.begin(),
+                                   from.accesses.writes.end());
+    effects.obligations.insert(effects.obligations.end(),
+                               from.obligations.begin(),
+                               from.obligations.end());
+    effects.invokesNativeCallbacks |= from.invokesNativeCallbacks;
+    effects.invokesFunctionPointers |= from.invokesFunctionPointers;
+    return true;
+  };
+  for (const auto &invocation : invocations) {
+    if (!include(invocation.direct))
+      return std::nullopt;
+    for (const auto &target : invocation.invokes) {
+      const MirBodyAddress address{.kind = target.first,
+                                   .owner = target.second};
+      const auto *called = findMirBody(built.mir, address);
+      const auto name = names.instance(address);
+      if (!called || omitted(built.hir, address) || name.empty() ||
+          address.kind == MirBodyKind::HostedStartup)
+        return std::nullopt;
+      const auto found = built.regionLinkJudgments->find(name);
+      if (found == built.regionLinkJudgments->end())
+        return std::nullopt;
+      const auto &row = found->second;
+      // Do not erase argument obligations merely because the host has no
+      // signature slots. Their call-slot proof is a separate prerequisite.
+      if (!row.determined || !row.pairs.empty() || !include(row.globals))
+        return std::nullopt;
+      if (address.kind == MirBodyKind::Function ||
+          address.kind == MirBodyKind::Constructor ||
+          address.kind == MirBodyKind::Destructor) {
+        const auto *published = built.mir.regionRelations(address);
+        if (!published || *published != row)
+          return std::nullopt;
+      }
+      numbering += std::to_string(name.size()) + ":" + name + row.positions;
+    }
+  }
+  try {
+    auto result = determinedRegionRelations(numbering, {});
+    result.globals = canonicalRegionGlobalEffects(effects);
+    return result;
+  } catch (const std::invalid_argument &) {
+    return std::nullopt;
+  }
+}
+
+// A source-unit contribution only. Hosted startup and runtime bindings must be
+// supplied by the runtime inventory at final link. Scan their MIR as well:
+// a conversion in a body without a checked owner must invalidate the unit.
+RegionLinkBodyNames regionLinkBodyNames(const FrontendResult &built) {
+  const BodyNames names(
+      built.hir, persistentInstanceIdentities(built.semantics, built.hir));
+  RegionLinkBodyNames result;
+  std::set<std::string> unique;
+  for (const auto address : enumerateMirBodyAddresses(built.mir)) {
+    const auto name = address.kind == MirBodyKind::HostedStartup
+                          ? std::string("hosted-startup")
+                          : names.instance(address);
+    if (name.empty() || !unique.insert(name).second ||
+        !result.emplace(std::pair(address.kind, address.owner), name).second)
+      return {};
+  }
+  return result;
+}
+
+RegionLinkRecords regionLinkRecordsForUnit(const FrontendResult &built,
+                                           std::string_view unit) {
+  if (!built.canGenerateCode() || !built.mirValid || built.cancelled ||
+      built.hadSuppressedDiagnostics || built.mirBorrowRejected ||
+      !built.inspectionGap.empty() || unit.empty() ||
+      unit.find('\0') != unit.npos)
+    return {};
+  if (!built.regionLinkJudgments)
+    return {};
+  const auto addresses = enumerateMirBodyAddresses(built.mir);
+  const BodyNames names(
+      built.hir, persistentInstanceIdentities(built.semantics, built.hir));
+  std::map<regions::CalleeKey, std::string> owners;
+  RegionLinkRecords records;
+  auto &[inventory, rows] = records;
+  inventory.emplace();
+  for (const auto address : addresses) {
+    const auto *body = findMirBody(built.mir, address);
+    if (!body || omitted(built.hir, address))
+      return {};
+    const auto external = [](const auto *instance) {
+      return instance && instance->definitionKind != MirDefinitionKind::Source;
+    };
+    if ((address.kind == MirBodyKind::Function &&
+         external(built.mir.findFunctionInstance(address.owner))) ||
+        (address.kind == MirBodyKind::Constructor &&
+         external(built.mir.findConstructorInstance(address.owner))) ||
+        (address.kind == MirBodyKind::Destructor &&
+         external(built.mir.findDestructorInstance(address.owner))))
+      continue;
+    const bool startup = address.kind == MirBodyKind::HostedStartup;
+    const auto name =
+        startup ? std::string("hosted-startup") : names.instance(address);
+    if (name.empty() ||
+        !owners.emplace(regions::CalleeKey{address.kind, address.owner}, name)
+             .second)
+      return {};
+    if (startup)
+      continue;
+    const auto found = built.regionLinkJudgments->find(name);
+    if (found == built.regionLinkJudgments->end()) {
+      // Empty structural initializer tables have no callable target or
+      // conversion of their own. Never infer a function contract from silence.
+      if ((address.kind == MirBodyKind::Module ||
+           address.kind == MirBodyKind::FieldInitializers ||
+           address.kind == MirBodyKind::StaticFieldInitializers) &&
+          body->instructionCount() == 0 && !hasCode(*body))
+        continue;
+      return {};
+    }
+    const auto *row = &found->second;
+    if (address.kind == MirBodyKind::Function ||
+        address.kind == MirBodyKind::Constructor ||
+        address.kind == MirBodyKind::Destructor) {
+      const auto *published = built.mir.regionRelations(address);
+      if (!published || *published != *row)
+        return {};
+    }
+    if (!row->determined || !row->globals.known ||
+        !inventory->positions.emplace(name, row->positions).second)
+      return {};
+    rows.emplace(name, *row);
+  }
+  if (rows.size() != built.regionLinkJudgments->size())
+    return {};
+  auto conversions =
+      regions::collectMirRegionConversions(built.hir, built.mir, unit, owners);
+  if (!conversions)
+    return {};
+  inventory->conversions = std::move(*conversions);
+  try {
+    (void)encodeRegionLinkRecords(inventory, rows);
+  } catch (const std::invalid_argument &) {
+    return {};
+  }
+  return records;
+}
+
 std::optional<std::string> settleRegionCheckSetting() {
+  if (const char *const native = std::getenv("GTI_NATIVE_BORROW_CHECK")) {
+    const std::string_view chosen = native;
+    if (chosen != "0" && chosen != "1")
+      return "unknown value '" + std::string(chosen) +
+             "' of GTI_NATIVE_BORROW_CHECK; use 1 for the lifetime check of "
+             "RFC 0021 or 0 for the earlier borrow checker";
+  }
   const char *const set = std::getenv("GTI_REGION_CHECK");
   if (!set)
     return std::nullopt;
   const std::string_view value = set;
-  static constexpr std::string_view words[] = {
-      "all", "beside-errors", "past-refusals", "records", "second"};
+  static constexpr std::string_view words[] = {"all",       "beside-errors",
+                                               "callbacks", "past-refusals",
+                                               "records",   "second"};
   const auto known = [&] {
     std::string_view rest = value;
     while (true) {
@@ -619,13 +1009,15 @@ std::optional<std::string> settleRegionCheckSetting() {
   }
   return "unknown value '" + std::string(value) +
          "' of GTI_REGION_CHECK; use 1, or any of all, beside-errors, "
-         "past-refusals, records and second with commas between them, or 0 or "
+         "callbacks, past-refusals, records and second with commas between "
+         "them, or 0 or "
          "off for "
          "no check";
 }
 
-void printUncompiledBuildScript(const std::filesystem::path &script) {
-  if (regionCheckRequested())
+void printUncompiledBuildScript(const BorrowCheckOptions &options,
+                                const std::filesystem::path &script) {
+  if (options.reports())
     std::cerr << "region-check NOT JUDGED: this command does not compile the "
                  "build script "
               << script.string() << '\n';
