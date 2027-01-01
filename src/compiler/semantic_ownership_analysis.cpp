@@ -14478,6 +14478,12 @@ bool SemanticVisitor::Impl::mayNameLifetime(const SemanticType &type,
 // without a reproducible recipe gets no key. Neither does one with a callable
 // that takes or returns something with a lifetime: types are erased here, so
 // the key could not tell a callable for `static` from one for any lifetime.
+// What a closure captures is different. The program can't write the type, and
+// the source of the closure, which is in the key, says what it takes. Only a
+// lifetime from outside of the signature can still differ. The check of RFC
+// 0021 asks for that one where a type is compared (`showCallables`,
+// `showNeeded`). Without that check a downcast can confuse two closures
+// (#1762).
 std::string
 SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
   std::string key = "T1";
@@ -14532,12 +14538,6 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
     }
     return true;
   };
-  // Types that only differ in what a captured callable takes look the same
-  // here, and a downcast can confuse them (#1762). The check of RFC 0021 has to
-  // refuse that. Without it the earlier rules accept such a program, and valid
-  // ones that need the same downcast. Delete this question, and ask for
-  // captures too, when that check is the default.
-  const bool capturesCount = nativeConstants();
   bool captured = false;
   auto append = [&](const auto &self, const SemanticType &type) -> bool {
     // Reconstruct the supported shape and require full semantic equality.
@@ -14570,8 +14570,8 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
       number(expected.lambdaCaptureCount = type.lambdaCaptureCount);
       expected.lambdaContext = type.lambdaContext;
       const auto &context = type.lambdaContext.arguments();
-      // These came in through a type argument, also if the closure is itself a
-      // capture.
+      // These say which instance it is, and have lost their lifetimes, also
+      // if the closure is itself a capture.
       const bool outer = std::exchange(captured, false);
       for (const auto *types : {&context.classTypes, &context.functionTypes}) {
         number(types->size());
@@ -14609,7 +14609,7 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
     case SemanticType::FunctionSignature: {
       std::vector<SemanticType> visiting;
       TypeWalk<bool> walk;
-      if ((capturesCount || !captured) && mayNameLifetime(type, visiting, walk))
+      if (!captured && mayNameLifetime(type, visiting, walk))
         return false;
       number(expected.signatureReceiver = type.signatureReceiver);
       break;

@@ -1,0 +1,31 @@
+// The same, where the closure takes any text.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.io;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+mut std::string_view<static> slot = "first";
+mut std::string_view<static>* where = nullptr;
+void keep(std::string_view<static> text) { unsafe { if (where != nullptr) { *where = text; } } }
+void look(std::string_view text) {}
+class Base { mut int* tag = nullptr; public: Base() {} virtual int id() { return 0; } };
+class Held<F> : public Base { public: F f; Held(F f) : Base(), f(std::move(f)) {} int id() override { return 1; } void call(std::string_view text) { this.f(text); } };
+using Ptr<lifetime a> = std::function_ptr<void(std::string_view<a>)>;
+void store<F>(mut std::shared_ptr<Base>& s, F f) requires outlives<F, static> { s = std::upcast_shared<Base, Held<F>>(std::make_shared<Held<F>>(std::move(f))); }
+void fetch<F, lifetime a>(std::shared_ptr<Base>& s, std::string_view<a> text, F witness) requires outlives<F, static> { auto hit = s.downcast<Held<F>>(); if (hit) { hit->f(text); } }
+void go<lifetime a>(mut std::shared_ptr<Base>& s, Ptr<a> g, std::string_view<a> text, bool first) {
+  auto c = [g](std::string_view x) -> void { g(x); };
+  if (first) { store(s, std::move(c)); } else { fetch(s, text, std::move(c)); }
+}
+int main() {
+  unsafe { where = &slot; }
+  mut std::shared_ptr<Base> s{};
+  Ptr<static> only{keep}; go(s, only, "t", true);
+  { std::string local{"a text that is long enough to live on the heap"}; Ptr<_> any{look}; go(s, any, local.view(), false); }
+  std::string other{"ANOTHER TEXT THAT IS LONG ENOUGH TO LIVE THERE"};
+  std::println(slot);
+  return 0;
+}

@@ -1,0 +1,14 @@
+// A generic function hands a requirement on its type parameter to its callers.
+//! conflicts with a borrow made at
+import std.io;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+class View<lifetime a> { public: std::string_view<a> text; View(std::string_view<a> text) : text(text) {} };
+class Box<T> { public: T v; Box(T v) : v(v) {} };
+void need<T>() requires outlives<T, static> {}
+void below<T, lifetime a>(int&<a> x) requires outlives<T, a> {}
+class Tool { public: Tool() {} void ask<T>() requires outlives<T, static> {} static void say<T>() requires outlives<T, static> {} };
+class Kept<T> { public: int k; Kept() requires outlives<T, static> : k(1) {} };
+void u<T>(T x) { need<Box<T>>(); }
+int main() { std::string local{"a text that is long enough to live on the heap"}; auto e = View<_>(local.view()); u(e); return 0; }

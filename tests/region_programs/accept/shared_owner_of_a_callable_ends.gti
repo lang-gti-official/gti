@@ -1,0 +1,15 @@
+// The body of the destructor has the callable in its own type parameter, where the
+// signature binds every lifetime.
+import std.functional;
+import std.memory;
+import std.string_view;
+struct Text {
+  std::string_view view;
+  Text(std::string_view view) : view(view) {}
+};
+using Callback = std::move_only_function<int(Text&)>;
+int main() {
+  auto callback = std::make_shared<Callback>([](Text& text) -> int { return int(text.view.size()); });
+  Text text{"four"};
+  return (*callback)(text) - 4;
+}

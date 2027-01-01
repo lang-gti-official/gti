@@ -1507,8 +1507,12 @@ bool Lifetimes::needsMoveState(const SemanticType &type) const {
     return true;
   if (type.kind == SemanticType::Array)
     return needsMoveState(type.arguments.at(0));
-  if (type.kind == SemanticType::Enum)
-    return session.mir().findPayloadEnum(type) != nullptr;
+  if (type.kind == SemanticType::Enum) {
+    // A payload without cleanup, such as the number in `std::optional<int>`,
+    // leaves nothing that a second destruction could end again.
+    const auto *payload = session.mir().findPayloadEnum(type);
+    return payload != nullptr && payload->requiresActiveCleanup;
+  }
   if (type.kind == SemanticType::Lambda) {
     const auto environment = closureEnvironmentLayout(session.mir(), type);
     if (!environment ||

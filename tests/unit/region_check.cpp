@@ -1,6 +1,7 @@
 // The RFC 0021 borrow check on GTI programs. Each function's verdict is the
 // new check's own; today's checker may disagree with it.
 #include "gti/region_check.h"
+#include "../../src/compiler/region_binder_contents.h"
 #include "../../src/compiler/regions/body.h"
 #include "../../src/compiler/regions/override.h"
 #include "../../src/compiler/regions/types.h"
@@ -5300,26 +5301,39 @@ void v_result() { auto t = twice<V<_>>(); V<static> v = V<static>(seven); t.take
 void w_result() { auto t = twice<V<_>>(); int k = 1; t.take(V<static>(seven), V<_>(k)); }
 void u_other() { V<_> v = other<V<_>>(); }
 void u_callable() { auto t = twice<Same>(); }
+void x_free() { int k = 1; u_free(V<_>(k)); }
+void x_nested() { int k = 1; u_nested(V<_>(k)); }
+void x_method() { int k = 1; u_method(V<_>(k)); }
+void x_static() { int k = 1; u_static(V<_>(k)); }
+void x_said() { int k = 1; u_said(V<_>(k)); }
+void v_below() { int k = 1; u_below(V<_>(k)); }
 void user() { V<static> v = V<static>(seven); u_free(v); u_nested(v); u_method(v); u_static(v); u_made(v); u_said(v); n_given(v); u_below(v); w_named(v); w_order(v, v); w_made(v); v_order(v, v); }
 int main() { user(); return 0; }
 )",
-               {{"u_free", unsupported, hidden},
-                {"u_nested", unsupported, hidden},
-                {"u_method", unsupported, hidden},
-                {"u_static", unsupported, hidden},
+               {{"u_free", accepted},
+                {"u_nested", accepted},
+                {"u_method", accepted},
+                {"u_static", accepted},
                 {"u_made", unsupported, hidden},
-                {"u_said", unsupported, hidden},
+                {"u_said", accepted},
                 {"n_given", accepted},
                 {"w_named", rejected, "must outlive"},
                 {"w_order", rejected, "must outlive"},
                 {"w_made", rejected, "must outlive"},
-                {"u_below", unsupported, hidden},
+                {"u_below", accepted},
                 {"v_order", accepted},
                 {"v_named", accepted},
                 {"v_result", accepted},
                 {"w_result", rejected, "the end of its storage"},
                 {"u_other", unsupported, hidden},
                 {"u_callable", unsupported, hidden},
+                // The body asks its callers, and a wrong one is found.
+                {"x_free", rejected, "the end of its storage"},
+                {"x_nested", rejected, "the end of its storage"},
+                {"x_method", rejected, "the end of its storage"},
+                {"x_static", rejected, "the end of its storage"},
+                {"x_said", rejected, "the end of its storage"},
+                {"v_below", accepted},
                 {"user", unsupported}},
                {}, {}, true) != 0;
 }
@@ -6636,20 +6650,23 @@ int main() { int x = 1; Plain<_> plain{}; return plain.look(x); }
 namespace {
 // Asks about the types of a program. Its functions are found by name.
 using Named = std::function<const MirFunctionInstance &(std::string_view)>;
-int askTypes(
-    const std::string &source,
-    const std::function<int(regions::TypeTable &, const Named &)> &ask) {
+int askTypes(const std::string &source,
+             const std::function<int(regions::TypeTable &, const Named &,
+                                     RegionSchemeProvider &)> &ask) {
   int failures = 1;
   FrontendOptions options;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     regions::TypeTable types(mir, schemes);
-    failures = ask(types, [&](std::string_view name) -> const auto & {
-      for (const HirFunctionInstance &function : hir.functionInstances())
-        if (function.source && function.source->name().lexeme == name)
-          return *mir.findFunctionInstance(function.id);
-      throw std::runtime_error("no such function");
-    });
+    failures = ask(
+        types,
+        [&](std::string_view name) -> const auto & {
+          for (const HirFunctionInstance &function : hir.functionInstances())
+            if (function.source && function.source->name().lexeme == name)
+              return *mir.findFunctionInstance(function.id);
+          throw std::runtime_error("no such function");
+        },
+        schemes);
   };
   const auto root = std::filesystem::path(__FILE__)
                         .parent_path()
@@ -6665,7 +6682,247 @@ int askTypes(
   return failures;
 }
 
+int askTypes(
+    const std::string &source,
+    const std::function<int(regions::TypeTable &, const Named &)> &ask) {
+  return askTypes(source,
+                  [&](regions::TypeTable &types, const Named &named,
+                      RegionSchemeProvider &) { return ask(types, named); });
+}
+
 } // namespace
+
+// The signature of a callable in a body's own type parameter has no lifetimes
+// left, only what it says about those that it binds. No program makes one that
+// says something else than its type does, so these are made by hand.
+GTI_UNIT_TEST(region_check_signature_in_a_type_parameter) {
+  return askTypes(
+      R"(
+import std.functional;
+import std.string_view;
+import std.vector;
+void add(mut std::vector<std::string_view>& list, std::string_view x) {}
+void kept<F>(F x) {}
+int main() { kept(add); return 0; }
+)",
+      [](regions::TypeTable &types, const Named &named,
+         RegionSchemeProvider &schemes) {
+        const SemanticType erased = named("kept").parameterTypes.front();
+        SchemeRegion last = 0;
+        RegionTypes made =
+            schemes.instanceRegionType(erased, [&] { return ++last; });
+        if (made.incomplete || made.types.size() != 1) {
+          std::cerr << "a signature in a type parameter: no type "
+                    << made.incomplete.value_or("") << '\n';
+          return 1;
+        }
+        RegionType right = made.types.front();
+        const std::function<void(RegionType &)> forget = [&](RegionType &type) {
+          std::ranges::fill(type.regions, regions::boundRegion);
+          std::ranges::for_each(type.arguments, forget);
+        };
+        forget(right);
+        const auto refused =
+            [&](const std::function<void(RegionBinder::Description &)>
+                    &change) {
+              RegionType type = right;
+              change(RegionBinderContents::of(type.binder));
+              bool found = false;
+              types.setReport([&](const std::string &) { found = true; });
+              types.checkSignatures(type, {}, false);
+              types.setReport({});
+              return found;
+            };
+        const RegionBinder::Description said = right.binder.printable();
+        // What the list holds outlives the reference to it.
+        if (said.regions.size() != 3 || said.bounds.size() != 1) {
+          std::cerr << "a signature in a type parameter: binds "
+                    << said.regions.size() << " with " << said.bounds.size()
+                    << " relations, kind " << int(erased.kind) << " with "
+                    << erased.arguments.size() << '\n';
+          return 1;
+        }
+        const SchemeRegion longer =
+            std::get<SchemeRegion>(said.bounds.front().longer);
+        const SchemeRegion shorter = said.bounds.front().shorter;
+        const SchemeRegion other =
+            *std::ranges::find_if(said.regions, [&](SchemeRegion region) {
+              return region != longer && region != shorter;
+            });
+        using Description = RegionBinder::Description;
+        int failures = 0;
+        bool left = true;
+        for (const auto &[what, wrong, change] :
+             std::initializer_list<std::tuple<
+                 std::string_view, bool, std::function<void(Description &)>>>{
+                 {"the same", false, [](Description &) {}},
+                 {"the same with other numbers", false,
+                  [](Description &own) {
+                    for (SchemeRegion &region : own.regions)
+                      region += 10;
+                    for (SchemeOutlives &bound : own.bounds)
+                      bound = {std::get<SchemeRegion>(bound.longer) + 10,
+                               bound.shorter + 10};
+                  }},
+                 {"turned round", true,
+                  [&](Description &own) { own.bounds = {{shorter, longer}}; }},
+                 {"one missing", true,
+                  [](Description &own) { own.bounds.clear(); }},
+                 {"one too many", true,
+                  [&](Description &own) {
+                    own.bounds.push_back({other, longer});
+                  }},
+                 {"two lifetimes swapped", true,
+                  [&](Description &own) {
+                    std::ranges::iter_swap(
+                        std::ranges::find(own.regions, longer),
+                        std::ranges::find(own.regions, shorter));
+                  }},
+                 {"another one is longer", true,
+                  [&](Description &own) { own.bounds = {{other, shorter}}; }},
+                 {"static instead", true,
+                  [&](Description &own) {
+                    own.bounds = {{staticSchemeRegion, shorter}};
+                  }},
+                 {"a lifetime that it does not bind", true,
+                  [&](Description &own) { own.bounds = {{99u, shorter}}; }},
+                 {"a lifetime more", true,
+                  [](Description &own) { own.regions.push_back(99); }},
+                 {"a lifetime less", true,
+                  [&](Description &own) { std::erase(own.regions, other); }}})
+          if (refused(change) != wrong) {
+            std::cerr << "a signature in a type parameter: " << what << '\n';
+            ++failures;
+          }
+        // One from outside that the body does not know proves nothing, and two
+        // of them are not the same one.
+        for (const bool both : {false, true}) {
+          RegionType type = right;
+          const std::function<void(RegionType &)> lose = [&](RegionType &part) {
+            for (regions::Region &region : part.regions)
+              if (both || region != regions::boundRegion ||
+                  std::exchange(left, false))
+                region = regions::lostRegions + 1;
+            std::ranges::for_each(part.arguments, lose);
+          };
+          bool found = false;
+          left = true;
+          lose(type);
+          types.setReport([&](const std::string &) { found = true; });
+          types.checkSignatures(type, {}, true);
+          types.setReport({});
+          if (!found) {
+            std::cerr << "a signature in a type parameter: lost lifetimes\n";
+            ++failures;
+          }
+        }
+        // The lifetime that no relation names, as one from outside. The
+        // signature then binds one less; if it still says three, it does not
+        // fit.
+        for (const auto &[what, region, less, wrong] : std::initializer_list<
+                 std::tuple<std::string_view, regions::Region, bool, bool>>{
+                 {"one that the body knows", 7, true, false},
+                 {"one that the body does not know", regions::lostRegions + 1,
+                  true, true},
+                 {"one too many is bound", 7, false, true}}) {
+          RegionType type = made.types.front();
+          const std::function<void(RegionType &)> name = [&](RegionType &part) {
+            for (regions::Region &own : part.regions)
+              own = own == other ? region : regions::boundRegion;
+            std::ranges::for_each(part.arguments, name);
+          };
+          name(type);
+          if (less)
+            std::erase(RegionBinderContents::of(type.binder).regions, other);
+          bool found = false;
+          types.setReport([&](const std::string &) { found = true; });
+          types.checkSignatures(type, {}, true);
+          types.setReport({});
+          if (found != wrong) {
+            std::cerr << "a signature in a type parameter: " << what << '\n';
+            ++failures;
+          }
+        }
+        return failures;
+      });
+}
+
+// The call of a closure is no slot, so a body that has the closure's type as
+// its type parameter does not know the lifetimes from outside in there. Each
+// stays one of its own, is not `static` and proves nothing, also not as a slot.
+GTI_UNIT_TEST(region_check_lifetimes_that_a_body_does_not_know) {
+  return askTypes(
+      R"(
+import std.string_view;
+import std.utility;
+void run<F>(F f) {}
+void go<lifetime a, lifetime b>(std::string_view<a> x, std::string_view<b> y) {
+  auto c = [](std::string_view<a> p, std::string_view<b> q, std::string_view<b> r,
+              std::string_view s, std::string_view<static> t) -> void {};
+  run(std::move(c));
+}
+int main() { go("x", "y"); return 0; }
+)",
+      [](regions::TypeTable &types, const Named &named) {
+        const MirFunctionInstance &run = named("run");
+        const regions::SignatureShape *known = types.signature(
+            {SchemeOwner::Kind::Function, run.declaration},
+            MirBodyKind::Function, run.id, nullptr, run.typeArguments,
+            run.parameterTypes, &run.returnType);
+        if (!known || known->substitution.types.size() != 1) {
+          std::cerr << "no signature with one type parameter\n";
+          return 1;
+        }
+        const auto &[id, closure] = *known->substitution.types.begin();
+        std::vector<regions::Region> calls;
+        const std::function<void(const RegionType &)> collect =
+            [&](const RegionType &part) {
+              calls.insert(calls.end(), part.regions.begin(),
+                           part.regions.end());
+              std::ranges::for_each(part.arguments, collect);
+            };
+        collect(closure);
+        int failures = 0;
+        const auto expect = [&](bool right, std::string_view what) {
+          if (!right) {
+            std::cerr << "a lifetime that the body does not know: " << what
+                      << '\n';
+            ++failures;
+          }
+        };
+        expect(calls.size() == 5, "another number of lifetimes");
+        if (calls.size() != 5)
+          return 1;
+        expect(regions::isLost(calls[0]) && regions::isLost(calls[1]),
+               "it seems to be known");
+        expect(calls[0] != calls[1], "two are the same");
+        expect(calls[1] == calls[2], "one is two");
+        expect(calls[3] == regions::boundRegion, "a bound one is none");
+        expect(calls[4] == regions::staticRegion, "`static` is lost");
+
+        const auto reports = [&](const auto &act) {
+          std::vector<std::string> found;
+          types.setReport([&](std::string why) { found.push_back(why); });
+          act();
+          types.setReport({});
+          return found;
+        };
+        // As a slot.
+        regions::SignatureShape wrong = *known;
+        wrong.substitution.types.at(id) =
+            RegionType{.erased = named("go").parameterTypes.front(),
+                       .regions = {calls[0]}};
+        const auto slot = reports([&] {
+          (void)types.written(
+              wrong, RegionType{.erased = SemanticType::typeParameter(id)});
+        });
+        expect(slot ==
+                   std::vector<std::string>{"a slot with a lifetime that the "
+                                            "body does not know"},
+               "it became a slot");
+        return failures;
+      });
+}
 
 // A program can't make these: the front end only converts to a signature of the
 // same form. If it ever let another one through, that must not pass for proven.

@@ -1,0 +1,45 @@
+// The handle that made the object stays, and another one changes what it calls.
+//! This callable takes borrows of one lifetime only
+//! native
+import std.functional;
+import std.io;
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+mut std::string_view<static> slot = "first";
+mut std::string_view<static>* where = nullptr;
+void keep(std::string_view<static> text) { unsafe { if (where != nullptr) { *where = text; } } }
+void look(std::string_view text) {}
+class Base { mut int* tag = nullptr; public: Base() {} virtual int id() { return 0; } };
+class Held<F> : public Base { public: F f; Held(F f) : Base(), f(std::move(f)) {} int id() override { return 1; } void call(std::string_view text) { this.f(text); } };
+using Ptr<lifetime a> = std::function_ptr<void(std::string_view<a>)>;
+class Wrap<F> { public: mut F f; Wrap(F f) : f(std::move(f)) {} };
+class Cell<F> : public Base { public: std::ref_cell<Wrap<F>> f; Cell(F f) requires std::storage_element<Wrap<F>> && std::movable<Wrap<F>> : Base(), f(std::ref_cell<Wrap<F>>(Wrap<F>(std::move(f)))) {} int id() override { return 1; } };
+void put<F>(std::shared_ptr<Base>& s, F f) requires std::storage_element<Wrap<F>> && std::movable<Wrap<F>> { auto hit = s.downcast<Cell<F>>(); if (hit) { mut auto place = hit->f.borrow_mut(); *place = Wrap<F>(std::move(f)); } }
+void use<F>(F f, std::function_ref<void(std::shared_ptr<Base>&)> between, std::string_view text) requires std::storage_element<Wrap<F>> && std::movable<Wrap<F>> {
+  auto own = std::make_shared<Cell<F>>(std::move(f));
+  auto s = std::upcast_shared<Base, Cell<F>>(own.clone());
+  between(s);
+  auto place = own->f.borrow();
+  place->f(text);
+}
+void go<lifetime a>(std::shared_ptr<Base>& s, Ptr<a> g, std::string_view<a> text, std::function_ref<void(std::shared_ptr<Base>&)> between, bool first) {
+  auto c = [g](std::string_view<a> x) -> void { g(x); };
+  if (first) { use(std::move(c), between, text); } else { put(s, std::move(c)); }
+}
+int main() {
+  unsafe { where = &slot; }
+  Ptr<_> any{look};
+  auto change = [](std::shared_ptr<Base>& s) -> void {
+    Ptr<static> only{keep};
+    auto nothing = [](std::shared_ptr<Base>& s) -> void {};
+    go(s, only, "u", std::function_ref<void(std::shared_ptr<Base>&)>(nothing), false);
+  };
+  std::shared_ptr<Base> none{};
+  { std::string local{"a text that is long enough to live on the heap"}; go(none, any, local.view(), std::function_ref<void(std::shared_ptr<Base>&)>(change), true); }
+  std::string other{"ANOTHER TEXT THAT IS LONG ENOUGH TO LIVE THERE"};
+  std::println(slot);
+  return 0;
+}

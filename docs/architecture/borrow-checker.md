@@ -42,7 +42,7 @@ the call does not name needs a new row here.
 | What an erased callable holds | A class with a virtual method inside, so the rows above. No callable class is known by name. Where its written type names a lifetime, a call has to give an argument that has it, whatever the callable behind it needs (`askedOfCall`) | The same |
 | What an erased object holds | Whoever erases it: its callables must take any lifetime (`eraseCallables`) | The same |
 | Whether an object is restored to the type it was erased from | The `unsafe` block around `restore_ref`, as for a wrong pointer cast | The same |
-| Whether a base handle holds the type that `downcast` asks for | The run-time type identity, which knows no lifetimes. So the target's have to be `static`, as the upcast asked, and a type argument with a callable that names a lifetime has no identity (`objectTypeIdentity`). Only with the check in force that includes what a closure captures | The same |
+| Whether a base handle holds the type that `downcast` asks for | The run-time type identity, which knows no lifetimes. So the target's have to be `static`, as the upcast asked, and a type argument with a callable that names a lifetime has no identity (`objectTypeIdentity`). A closure keeps its identity if it captures such a callable; see [below](#closures-in-a-downcast) | The same |
 | What C does with a callback | The callback has to fit its C signature for `static` or any lifetimes | After a callback was given to C, every C call counts as calling it (`callsBack`). An `unsafe` block vouches for the C call inside it |
 | A body outside this compilation | All that its signature could leave out is asked (`everyNeed`), unless its library was judged too and vouches for it | The call is not accepted, unless the library vouches for it |
 | A generic body without an instance | Nobody. It is not judged | Nobody |
@@ -104,8 +104,34 @@ that the list does not count, so a new kind of type cannot be forgotten.
 | Through a raw pointer, such as `std::destroy_at` | The body that ends it asks for what the class says, from the lifetimes in the pointer's type. Each caller proves that, and so does the end of an object whose destructor does it. Only after a cast to a type without them does the `unsafe` block answer |
 | A mutable global | Nobody: it is never destroyed |
 
-An operation that releases a shared owner does not ask, and need not. An owner
-is of one of two kinds:
+The release of a shared owner is not asked. `[[destroys_only(T)]]`, which only the
+standard library can write, says that a function ends an object of `T`, or of a class
+derived from it, that it gets without its type. It has two meanings:
+
+- What the function runs through a pointer only destroys such an object, so its
+  effects on globals are those of these destructors (`destroyers` in globals.cpp).
+- Its callers are not asked what the class of `T` says of its lifetimes
+  (`showCallables`).
+
+`release_shared` needs the second and runs no pointer itself. `destroy_erased`,
+which it calls for a polymorphic class, needs the first; it gets a bare address,
+so the second changes nothing there. What the class says was proven when the
+object was made, and a handle to a base that does not name a lifetime can only be
+had if that one is `static`. Since then nobody could change the lifetimes behind
+the counted owner, or whoever did was asked, as below.
+
+Every other function call that writes a type argument, also one in a destructor,
+is asked for all lifetimes of it.
+
+A construction does not tie its own type argument to the type parameter of the body
+that it is in: `End<F> e{};` alone is accepted for every `F`, and Rust refuses it if
+`End` says that `F` outlives `static`. Harm needs a value with a real borrow. Where
+that value meets the object, their lifetimes are related, and the need follows that
+relation to somebody who can be asked. That also holds for a value that nobody
+handed over: `shared_ptr::downcast<D>` makes one from a handle to a base, and
+whoever gives something with a borrow to it relates the two.
+
+For the release of a shared owner, an owner is of one of two kinds:
 
 - **It fixes the lifetimes of its contents**, as a cell or a `mut` reference
   does. What its creation proved then holds for good, because nothing that ends
@@ -162,9 +188,12 @@ one is refused there (`boundRegion`):
 | `std::function_ref`, or anything else made with `erase_ref` | Where the object is erased (`eraseCallables`) |
 | `std::function_ptr` | The conversion (`convertClosure`) |
 
-A body can copy a callable of its type parameter `F` and use the copy as one for
-a longer lifetime. Rust cannot, as it does not know `F`. The copy asks more of
-its callers, never less. Where the callable gives a borrow, its lifetime cannot
+A body can copy a callable of its type parameter `F` and call the copy with text
+of a longer lifetime. Rust cannot, as it does not know `F`. The copy asks more of
+its callers, never less. This holds for a value only. Where `F` is written as a
+type argument, as in `Runs<F>`, the lifetimes stay those of the body's own `F`
+(`showCallables`), so an object that is kept needs `static` ones there. Rust
+refuses that too. Where the callable gives a borrow, its lifetime cannot
 get longer, and a store that needs that is refused.
 
 Two things follow, and the rest of the check relies on them:
@@ -177,6 +206,67 @@ Two things follow, and the rest of the check relies on them:
   lifetime anywhere. Here a callable for `a` can be handed over as one for
   `static` and then meet it. So nothing that compares types without their
   lifetimes may rely on the clause alone.
+
+### Closures in a downcast
+
+One closure expression captures one type, so its identity has no place for the
+lifetimes of a captured callable. Two objects could then differ only in them:
+one keeps a callable for `static` text, and the other one takes any text. The
+clause of `downcast` keeps them apart because of how it is asked:
+
+- **No direction.** The type argument is that of the body, not of a value that is
+  handed over. So `showCallables` makes the callables in `Held<F>` the same as
+  those of the body's own `F`, and not only longer ones. Where the callee has a
+  parameter pack, like `make_unique<Held<F>>`, that holds for what is written
+  before the pack. What belongs to the pack has to be shown by a value.
+- **No default.** A callable that nothing decides counts as one for any lifetime.
+  `showNeeded` refuses that where something has to be `static`, unless a value
+  shows such a callable. An empty `Tag<F>()` shows nothing, and neither does a
+  type that is computed from others.
+- **Every other slot.** What is no callable has to be `static` as well, where the
+  object is seen as its base and where it is asked for.
+
+MIR ends the allocated place of an object whose constructor failed. Nothing was
+stored there, so that place takes its callables from the object (`allocations`).
+
+What is left is a callable for `static` or one that a value shows to be for any
+lifetime. One expression cannot give both. The body around it is judged once,
+with one answer for the callable, and a lifetime of its signature is never taken
+for any lifetime. What the callable gets through a type argument is refused,
+because then the identity names the type argument.
+
+A lifetime that a closure names in its own parameters does not count here. It is
+new at each call (see above), so it is no part of the type that could differ.
+
+### Lifetimes that a body does not know
+
+A generic body is judged once for each set of types, and it sees what its type
+parameter stands for with the numbers of its own signature
+(`SignatureShape::substitution`). A number exists for every slot of a type. Some
+lifetimes are no slot: `flatten` leaves out the signature of a function pointer
+and the call of a closure, whose own scheme describes it. `makeSignature` marks
+those (`renumber`):
+
+- One that the signature binds itself is for any lifetime: `boundRegion`.
+- One from outside is not known here. It gets a number above `lostRegions`, and
+  `isLost` says so. It must never become `static`, which would be a proof.
+
+Who reads them:
+
+- **Slots.** Whatever works with slots gets them from `flatten`. It reports a
+  lost one, so the body has no proof (S2145), and hands on no such number. That
+  happens where a written signature is taken apart into types, as
+  `function_ptr<R&(Args...)>` does with `for<lifetime a> int&<a>(int&<a>)`.
+- **Signatures.** `checkSignatures` does not accept a type that names one.
+- **Other types.** Two different ones have different numbers, so they never
+  match each other.
+
+The numbers mean something in one body only. That is enough, because the types
+that carry them stay there: `written` and `writtenBounds` read them for the body
+that they belong to and return slots. What a caller and a callee compare are
+positions in the callee's signature, and of its substitution only the types
+without lifetimes (`erased`). Code that hands such a type to another body has to
+renumber it first.
 
 ## What runs during compilation
 
@@ -389,7 +479,6 @@ question and were not tried like this.
 | `semantic_macro.cpp` | `executeProceduralMacro` | 1 | New: uses no stored expansion | only a cache | New, as for `setProceduralVerificationCache`. That function already leaves the store away, so a difference shows only without both | `region_constants_from_no_saved_expansion` |
 | `semantic_macro.cpp` | `makeMacroProbe` | 2 | Hands the flag on | nothing by itself | Goes | the rows above |
 | `semantic_ownership_analysis.cpp` | `completeBorrowQueryOnce` | 2 | Hands the flag on | nothing by itself | Goes | the rows above |
-| `semantic_ownership_analysis.cpp` | `objectTypeIdentity` | 1 | New: a captured callable that names a lifetime has no run-time identity, so no downcast can ask for it. Old: the capture does not count (#1762) | accepted programs | New | `region_check_captured_callable` |
 | `semantic_preamble.cpp` | `adoptPreambleState` | 2 | Hands the flag on | nothing by itself | Goes | the rows above |
 | `semantic_preamble.cpp` | `checkResumed` | 1 | New: analyses the required bodies of a reused library before the program, for a constant that was refused without them | accepted programs | New | none found: `region_constants_missing_body_preamble` came with it and passes either way |
 | `semantic_requirement_expressions.cpp` | `unevaluatedExpressionWorker` | 2 | Hands the flag on | nothing by itself | Goes | the rows above |

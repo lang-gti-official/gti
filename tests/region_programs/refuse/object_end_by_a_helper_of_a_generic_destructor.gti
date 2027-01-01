@@ -1,0 +1,40 @@
+// The helper ends a K, and what a Keeper says of `a` and `z` is asked of whoever
+// calls it. Nothing but the text `wipe<K>` names them here, and the class cannot
+// say it.
+//! lifetimes do not say that it lives as long
+//! native
+import std.functional;
+import std.io;
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Slot<lifetime z> { public: mut std::string_view<z> v; Slot(std::string_view<z> v) : v(v) {} };
+using Out<lifetime z> = std::shared_ptr<std::ref_cell<Slot<z>>>;
+class Ref<T, lifetime z> { T&<z> r; public: Ref(T&<z> r) : r(r) {} };
+// What its class says: a outlives z. Its destructor counts on that.
+class Keeper<lifetime a, lifetime z> {
+  std::vector<Ref<std::string_view<a>, z>> seen;
+  Out<z> out;
+public:
+  mut std::string_view<a> text;
+  Keeper(Out<z> out, std::string_view<a> text) : seen(std::vector<Ref<std::string_view<a>, z>>()), out(std::move(out)), text(text) {}
+  ~Keeper() { mut auto slot = this.out->borrow_mut(); (*slot).v = this.text; }
+};
+unsafe void wipe<std::storage_element K>(void* p) { unsafe { std::destroy_at(std::typed_address<K>(p)); } }
+// Holds a K that it does not own by its type.
+class Holder<std::storage_element K> {
+  void* p = nullptr;
+public:
+  Holder(K&<_> seen) {}
+  ~Holder() { if (this.p != nullptr) { unsafe { wipe<K>(this.p); } } }
+};
+int main() {
+  auto out = std::make_shared<std::ref_cell<Slot<_>>>(Slot("first"));
+  std::string local{"a text that is long enough to live on the heap"};
+  Keeper<_, _> keeper{out.clone(), local.view()};
+  Holder<Keeper<_, _>> holder{keeper};
+  return 0;
+}

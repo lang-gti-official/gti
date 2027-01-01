@@ -626,7 +626,9 @@ public:
   unsafe implicit_weak_guard(shared_control* block) : block(block) {}
   ~implicit_weak_guard() { unsafe { release_weak<Payload>(this.block); } }
 };
-unsafe void release_shared<Payload>(shared_control* block) {
+// The last owner destroys the payload, which make_shared created as a Payload
+// or a class derived from it. Nobody can store something shorter in it since.
+[[destroys_only(Payload)]] unsafe void release_shared<Payload>(shared_control* block) {
   if (block == nullptr) { return; }
   unsafe {
     if (block->strong.fetch_sub_wrapping(uint64_t(1), std::memory_order_release()) == uint64_t(1)) {

@@ -1,0 +1,25 @@
+// Rust refuses this: `size` does not say that F outlives static. We accept it,
+// because no value of F is in the object. object_with_a_value_of_its_type in
+// refuse/ has one.
+//! native
+import std.io;
+import std.memory;
+import std.string;
+import std.string_view;
+class Ref<T, lifetime z> { T&<z> target; public: Ref(T&<z> target) : target(target) {} };
+struct End<F> {
+public:
+  std::unique_ptr<Ref<F, static>> kept = nullptr;
+  mut int n = 1;
+  End() {}
+};
+int size<F>() { End<F> end{}; return end.n; }
+void go<lifetime a>(std::string_view<a> text) {
+  std::println(size<std::string_view<a>>());
+  std::println(text);
+}
+int main() {
+  std::string local{"a text that is long enough to live on the heap"};
+  go(local.view());
+  return 0;
+}

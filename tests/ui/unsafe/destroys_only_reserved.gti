@@ -1,0 +1,11 @@
+// `[[destroys_only(T)]]` takes what a class says of its lifetimes from the callers
+// of a function, so only the standard library can write it (GTI-S2099). This
+// function does more than it says.
+[[destroys_only(T)]] unsafe void visit<T>(void* address) {  //~ ERROR GTI-S2099
+  if (address != nullptr) { return; }
+}
+
+int main() {
+  unsafe { visit<int>(nullptr); }
+  return 0;
+}

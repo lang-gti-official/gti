@@ -1186,12 +1186,15 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
         (called && ((written.type && namesParameter(*written.type)) ||
                     std::ranges::any_of(written.arguments, namesParameter) ||
                     std::ranges::any_of(written.lifetimes, isParameter) ||
-                    !written.forwarded.empty() || !written.bounds.empty()))) {
+                    !written.forwarded.empty() || !written.open.empty() ||
+                    !written.bounds.empty()))) {
       found.unknown.insert(value.source);
       continue;
     }
     if (call && value.functionTarget && !written.forwarded.empty())
       found.forwarded.emplace(value.source, std::move(written.forwarded));
+    if (call && value.functionTarget && !written.open.empty())
+      found.open.emplace(value.source, std::move(written.open));
     // The function is asked for the default type arguments that the call relies
     // on. Its own name stays in question where that has no answer.
     const auto target = resolved.find(value.source);

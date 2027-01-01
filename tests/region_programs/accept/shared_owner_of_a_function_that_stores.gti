@@ -1,0 +1,12 @@
+// A function's signature says that what the list holds outlives the reference to it.
+// That also holds where a shared owner keeps the function as an object of the body's own type.
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Held<F> { public: F f; Held(F f) : f(std::move(f)) {} };
+void keeps(mut std::vector<std::string_view>& list, std::string_view text) { list.push_back(text); }
+void go<F>(F f) { auto s = std::make_shared<Held<F>>(std::move(f)); std::string own{"long enough to be on the heap"}; mut std::vector<std::string_view> l{}; s->f(l, own.view()); uint64_t n = l.size(); }
+int main() { auto c = keeps; go(std::move(c)); return 0; }
