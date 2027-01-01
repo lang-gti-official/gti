@@ -1,0 +1,1 @@
+Fix false borrow refusals when nested getters return an owned field through a copied reference carrier. Preserve return-owner evidence across cleanup, and verify narrowed results against the executed address and current carrier contents.

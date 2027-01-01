@@ -436,9 +436,9 @@ auto SemanticVisitor::Impl::storedPathResultRegion(
     const TypeRef &written, const SemanticType &result,
     std::span<const StoredField> fields, bool referent) const
     -> std::optional<std::string> {
-  // A referent walk reads the class a written reference designates.
+  // A referent walk reads the carrier a written reference designates.
   if ((written.reference && !referent) || written.lifetimeArguments.empty() ||
-      result.kind != SemanticType::Class || fields.empty())
+      fields.empty())
     return std::nullopt;
   // Each binder of the class being walked, with the region of the written
   // result it stands for (empty when the result elides it).
@@ -454,10 +454,10 @@ auto SemanticVisitor::Impl::storedPathResultRegion(
     return id != 0 && id <= classes.size() &&
            classInfo(id).declaration != nullptr;
   };
-  const auto bind = [&](ClassId id, const std::vector<TypeRef> &arguments,
+  const auto bind = [&](const auto &binders,
+                        const std::vector<TypeRef> &arguments,
                         const Regions *outer) {
     Regions bound;
-    const auto binders = classInfo(id).declaration->lifetimeParameters();
     for (std::size_t index = 0; index < binders.size(); ++index) {
       std::optional<std::string> region;
       if (index < arguments.size() &&
@@ -485,7 +485,8 @@ auto SemanticVisitor::Impl::storedPathResultRegion(
           !knownClass(base.type.classId))
         continue;
       Regions rebound =
-          bind(base.type.classId, base.syntax->type.lifetimeArguments, &map);
+          bind(classInfo(base.type.classId).declaration->lifetimeParameters(),
+               base.syntax->type.lifetimeArguments, &map);
       if (const ClassId owner = self(self, base.type.classId, field, rebound)) {
         map = std::move(rebound);
         return owner;
@@ -493,11 +494,44 @@ auto SemanticVisitor::Impl::storedPathResultRegion(
     }
     return 0;
   };
-  if (!knownClass(result.classId))
-    return std::nullopt;
-  ClassId current = result.classId;
-  Regions map = bind(current, written.lifetimeArguments, nullptr);
+  // Resolve one variant at a time by its parameter declaration. Different
+  // alternatives can pass the same lifetimes in a different order.
+  SemanticType currentType = result;
+  Regions map;
+  const std::vector<TypeRef> *arguments = &written.lifetimeArguments;
   for (std::size_t index = 0; index < fields.size(); ++index) {
+    if (currentType.kind == SemanticType::Enum) {
+      const auto enumeration = enumTypeFor(currentType);
+      const auto *payload = fields[index].payload;
+      if (!enumeration || !enumeration->declaration || !payload)
+        return std::nullopt;
+      map = bind(enumeration->declaration->lifetimeParameters(), *arguments,
+                 index == 0 ? nullptr : &map);
+      const SemanticType *next = nullptr;
+      for (const auto &variant : enumeration->enumerators) {
+        if (!variant.declaration ||
+            variant.declaration->payload.size() != variant.payloadTypes.size())
+          return std::nullopt;
+        for (std::size_t lane = 0; lane < variant.payloadTypes.size(); ++lane)
+          if (&variant.declaration->payload[lane] == payload)
+            next = &variant.payloadTypes[lane];
+      }
+      if (!next)
+        return std::nullopt;
+      if (payload->type.reference)
+        return index + 1 == fields.size() && payload->type.referenceLifetime
+                   ? mapped(map, payload->type.referenceLifetime->name.lexeme)
+                   : std::nullopt;
+      currentType = *next;
+      arguments = &payload->type.lifetimeArguments;
+      continue;
+    }
+    if (currentType.kind != SemanticType::Class ||
+        !knownClass(currentType.classId))
+      return std::nullopt;
+    const ClassId current = currentType.classId;
+    map = bind(classInfo(current).declaration->lifetimeParameters(), *arguments,
+               index == 0 ? nullptr : &map);
     const VariableDecl *field = fields[index].declaration;
     if (field == nullptr)
       return std::nullopt;
@@ -514,11 +548,8 @@ auto SemanticVisitor::Impl::storedPathResultRegion(
     const auto member = classInfo(owner).members.find(field->name().lexeme);
     if (member == classInfo(owner).members.end())
       return std::nullopt;
-    const SemanticType &fieldType = member->second.symbol.type;
-    if (fieldType.kind != SemanticType::Class || !knownClass(fieldType.classId))
-      return std::nullopt;
-    map = bind(fieldType.classId, type.lifetimeArguments, &map);
-    current = fieldType.classId;
+    currentType = member->second.symbol.type;
+    arguments = &type.lifetimeArguments;
   }
   return std::nullopt;
 }
@@ -640,6 +671,70 @@ auto SemanticVisitor::Impl::declaredStores(
     }
   }
   return stores;
+}
+
+auto SemanticVisitor::Impl::referenceResultSuppliers(
+    const FunctionDecl &syntax, const FunctionInfo &function)
+    -> std::vector<BorrowedFieldOrigin> {
+  const auto &result = function.returnType;
+  if (result.kind != SemanticType::Reference || result.arguments.size() != 1 ||
+      syntax.parameters().size() != function.parameterTypes.size())
+    return {};
+  // Caller retention is conservative. Publication needs a positive proof
+  // under every alternative, for the specific path that supplies the result.
+  const auto target =
+      writtenReferenceRegion(syntax.returnType().referenceLifetime);
+  const auto alternatives =
+      declaredOutlivesAlternatives(syntax.requiresClause());
+  const auto supplies = [&](const std::optional<std::string> &region) {
+    return !target ||
+           (region && !alternatives.empty() &&
+            std::ranges::all_of(alternatives, [&](const Relations &relations) {
+              return outlivesUnder(relations, *region, *target);
+            }));
+  };
+  std::vector<BorrowedFieldOrigin> suppliers;
+  for (std::size_t index = 0; index < syntax.parameters().size(); ++index) {
+    const auto &formal = syntax.parameters()[index];
+    const auto &parameter = function.parameterTypes[index];
+    if (!formal.type.reference || formal.pack ||
+        parameter.kind != SemanticType::Reference ||
+        parameter.arguments.size() != 1)
+      continue;
+    const auto &carrier = parameter.arguments.front();
+    const auto own = writtenReferenceRegion(formal.type.referenceLifetime);
+    const bool physical = supplies(own);
+    if (physical)
+      suppliers.push_back({.origin = BorrowOriginKind::Argument,
+                           .parameter = index,
+                           .access = parameter.referenceAccess});
+    if (carrier.kind != SemanticType::Enum)
+      continue;
+    const auto paths = storedReferenceInventory(carrier);
+    if (!paths)
+      continue;
+    for (const auto &path : *paths) {
+      // Every region held by a borrowed enum outlives that borrow. Otherwise
+      // the terminal slot itself must be declared to outlive the result.
+      if (path.reference.arguments != result.arguments ||
+          (result.referenceAccess == AccessMode::Mutable &&
+           path.reference.referenceAccess != AccessMode::Mutable) ||
+          (!physical && !supplies(storedPathResultRegion(formal.type, carrier,
+                                                         path.fields, true))))
+        continue;
+      auto fields = storedFieldSymbols(carrier, path.fields);
+      auto conditions = storedConditionSymbols(carrier, path.conditions);
+      if (fields.empty() || fields.size() != path.fields.size() ||
+          !conditions || conditions->empty())
+        continue;
+      suppliers.push_back({.origin = BorrowOriginKind::Argument,
+                           .parameter = index,
+                           .sourceFields = std::move(fields),
+                           .access = path.reference.referenceAccess,
+                           .sourceConditions = std::move(*conditions)});
+    }
+  }
+  return suppliers;
 }
 
 auto SemanticVisitor::Impl::storedOnlyResultParameters(
@@ -2886,9 +2981,29 @@ auto SemanticVisitor::Impl::validateRegionFlow(
         return untraced(place);
       // A static member lives for the program; a reference member's
       // referent lives for the region the reference holds.
-      if (member->symbol.staticMember ||
-          member->symbol.type.kind == SemanticType::Reference)
+      if (member->symbol.staticMember)
         return std::nullopt;
+      if (member->symbol.type.kind == SemanticType::Reference) {
+        // Direct returns have their own written-result and receiver
+        // checks, which also identify the first borrowed field.
+        if (!demand)
+          return std::nullopt;
+        // A nested reference field names a region of its own. Substitute
+        // each enclosing carrier's binders before checking the destination.
+        // Another field of the same parameter may have a different region.
+        WrittenRegionContext context;
+        for (const auto &parameter : syntax.parameters())
+          context.parameters.push_back(&parameter);
+        for (const auto &name : bodyRegionNames(syntax))
+          context.scope.emplace_back(name, std::vector<std::string>{name});
+        const auto field =
+            writtenFieldRegions(context, *get->object(), get->name(), 0);
+        for (const auto &region : field.reference)
+          if (!outlivesTarget(region))
+            return region;
+        // Unwritten slots remain the borrow checker's responsibility.
+        return std::nullopt;
+      }
       if (get->access().kind == TokenKind::ARROW)
         return arrowTarget(*get);
       return failingPlace(get->object().get());
@@ -4018,6 +4133,8 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
     SymbolId globalRoot = 0;
     // The region a parameter's written type gives this stored path.
     std::optional<std::string> region;
+    // Distinguish a known elided outer region from unavailable syntax.
+    bool wholeParameterRegionKnown = false;
   };
   std::vector<Source> sources;
   // The region a parameter's stored path holds as its written type binds
@@ -4048,13 +4165,22 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
     if (!paths)
       return false;
     for (const auto &path : *paths) {
-      // A result in one class region is supplied only by fields written in
-      // that region; a field that writes no region holds the implicit one.
+      // Bind every nested stored path in the receiver's declaration context.
+      // An outer Pair<a,b> field alone cannot identify which region its
+      // selected reference stores. Unknown paths keep the conservative source.
       if (origin == BorrowOriginKind::Receiver && !storedRegion.empty() &&
-          !path.fields.empty() && path.fields.front().declaration != nullptr) {
-        std::vector<std::string> names;
-        collectRegionNames(path.fields.front().declaration->type(), names);
-        if (!names.empty() && !contains(names, storedRegion))
+          type.kind == SemanticType::Class &&
+          type.classId == function.ownerClass && type.classId != 0 &&
+          type.classId <= classes.size() &&
+          classInfo(type.classId).declaration != nullptr) {
+        TypeRef receiverSyntax(classInfo(type.classId).declaration->name());
+        for (const auto &binder :
+             classInfo(type.classId).declaration->lifetimeParameters()) {
+          receiverSyntax.lifetimeArguments.emplace_back(binder.name);
+        }
+        const auto region =
+            storedPathResultRegion(receiverSyntax, type, path.fields, false);
+        if (region && *region != storedRegion && *region != "static")
           continue;
       }
       auto fields = storedFieldSymbols(type, path.fields);
@@ -4188,6 +4314,25 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
     std::vector<SemanticType> expanded;
     for (const SemanticType &type : function.parameterTypes)
       SemanticType::appendExpandedArgument(expanded, type);
+    std::vector<const TypeRef *> writtenParameters;
+    if (writtenSyntax != nullptr &&
+        (!writtenSyntax->requiresClause() ||
+         writtenSyntax->requiresClause()->expression.applications.empty())) {
+      const auto &parameters = writtenSyntax->parameters();
+      const auto packs =
+          std::count_if(parameters.begin(), parameters.end(),
+                        [](const Parameter &p) { return bool(p.pack); });
+      const auto fixed = parameters.size() - packs;
+      if (packs <= 1 && expanded.size() >= fixed &&
+          (packs == 1 || expanded.size() == fixed)) {
+        for (const auto &parameter : parameters) {
+          const std::size_t width =
+              parameter.pack ? expanded.size() - fixed : 1;
+          writtenParameters.insert(writtenParameters.end(), width,
+                                   &parameter.type);
+        }
+      }
+    }
     if (typeParameterSuppliers &&
         typeParameterSuppliers->size() != expanded.size())
       typeParameterSuppliers.reset();
@@ -4215,6 +4360,12 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
                            {},
                            {},
                            parameter.referenceAccess});
+        if (index < writtenParameters.size() &&
+            writtenParameters[index]->reference) {
+          sources.back().wholeParameterRegionKnown = true;
+          sources.back().region = writtenReferenceRegion(
+              writtenParameters[index]->referenceLifetime);
+        }
         if (containsBorrowedState(parameter.arguments.front()) &&
             !addStored(BorrowOriginKind::Argument, index,
                        parameter.arguments.front()))
@@ -4282,8 +4433,16 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
           std::find(pathSuppliers->begin(), pathSuppliers->end(),
                     source.parameter) == pathSuppliers->end())
         continue;
-      // Within a supplying parameter, only a stored path whose written
-      // region outlives the path's region supplies it.
+      // A named result region may use the reference's physical storage
+      // only when the written outer region supplies that result. An elided
+      // outer region does not supply a named stored region; unavailable
+      // syntax remains conservative instead of removing a possible owner.
+      if (pathSuppliers != nullptr &&
+          source.origin == BorrowOriginKind::Argument &&
+          source.wholeParameterRegionKnown && !source.region)
+        continue;
+      // Within a supplying parameter, only a path whose written region
+      // outlives the result path's region supplies it.
       if (pathSuppliers != nullptr &&
           source.origin == BorrowOriginKind::Argument && source.region &&
           !regionSupplies(*source.region, *pathRegion))
@@ -4694,6 +4853,12 @@ auto SemanticVisitor::Impl::writtenFieldRegions(
   bindReceiverRegions(context, object, type.classId, lifetimes, types, depth);
   WrittenRegionTree tree =
       writtenTypeRegions(declaration->type(), lifetimes, types);
+  // As for a direct parameter field, an elided reference in a class
+  // with a single lifetime binder uses that binder.
+  if (declaration->type().reference && !declaration->type().referenceLifetime &&
+      classInfo(type.classId).declaration->lifetimeParameters().size() == 1 &&
+      lifetimes.size() == 1)
+    tree.reference = lifetimes.front().second;
   // A field stored by value lives where its object does: borrowing it
   // borrows what a reference to the object borrows. (A type parameter bound
   // to a reference keeps its referent's region.)
@@ -5006,6 +5171,149 @@ SemanticType withoutReference(SemanticType type) {
 }
 
 } // namespace
+
+// The aggregate DeclaredStore rows remain the caller's conservative may-retain
+// contract. This passive observation retains the exact places selected by a
+// body assignment. The actual region provider maps them after analysis, when
+// the declaration catalog is complete. No MIR obligation is discharged.
+auto SemanticVisitor::Impl::observeProjectedStore(const Expr &expression)
+    -> void {
+  const auto *assign = exprAs<Assign>(&expression);
+  const auto *set = exprAs<Set>(&expression);
+  if (!assign && !set)
+    return;
+  semanticModel.projectedStores_.rows.erase(&expression);
+  if (!currentFunctionDeclaration || currentConstructorDeclaration ||
+      instanceAnalysisActive || (currentClass && *currentClass != 0) ||
+      lambdaDepth != 0 || macroProbe)
+    return;
+  const auto unsupported = [&](const Expr &expr) {
+    return semanticModel.findOperator(expr) ||
+           semanticModel.findProjectionOperator(expr) ||
+           semanticModel.findExpressionAlias(expr) ||
+           semanticModel.findConstruction(expr);
+  };
+  const Expr *value = assign ? assign->value().get() : set->value().get();
+  const Token &oper = assign ? assign->oper() : set->oper();
+  if (!value || oper.kind != TokenKind::EQUAL || unsupported(expression) ||
+      unsupported(*value))
+    return;
+  const auto &parameters = currentFunctionDeclaration->parameters();
+  const auto parameterPlace =
+      [&](SymbolId symbol) -> std::optional<ProjectedStorePlace> {
+    if (!symbol)
+      return std::nullopt;
+    std::optional<ProjectedStorePlace> result;
+    for (std::size_t i = 0; i < parameters.size(); ++i) {
+      const auto *binding = semanticModel.findBinding(parameters[i]);
+      if (binding && binding->symbol == symbol && !parameters[i].pack) {
+        if (result)
+          return std::nullopt;
+        result = ProjectedStorePlace{.parameter = i + 1, .type = binding->type};
+      }
+    }
+    return result;
+  };
+  // Validate the recorded child path against the recorded object path; select
+  // a field only by its exact binding in the concrete owner's field catalog.
+  const auto appendField = [&](ProjectedStorePlace &place, const Expr &object,
+                               const Expr &selection) {
+    const auto *parent = semanticModel.findPlace(object);
+    const auto *child = semanticModel.findPlace(selection);
+    const auto *info = semanticModel.findExpression(object);
+    const auto *selectedInfo = semanticModel.findExpression(selection);
+    if (!parent || !child || !info || !selectedInfo ||
+        child->domain != parent->domain || child->root != parent->root ||
+        child->receiver || parent->receiver ||
+        child->projections.size() != parent->projections.size() + 1 ||
+        !std::equal(parent->projections.begin(), parent->projections.end(),
+                    child->projections.begin()))
+      return false;
+    const auto &projection = child->projections.back();
+    if (projection.kind != PlaceProjectionKind::Field || !projection.field ||
+        projection.index || projection.selection ||
+        semanticModel.findResolvedSymbol(selection) != projection.field)
+      return false;
+    const SemanticType owner = withoutReference(info->type);
+    if (owner.kind != SemanticType::Class || containsOpenTypeParameter(owner))
+      return false;
+    const auto *catalog = semanticModel.findClassType(owner.classId);
+    if (!catalog)
+      return false;
+    const VariableDecl *selected = nullptr;
+    for (const auto &field : catalog->fields) {
+      if (!field.declaration)
+        continue;
+      const auto *binding = semanticModel.findBinding(*field.declaration);
+      if (binding && binding->symbol == projection.field &&
+          !binding->staticStorage) {
+        if (selected)
+          return false;
+        selected = field.declaration;
+      }
+    }
+    if (!selected)
+      return false;
+    place.fields.push_back(selected);
+    place.fieldOwners.push_back(owner);
+    place.type = selectedInfo->type;
+    return true;
+  };
+  const auto projectedPlace =
+      [&](const Expr *expr) -> std::optional<ProjectedStorePlace> {
+    std::vector<const Get *> fields;
+    while (expr && !unsupported(*expr)) {
+      if (const auto *group = exprAs<Grouping>(expr)) {
+        expr = group->expression().get();
+        continue;
+      }
+      if (const auto *get = exprAs<Get>(expr)) {
+        if (get->access().kind == TokenKind::ARROW)
+          return std::nullopt;
+        fields.push_back(get);
+        expr = get->object().get();
+        continue;
+      }
+      if (!exprAs<Variable>(expr))
+        return std::nullopt;
+      const auto *key = semanticModel.findPlace(*expr);
+      const auto symbol = semanticModel.findResolvedSymbol(*expr);
+      if (!key || !key->domain.snapshot ||
+          key->domain.snapshot != semanticModel.placeSnapshot() ||
+          key->receiver || !symbol || key->root != symbol ||
+          !key->projections.empty())
+        return std::nullopt;
+      auto place = parameterPlace(symbol);
+      for (auto it = fields.rbegin(); it != fields.rend(); ++it)
+        if (!place || !appendField(*place, *(*it)->object(), **it))
+          return std::nullopt;
+      return place;
+    }
+    return std::nullopt;
+  };
+  std::optional<ProjectedStorePlace> destination;
+  if (assign && assign->path().segments.size() == 1) {
+    // Assign is not a semantic place expression. Its resolved target symbol is
+    // recorded by analyze(); require exact correspondence to a parameter.
+    destination = parameterPlace(semanticModel.findResolvedSymbol(expression));
+  } else if (set && set->object() && set->access().kind != TokenKind::ARROW) {
+    destination = projectedPlace(set->object().get());
+    if (destination && !appendField(*destination, *set->object(), expression))
+      destination.reset();
+  }
+  if (!destination)
+    return;
+  const Parameter &parameter = parameters[destination->parameter - 1];
+  if (!parameter.type.reference || parameter.mutability != Mutability::Mutable)
+    return;
+  ProjectedStoreObservation observation;
+  observation.owner = currentFunctionDeclaration;
+  observation.assignment = &expression;
+  observation.value = value;
+  observation.destination = *destination;
+  observation.source = projectedPlace(value);
+  semanticModel.projectedStores_.rows[&expression] = std::move(observation);
+}
 
 auto SemanticVisitor::Impl::validateWrittenRegionFlow(const Expr &expression)
     -> void {

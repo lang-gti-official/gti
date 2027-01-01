@@ -1,0 +1,35 @@
+// The warning names globals and static fields whose destructor can have an effect, and says "may" where a type is hidden.
+import std.functional;
+import std.memory;
+import std.string;
+import std.vector;
+
+class Session {
+public:
+  Session() {}
+  ~Session() { std::println("saved"); }
+};
+class Empty {
+public:
+  Empty() {}
+  ~Empty() {}
+};
+interface Shape { int sides(); };
+class Registry {
+public:
+  static Session shared{};  //~ WARN GTI-S2143 'shared' is never destroyed, so the destructor of 'Session' never runs
+  Registry() = default;
+};
+
+Empty empty{};
+int number = 4;
+std::string text{"a text that is too long to be kept inside the string itself"};
+std::vector<std::string> texts{};
+Session session{};  //~ WARN GTI-S2143 'session' is never destroyed, so the destructor of 'Session' never runs
+mut std::vector<std::shared_ptr<Session>> shared{};  //~ WARN GTI-S2143 the destructor of 'Session' never runs
+mut std::vector<std::shared_ptr<Shape>> shapes{};  //~ WARN GTI-S2143 may never run
+
+int main() {
+  Session local{};
+  return 0;
+}

@@ -1,0 +1,16 @@
+// A live borrow of the original shell forbids whole-object replacement.
+struct Part<lifetime a> {
+  int&<a> item;
+  mut int own = 4;
+  Part(int&<a> item) : item(item) {}
+};
+int& get(Part& k) { return k.own; }
+
+int main() {
+  int p = 1;
+  int q = 2;
+  mut Part<_> k = Part<_>(p);
+  int& r = get(k);
+  k = Part<_>(q); //~ ERROR GTI-S2017
+  return r;
+}

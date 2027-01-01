@@ -86,7 +86,8 @@ RegistryPackageMetadata parseRegistryMetadata(std::string_view text,
   const auto &doc = parsed.table();
   for (const auto &[field, value] : doc) {
     if (field.str() != "registry-version" && field.str() != "package" &&
-        field.str() != "archive" && field.str() != "dependencies") {
+        field.str() != "archive" && field.str() != "dependencies" &&
+        field.str() != "build-dependencies") {
       fail();
     }
   }
@@ -141,9 +142,12 @@ RegistryPackageMetadata parseRegistryMetadata(std::string_view text,
       !validPackageChecksum(result.checksum)) {
     fail();
   }
-  if (const auto *node = doc.get("dependencies")) {
+  for (bool build : {false, true}) {
+    const auto *node = doc.get(build ? "build-dependencies" : "dependencies");
+    if (!node)
+      continue;
     const auto *deps = node->as_table();
-    if (!deps || deps->size() > 256) {
+    if (!deps || result.dependencies.size() + deps->size() > 256) {
       fail();
     }
     for (const auto &[alias, value] : *deps) {
@@ -187,6 +191,7 @@ RegistryPackageMetadata parseRegistryMetadata(std::string_view text,
            !validRegistryTag(dep.requirement))) {
         fail();
       }
+      dep.build = build;
       result.dependencies.push_back(std::move(dep));
     }
   }
@@ -211,13 +216,16 @@ std::string renderRegistryMetadata(const RegistryPackageMetadata &metadata) {
   }
   doc.insert("archive", toml::table{{"file", metadata.archive},
                                     {"checksum", metadata.checksum}});
-  toml::table deps;
+  toml::table deps, buildDeps;
   for (const auto &dep : metadata.dependencies) {
-    deps.insert(dep.alias, toml::table{{"version", dep.requirement},
+    (dep.build ? buildDeps : deps)
+        .insert(dep.alias, toml::table{{"version", dep.requirement},
                                        {"registry", dep.key.registry},
                                        {"package", dep.key.package}});
   }
   doc.insert("dependencies", std::move(deps));
+  if (!buildDeps.empty())
+    doc.insert("build-dependencies", std::move(buildDeps));
   std::ostringstream output;
   output << doc << '\n';
   return output.str();

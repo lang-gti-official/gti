@@ -1,0 +1,2 @@
+import scale;
+int main() { return scale::select!({scale::select!({3})}); }

@@ -1272,8 +1272,16 @@ linked bytes, fresh identity, generation, limits, charged input and
 service table. The syntax archive carries spelling, text ranges, origins
 and lookup identities together. The response binds to the entire request.
 It carries a bounded derivation graph (at most 262144 edges), live failure
-frames, charges, observation count and the last service receipt. Each edge references only
-earlier nodes and permitted sites. The parent validates the derivation
+frames, charges, observation count and the last service receipt. On success
+the private reply also carries the peak call depth, including root and
+implicit cleanup levels. Each push writes a nonzero owner into a fresh
+or previously used caller slot. Cleanup marks its checked level even
+without a destructor. A pop leaves the slot marked. The worker counts
+these slots in the initially zeroed packet. Only the count crosses the
+wire on success. The parent bounds it by the requested limit and the
+authenticated replay preserves it. This lets an enclosing preparation
+prove whether its nested work fits at a different depth.
+Each edge references only earlier nodes and permitted sites. The parent validates the derivation
 against its own input in a scratch arena, including syntax work and the
 first error. This deliberately repeats syntax validation and parsing.
 Scalar control flow and arithmetic run only in the library. The parent
@@ -1635,8 +1643,9 @@ engine it only answers: the request gives back its worker, table entry and
 files, and then what the check threw goes on. A cancelled request kills the
 worker it was using, stops waiting for another request's worker or
 compilation, and saves neither a library nor an expansion. A producer
-proof is saved when staging ends, before the macro runs, so it can outlive a
-later cancellation: it is a verified fact about the source, not a result. A request waits for
+proof and its observed inputs are published together when the owning body
+attempt commits. Cancellation discards outstanding writes. Already committed
+proofs remain usable under the ordinary dependency checks. A request waits for
 another's compilation for as long as that one lives, whatever the clock says.
 However the compiling request ends, by a failure, an exception of any type or a
 crash the server recovers from, its waiters are released: they share its image
@@ -1659,12 +1668,16 @@ persistent store or compiles; concurrent requests for that key wait for it
 request it served completed and validated.
 
 Before that lookup a request needs its unit's plan and identities. They are
-made once for each `VerifiedMacroUnit` in a process (`PreparedMacro`), and each
-request uses its own copy of the plan. A refusal is kept and given again
-unchanged. Concurrent requests for a unit wait for the first. If that one ends
+shared by live units with an identical plan binding (`PreparedMacro`),
+including the private ordinals required by the plan. Each request attaches
+a pristine copy to its own verified unit. The detached plan holds no MIR.
+A refusal stays with the unit. Concurrent requests for a plan wait for the
+first. If that one ends
 without a result, also by a crash an editor recovers from, a waiter prepares
-the unit itself, and a cancelled waiter leaves (`Once`). Preparations of units
-that are gone are dropped once there are 64 or more.
+the unit itself, and a cancelled waiter leaves (`Once`). Unused plans are
+pruned by recency at 64 entries or 64 MiB. Live units and active preparations
+retain their own references. Reconstructing a plan in a new compiler process
+does not compile or link the image again when the image store hits.
 
 A worker serves one request at a time through three frames: load an image
 from a path, execute a request on a loaded image, and unload. The compiler
@@ -1840,19 +1853,11 @@ bytewise copy of native mutex state. This permits source-defined containers to
 grow and index synchronized elements without changing their allocation policy
 or adding representation fields.
 
-Native-only process retirement is distinct from general source shutdown.
-Semantics excludes shell-only cleanup from the source-destructor restriction;
-HIR/MIR retain each exact native recipe and its completed-storage publication.
-Hosted normal and ordinary-failure exits drain source obligations and TLS,
-leave an attached C-thread context, then retire completed native roots in
-reverse order. Roots are disarmed before cleanup. Emergency cleanup abandons
-later roots; terminal automatic-join quarantine permanently pins them, and an
-unload endpoint traps instead of unloading pinned storage. Source destructors
-and owning allocation release at process lifetime still require the separate
-source-shutdown policy; borrowed global carriers remain rejected.
+Program storage is never destroyed, a mutex in it included. The deprecated C++
+backend refuses a program whose global needs cleanup.
 
 Mutex admission has its own exact representation/operation witnesses, including
-constructor payload transfer, guard loans and native-only hosted retirement.
+constructor payload transfer and guard loans.
 It does not broaden the generic native-value or native-cleanup predicates.
 A payload without active cleanup keeps MIR's passive binding obligation for
 the consumed constructor parameter; the transferred payload leaves that Drop
@@ -2023,7 +2028,7 @@ or retired storage. A host's C++ terminate handler therefore observes native
 programs as it observes C++ ones; without a handler the process aborts.
 `llvm_thread_execution` links a host helper that installs a handler and
 compares both backends at O0-O3 for the confined-binding and foreign-exception
-cases. LLVM-only internal invariant checks, such as a pinned unload, still trap.
+cases. LLVM-only internal invariant checks still trap.
 
 O-LLVM-03 provides the private machinery shared by all native lowering profiles.
 `Session` owns the exact
@@ -3834,7 +3839,12 @@ bindings) is a place access through the pointer: the same native raw place
 proof that admits a class pointee's field reads admits it, under
 `NativeClassRawAccess`. That proof also admits a by-value argument copied from
 a field read through a raw class pointer (`f(p->field)`), the same read a load
-of the field performs.
+of the field performs. A reference field can then be dereferenced and projected
+further when its exact reference type has one represented referent. That step
+intersects the reference's access permission with the enclosing path's
+permission, so a read-only receiver never becomes mutable. It does not admit ownership-wrapper
+dereferences or malformed projection types; the unsafe raw-access obligation
+remains attached to the operation.
 
 `PolymorphicStorage` now implements private construct, has-value, read/read-mut,
 reset and relocation operations using instructions owned by the sealed session.

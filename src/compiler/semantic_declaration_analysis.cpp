@@ -2644,8 +2644,10 @@ auto SemanticVisitor::Impl::registerClassAttributes(
                     "incomplete native handle uses [[c_opaque]]. A struct "
                     "declared [[attribute]] annotates other declarations, "
                     "[[reflect_private]] opens private fields to reflected "
-                    "access, and [[not_across_await]] keeps values from "
-                    "being held across an 'await'.");
+                    "access, [[not_across_await]] keeps values from "
+                    "being held across an 'await', and "
+                    "[[releases_memory_only]] says that the destructor "
+                    "has no other effect.");
     diagnostics.emplace_back(std::move(diagnostic));
   };
   const auto setPolicy = [&](const Token &attribute, bool transfer,
@@ -2806,6 +2808,22 @@ auto SemanticVisitor::Impl::registerClassAttributes(
                       "not to interfaces.");
       } else {
         result.notAcrossAwaitSource = attribute;
+      }
+    } else if (attribute.lexeme == "releases_memory_only") {
+      if (result.releasesMemoryOnlySource) {
+        Diagnostic diagnostic = makeDiagnostic(
+            "GTI-S2059", DiagnosticPhase::Semantics, attribute,
+            "[[releases_memory_only]] is declared more than once.");
+        diagnostic.related.push_back(
+            {tokenSpan(*result.releasesMemoryOnlySource),
+             "The first attribute is here."});
+        diagnostics.emplace_back(std::move(diagnostic));
+      } else if (interface) {
+        reportInvalid(attribute,
+                      "[[releases_memory_only]] applies to classes and "
+                      "structs, not to interfaces.");
+      } else {
+        result.releasesMemoryOnlySource = attribute;
       }
     } else if (attribute.lexeme == "attribute" ||
                attribute.lexeme == "reflect_private") {
@@ -3459,6 +3477,8 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
           .shareCondition = capabilityPolicies.shareCondition,
           .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
           .notAcrossAwait = capabilityPolicies.notAcrossAwaitSource.has_value(),
+          .releasesMemoryOnly =
+              capabilityPolicies.releasesMemoryOnlySource.has_value(),
           .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value(),
           .unobservedDrop = capabilityPolicies.unobservedDropSource.has_value(),
           .compilerPrivate =
@@ -5149,6 +5169,8 @@ auto SemanticVisitor::Impl::registerClassSpecializations(
         .sharePolicySource = capabilityPolicies.shareSource,
         .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
         .notAcrossAwait = capabilityPolicies.notAcrossAwaitSource.has_value(),
+        .releasesMemoryOnly =
+            capabilityPolicies.releasesMemoryOnlySource.has_value(),
         .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value(),
         .unobservedDrop = capabilityPolicies.unobservedDropSource.has_value()});
     classInfo(*primaryId).hasExactSpecializations = true;
@@ -10150,6 +10172,10 @@ auto SemanticVisitor::Impl::resolveFunctionBorrowSummaries() -> void {
       ++workMetrics->semanticBorrowSummaryFunctions;
     }
     FunctionInfo updated = *existing;
+    // A stored-result path needs the completed field and variant metadata.
+    if (updated.declaration)
+      updated.referenceResultSuppliers =
+          referenceResultSuppliers(*updated.declaration, updated);
     if (relaysTask(updated))
       updated.explicitReturnBorrowOrigin = true;
     if (updated.explicitReturnBorrowOrigin) {
@@ -10389,8 +10415,16 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
       designatedMoves.insert(transfers.begin(), transfers.end());
       Token name = owner.name;
       name.generated = true;
+      // Storing the inputs is constant whenever they are. The reversed form
+      // serves std::meta::construct, which constant evaluation does not select.
+      std::optional<Token> constexprKeyword;
+      if (!reversed) {
+        constexprKeyword = name;
+        constexprKeyword->kind = TokenKind::CONSTEXPR;
+        constexprKeyword->lexeme = "constexpr";
+      }
       auto declaration = std::make_shared<ConstructorDecl>(
-          std::nullopt, name, std::vector<GenericParameter>{},
+          std::move(constexprKeyword), name, std::vector<GenericParameter>{},
           std::move(parameters), std::nullopt, std::move(initializers),
           std::nullopt, std::make_unique<BlockStmt>(StmtList{}));
       ConstructorInfo info{.id = nextConstructorId++,
@@ -10398,7 +10432,8 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
                            .declaration = declaration.get(),
                            .parameterTypes = std::move(types),
                            .requiredParameterCount =
-                               owner.fields.size() + (reversed ? 1 : 0)};
+                               owner.fields.size() + (reversed ? 1 : 0),
+                           .constexprConstructor = !reversed};
       if (owner.storedReference) {
         for (std::size_t i = 0; i < info.parameterTypes.size(); ++i)
           if (info.parameterTypes[i].kind == SemanticType::Reference)

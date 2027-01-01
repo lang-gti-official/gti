@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <charconv>
 #include <limits>
+#include <mutex>
 
 namespace lang::driver::compiled_module {
 std::string hash(std::string_view bytes) {
@@ -743,6 +744,43 @@ const SourceOwnerDescriptor &packageOwner(const SourceGraph &graph,
     throw std::invalid_argument(
         "a package library requires a registered module root");
   return *owner;
+}
+
+// A package frontend can finish before an application frontend even
+// starts. Both belong to the same compiler command. Keep only the
+// source producer's sealed bytes here. This table is never serialized,
+// populated by a dependency archive or shared with the language server.
+void PackageStagedPrograms::bindProducers(MirVerificationCache &cache,
+                                          bool source) {
+  class Live final : public StagedMacroStore {
+    mutable std::mutex mutex;
+    mutable std::map<std::string, std::string, std::less<>> rows;
+    mutable std::size_t bytes = 0;
+
+  public:
+    std::optional<std::string> read(std::string_view key) const override {
+      const std::scoped_lock lock(mutex);
+      auto it = rows.find(key);
+      if (it == rows.end())
+        return {};
+      return it->second;
+    }
+    void write(std::string_view key, std::string_view value) const override {
+      constexpr std::size_t budget = 256U << 20;
+      const std::scoped_lock lock(mutex);
+      if (value.empty() || value.size() > budget - bytes)
+        return;
+      if (rows.try_emplace(std::string(key), value).second)
+        bytes += value.size();
+    }
+  };
+  static auto live = std::make_shared<Live>();
+  cache.commandProducers = live;
+  cache.sourcePackage = source;
+}
+void PackageStagedPrograms::unbindProducers(MirVerificationCache &cache) {
+  cache.commandProducers.reset();
+  cache.sourcePackage = false;
 }
 
 PackageStagedPrograms::PackageStagedPrograms(

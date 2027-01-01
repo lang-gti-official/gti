@@ -1637,7 +1637,13 @@ request by killing its worker. Nothing a cancelled request made is published to
 the client or saved. Saved libraries, producer proofs and expansions are keyed
 on the executable, so the server and `gti` each keep their own.
 
-The server saves such records only while every open document holds the text of
+Successive snapshots share a private, bounded producer store (128 MiB)
+beside the editor's staged program store. It uses the
+[same producer validation](semantic-analysis.md#reusing-a-verified-producer)
+as a command-line build. Speculative foreground body checks have read-only
+access. Each new invocation still checks the current argument and observations.
+
+The server writes disk records only while every open document holds the text of
 its file. With any unsaved document, whichever it is, it reads saved records
 and writes none: otherwise each pause while typing in a large macro would leave
 some 50 MB that nothing reads again. A save starts no analysis. What the unsaved

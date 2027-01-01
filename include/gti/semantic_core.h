@@ -137,11 +137,18 @@ struct PlaceRelationResult {
   bool compatibleDomain = true;
 };
 
-[[nodiscard]] PlaceRelationResult placeRelation(const PlaceKey &left,
-                                                const PlaceKey &right);
+// Whether a field is a member of a union. All members of a union are the same
+// memory, so paths that part at one still overlap.
+using UnionMemberQuery = std::function<bool(SymbolId)>;
 
-[[nodiscard]] bool placesMayOverlap(const PlaceKey &left,
-                                    const PlaceKey &right);
+// Without a query, two fields of one object are always disjoint. That is right
+// for ownership states, which the passive members of a union do not have.
+[[nodiscard]] PlaceRelationResult
+placeRelation(const PlaceKey &left, const PlaceKey &right,
+              const UnionMemberQuery &unionMember = {});
+
+[[nodiscard]] bool placesMayOverlap(const PlaceKey &left, const PlaceKey &right,
+                                    const UnionMemberQuery &unionMember);
 
 enum class OwnershipState : std::uint8_t {
   Uninitialized = 1U << 0U,
@@ -689,7 +696,8 @@ struct SemanticType {
 
   [[nodiscard]] bool hasLambdaShape() const {
     return kind == Lambda && !arguments.empty() &&
-           lambdaParameterCount + lambdaCaptureCount == arguments.size() - 1;
+           lambdaParameterCount <= arguments.size() - 1 &&
+           lambdaCaptureCount == arguments.size() - 1 - lambdaParameterCount;
   }
 
   [[nodiscard]] const SemanticType *lambdaReturnType() const {

@@ -1,0 +1,18 @@
+// A designated constant still needs constant, in-range, supported inputs.
+//@ check-fail
+struct Small {
+  int value;
+  uint8_t code = 1;
+};
+int runtime() { return 3; }
+struct Late {
+  int value = runtime(); //~ ERROR GTI-S2057
+  int code;
+};
+constexpr int divide(int by) { return 6 / by; } //~ ERROR GTI-S2057
+
+constexpr Small from_runtime = {.value = runtime()}; //~ ERROR GTI-S2057
+constexpr Small from_division = {.value = divide(0)};
+constexpr Late omitted = {.code = 1};
+constexpr Small missing = {.code = 2}; //~ ERROR GTI-S2091
+int main() { return 0; }

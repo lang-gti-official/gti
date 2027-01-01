@@ -86,8 +86,6 @@ enum class Shape {
   NativeMutexClosure,
   NativeOwnedMutexStorage,
   NativeHierarchyMutexStorage,
-  NativeProgramRetirement,
-  NativeProgramCleanup,
   NativeThreadHandle,
   NativeThreadOperation,
   NativeThreadTask,

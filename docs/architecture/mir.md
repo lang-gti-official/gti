@@ -741,6 +741,21 @@ uses the guarded field path to select the external owner. The call still
 produces the runtime address. Copying an owned record of inline scalar data
 out of a fallible borrow carries its value independently of the access loan.
 
+When a function returns a reference through an enum pattern, a field
+owned by the enum can only lend the lifetime of the enum borrow. A stored
+reference can instead lend its own lifetime. Semantics resolves the lifetime
+arguments for each variant and records which parameter, payload lane and
+field path can supply the result under all declared bounds. HIR and MIR
+carry these rows with the function contract. The staged MIR format is 9.
+Older programs must be rebuilt because they lack these rows.
+
+For a projected stored reference, the return loan retains the owner while
+the operand names the selected field's address. Body verification checks
+the binding's unique dominating initialization and the projected access.
+Program verification matches the extraction and field path to a supplier
+for the active variant. Another field of the same type cannot substitute
+for one whose lifetime satisfies the contract.
+
 When a borrowing object moves into an enum payload, its stored loan
 passes to the enum. For a guard, the transfer must match the staged
 argument and cleanup handoff. The enum keeps the owner borrowed through
@@ -1082,9 +1097,16 @@ be consumed once those loans end; loan flow still rejects an earlier move. A
 text call result without a retained group can supply a read-only temporary
 argument when its exact static GTI target declares a by-value text supplier
 contract and every selected staged input independently has known-empty live
-and expired carrier facts. Missing facts, expression traits and absence of a
+and expired carrier facts. The supplier may be a receiver if the contract names
+the one field the text comes from, or if the receiver is itself the view; a
+contract without a field may mean text of the receiver's own storage. Missing
+facts, expression traits and absence of a
 result loan do not establish ownerlessness. The ordinary materialization,
 consumer result, argument loan and full-expression cleanup checks still apply.
+The same argument may take text that a call copies out of the one field its
+contract names if the object is a parameter or the receiver, or lies inside of
+one. The caller owns that text, so no loan of this body stands for it. The proof
+fails if the carrier flow knows an owner in this body, or an expired one.
 A temporary borrowed by a receiver stage or a call result keeps the drop-only
 rule. A copied carrier argument relays the binding's retained `Stored` group as
 the parent of a scalar reference result, and lowering maps a `Parameter` entry
@@ -1108,8 +1130,10 @@ inspection and replay; the retired private construction-preflight identity is
 not serialized.
 A class's stored-reference inventory includes each non-interface base's paths,
 named by the declaring base's field symbols: an inherited field is a `Field`
-projection of the derived place, so no separate base path kind exists. A base
-initializer whose selected constructor stores reference arguments stages like
+projection of the derived place, so no separate base path kind exists. When
+lowering a reborrow, resolve each field symbol through the concrete bases.
+Only a unique path can select a stored referent independently of its siblings.
+A base initializer whose selected constructor stores reference arguments stages like
 any other base and publishes each stored argument as an escaping `Stored` loan
 with no storage field; the constructor summary and field-origin replay follow
 the base constructor's own origins for the same flattened paths. A reference
@@ -1392,6 +1416,78 @@ dependency, which is none for ownerless text. A temporary accessor result's
 carrier is rooted at the returned referent, and a binding that retains the
 accessor's loan does not move the carrier's source back to the owner. The program verifier admits ownerless text at that exact referent only
 under its result loan.
+
+For an indexed inline array receiver, verification follows the typed field and
+index projections from the binding. A shared field returned through another
+accessor stays relative to that accessor's referent. The verifier checks the
+unique producing call and the child's exact path and parent. For a temporary
+carrier constructed from a shared reference field of a parameter, lowering
+retains both the parameter loan and its stored dependency. Verification
+reconstructs the field path from the formal type and the staged argument.
+Replacing the owner while the child is live still conflicts with the borrow.
+
+The entry inventory includes every unconditional stored reference, with each
+field's own permission. Reading a mutable stored reference through a shared
+parameter yields read-only access and retains its lender. Return-flow
+reconstruction consumes the exact staged field address, independently of the
+parameter loan's whole retained group.
+
+For a result field written in a named region, a reference parameter's physical
+storage supplies it only when the written outer region supplies that region.
+The stored fields are checked separately against their own regions. Elided
+result regions and unresolved parameter syntax retain conservative suppliers.
+A whole-input mapping through a local reference alias uses its verified
+physical address; the alias's external stored dependencies remain separate.
+
+Scalar reference arguments retain their executed referent loans when getters
+supply aggregate fields. The physical-shell mapping for a reference to a
+borrow-carrying object does not replace that scalar referent with its staged
+reference place. Nearby owner-expiry checks still reject the returned borrow.
+
+Copying an exact, independently rooted shared field does not acquire a mutable
+sibling's parent authority. Conditional mappings, aggregate ancestry and a
+selected dependency with its own parent retain the existing conservative chain;
+this rule cannot erase an exclusive ancestor.
+
+A result naming a receiver lifetime maps every nested stored-reference path
+through the declaring classes and their lifetime substitutions. An unknown
+path retains its conservative supplier. A receiver contract that excludes
+other stored paths requires independently reconstructed return flow, even
+when its class-bound lifetime is not an explicit argument contract. Missing
+flow cannot authorize the narrower summary, including when every receiver
+supplier is omitted from a receiver/argument union.
+
+Precise return reconstruction materializes the full typed external-reference
+inventory of receivers and by-value formals, including single-reference
+carriers. A staged entry loan's executed address selects from the carrier's
+current complete contents; an entry description never restores facts after a
+write or an unknown mutable call. Equivalent place IDs must retain the same
+typed formal path, permission, storage identity and availability.
+
+Return-loan observations are recorded when their borrow executes, before
+cleanup can discard the carrier read at that point. Control-flow joins retain
+all observed owners and become unknown if any incoming proof is unknown.
+A retained carrier may protect several observed owners, but coverage comes
+from its current independently reconstructed contents. Owned class-field
+projections of a call result retain its complete observed owners; a new
+reference crossing, unknown result, missing owner or permission upgrade does
+not receive this proof.
+
+When an owner-aware accessor lends a carrier, a subsequent getter may
+return that carrier's external referent rather than storage inside the
+container element. The compact stored-reference path requires the first
+invocation's independently reconstructed, known singleton live contents,
+its exact retained group, and a complete typed singleton reference inventory.
+Direct chains and named reference aliases then use the same source and lender
+checks. Unknown contents or an unrelated retained group cannot select this
+path; ordinary physical projection checks remain in force.
+
+A view of a materialized owning temporary borrows the temporary's allocation.
+For example, a span of a temporary vector of string views expires when the
+vector is destroyed, even if the strings remain live. Lowering preserves the
+receiver's exact materialization as the source so the lifetime check can
+distinguish immediate use from retaining the span.
+
 Conversely, a completed call with no reference or borrowed-state result can
 retire an unretained transient accessor loan even when its receiver is an
 owning member projected from that accessor. Lowering uses the already
@@ -1638,8 +1734,7 @@ child's result; an empty alternative returns success. A cleanup sequence does
 not establish a failure context before its first action. After the sole action
 fails, the otherwise-created context would be activated and immediately
 destroyed, with no later action able to observe it or raise a second failure.
-Child sequencing, source-destructor and multi-child recipes, and the caller's
-native retirement after either success or primary failure remain unchanged.
+Child sequencing, source-destructor and multi-child recipes remain unchanged.
 
 Canonical storage identity preserves the concrete executable place and its
 field projections through address-preserving place-valued SSA operations.
@@ -2183,7 +2278,10 @@ marker role used by `?` propagation, which through `std::tryable` branches on
 its `has_value` call and returns the residual's construction or registered conversion. Each propagation
 failure edge retains a path-exclusive boundary alongside the one ordinary
 continuation boundary, so verification can prove exact temporary and lexical
-cleanup without reopening HIR. Program v48 and body v44 serialize the exact
+cleanup without reopening HIR. If propagation leaves nested result regions,
+the residual path unwinds each region from the inside out. Each region's locals
+end before the enclosing expression's loans and temporaries. The success path
+keeps its original scope and temporary state. Program v48 and body v44 serialize the exact
 designated stored-reference field on a by-value carrier's `Stored` entry loan.
 Verification binds that field to the unprojected formal-parameter source and
 uses it to prove the exact runtime referent or returned carrier transfer without
@@ -3801,39 +3899,17 @@ data storage uses native per-thread literal-initialized data without dynamic gua
 registration; owning storage uses a byte slot and explicit object lifetime so
 emergency abandonment cannot accidentally run a native destructor.
 
-Process storage with native-only cleanup retains an exact optional
-`MirProgramInitializationStep::nativeRetirement` recipe. It must equal the
-unique structural cleanup recipe for that root and contain no source
-destructor, owning allocation release, borrowed state, polymorphic cleanup or
-recursive cleanup. This authority composes through ordinary aggregates; it is
-not a named-library exception. Process roots do not acquire lexical drops.
-Publication follows the exact recorded final storage initializer, so failure
-leaves only the successfully constructed prefix live.
+Program-initialization steps retain the type's active-cleanup requirement for
+embedding and compiled-package admission. MIR verifies this flag in both
+directions against the concrete type, independently of any cleanup recipe:
+a missing recipe does not establish that the type is passive.
 
-`RetireProgramStorage` is a generated hosted-only operation with runtime,
-unknown-write and drop effects, but no user-code or defined-failure effect.
-Normal hosted teardown drains TLS, ends the C-thread runtime, then retires
-native process roots in reverse initialization order. An ordinary failure
-first finishes source cleanup, then drains TLS with the original primary,
-ends the C-thread runtime only if begun, retires native roots and contains the
-failure. Module-initialization failure uses that outer endpoint because TLS
-cleanup may still access already-published globals. Cleanup emergency and
-abort intentionally abandon further teardown. The closed program verifier
-checks this exact schedule and C-thread target; body-local suffix acceptance
-does not authorize an arbitrary call during failure cleanup.
-
-LLVM uses one publication bit per root and a reverse-order helper, clearing
-each bit before native cleanup. Hosted exit and the module unload destructor
-share the idempotent helper. The helper first queries managed-worker retirement
-readiness: terminal automatic-join quarantine pins all native roots and leaves
-their publication bits intact. Explicit hosted failure can then contain its
-original record without invalidating storage still accessible to that worker.
-The unload wrapper rejects any remaining live roots after the helper, rather
-than unmapping pinned storage. C-thread end requires the manual-worker registry
-to be empty, which alone does not prove managed-worker quiescence. Embedding
-shutdown must reject pinned storage; unsafe hosts must independently ensure no
-foreign execution can access unloading storage. This does not enable general source global
-destructors or change embedding activation/context lifetime rules.
+Nothing destroys program storage. Hosted teardown drains the main thread's TLS
+and ends the C-thread runtime; an ordinary failure finishes source cleanup and
+is contained. No generated operation, publication bit or module destructor
+belongs to a process root, so a thread that still runs reads live storage until
+the process ends. Embedding refuses roots whose type needs cleanup, and a host
+must still establish that nothing executes in a library before it unloads it.
 
 `mirOwnedStoragePayloadInitialization` proves the existing compiler-private
 opaque-storage constructor mechanism: one exact owned parameter becomes its
@@ -4165,6 +4241,15 @@ the receiver's owner loan alone. A named lane has no entry loan in such a
 body, so a returned call that relays a local reference alias of one
 (`int& local = fallback; return pick(local);`) walks through the alias's
 `Local` loan, as it does through an alias of receiver storage.
+
+A complete enum-result contract orders retained owners by result field, which
+may differ from the legacy scalar supplier order. For a guarded read-only row
+sourced directly from a staged reference argument, the call verifier derives the
+primary address from that exact row of the independently verified callee summary.
+The stage must match the call, formal index, type and read-borrow operation.
+The full conditional dependency-group proof still checks every result field,
+variant condition and retained owner. Attached result metadata alone cannot
+authorize a different source.
 
 A consumed temporary receiver whose stored group is exclusive may hand its
 read-only class-region result to the group's suspended parent authority only
@@ -4822,7 +4907,11 @@ Concrete parameter-pack elements retain separate identities in carrier flow
 and formal effect summaries. An entry origin may name one checked pack-element
 projection; mapping back to an actual argument verifies the concrete pack,
 expanded signature and element index. It never treats an entire pack as one
-argument. Focused MIR checks cover constructed borrowed-record reads and
+argument. For a copied pack element with one shared reference field,
+call-result lowering matches the normalized operand place, entry loan and
+source field before relaying the dependency. The pack expression alone
+cannot identify that owner. Return and cleanup checks still apply.
+Focused MIR checks cover constructed borrowed-record reads and
 independent pack-element retention. Concrete reference and text pack elements
 receive entry loans independently of whether the wrapper returns a borrow;
 body and program verification check their exact access and element identity.
@@ -4964,6 +5053,16 @@ and annotate payload constructions, call results and local reads and moves.
 The program verifier checks each annotation against its own reconstruction. A local's set after an `if` joins both branches' owners and
 alternatives; a loop forgets every local set, a `switch` keeps only sets no arm
 changed, and lending a local mutably forgets its set.
+
+When several whole-value stores attach different loan groups to the same
+binding, a read-only call borrowing that binding must use the group reaching
+the call. The verifier follows the exact typed producer and checks its group
+against executable store effects. Every incoming path must agree. A write,
+an expired loan or an unknown effect invalidates the proof. The full list of
+owners, permissions and guards must agree with the reconstructed value. A
+compact constructor loan can omit its sole field path only when the typed
+constructor proof recovers that path. A constructor retaining the call result
+must observe the same live group and preserve all its owners.
 
 A loan's carriers are MIR's own: a loan starts with the binding or formal
 that holds it, and lowering each later transfer records its recipient.
@@ -6408,6 +6507,23 @@ suppliers to one path. `verifyMirFunctionBorrowSummary` checks an async
 instance's contract against its parameter types instead of its returns, which
 produce `T`, not the task.
 
+For a direct async function or lambda, `describeAsyncTaskContract` derives
+the retained receiver and parameter occurrences from the concrete signature
+and checks the frame result when present. It keeps each reference's access
+mode and distinguishes values that carry dependencies.
+A missing description leaves retention unknown.
+An empty input list means the verifier rule identifies no eligible retained inputs.
+Callers must still check argument binding, the recorded borrow summary,
+frame cleanup and the dependencies of the resumed result separately.
+
+On verified MIR, `observeDirectAsyncRampCall` matches retained inputs to
+the ordered receiver and argument stages of a direct call in one block.
+For a forwarded parameter loan, the runtime place must dereference the
+same input binding as the entry loan. `observeAsyncRampCallFromHir`
+also checks the source places and call plan in the same lowering snapshot.
+An unsupported operand or missing identity leaves the call unproved.
+These queries supply comparison evidence only and grant no borrow permission.
+
 A synchronous function that returns a task has the same form of contract, over
 the inputs its body ties the task to. Once its body is checked, semantics
 records the inputs its returned expressions may reach (`FunctionInfo::taskInputs`,
@@ -6535,7 +6651,12 @@ works over the virtual CFG, where each suspension's `Suspend` or
   that starts or carries the loan, and the loan is live from its start to
   every reachable `EndBorrow`;
 - a class whose address escapes (an `Address` operand) is resident and never
-  shares storage;
+  shares storage. If a loan lacks a complete protected-place set, every
+  class in a suspending body is resident and shares no storage. Alias and
+  retention analyses assume every place may be protected. An escaping loan
+  then exposes every argument, the receiver and unknown memory. Transforms
+  that require precise owners decline the optimization. This conservative
+  analysis does not relax structural verification of loan identities;
 - otherwise a class is resident exactly when it may be live across a
   suspension: some use reaches the suspension block's exit and some use is
   still needed from the resume block's entry. A scope-end drop of a binding

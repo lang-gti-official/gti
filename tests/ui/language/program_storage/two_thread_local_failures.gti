@@ -1,0 +1,31 @@
+// After main returned, a thread_local's failing destructor doesn't keep the next one from running.
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: local ends
+//@ stdout: thread_local ends
+//@ stdout: thread_local ends
+//@ stderr-contains: failure_during_cleanup
+class Marker {
+  mut int uses = 0;
+public:
+  Marker() = default;
+  ~Marker() {
+    std::println("thread_local ends");
+    if (1 / zero() == 99) { std::println(99); }
+  }
+  void touch() mut { uses += 1; }
+};
+class Local {
+public:
+  Local() {}
+  ~Local() { std::println("local ends"); }
+};
+thread_local mut Marker first{};
+thread_local mut Marker second{};
+int zero() { return 0; }
+int main() {
+  Local local{};
+  first.touch();
+  second.touch();
+  return 0;
+}

@@ -799,6 +799,10 @@ struct HirFunctionInstance {
   std::vector<DeclaredStore> declaredStores;
   // FunctionInfo::storedOnlyResultParameters.
   std::vector<std::size_t> storedOnlyResultParameters;
+  // Positive declaration proof for a reference result. Empty sourceFields
+  // means the referent itself. Stored paths include their exact alternatives.
+  // Independent of the caller's conservative dependency inventory.
+  std::vector<BorrowedFieldOrigin> referenceResultSuppliers;
   // FunctionInfo::dependentTextReturn.
   bool dependentTextReturn = false;
   std::optional<SemanticOwnerlessTextContractProof> ownerlessTextContractProof;
@@ -957,9 +961,6 @@ struct HirProgramInitializationStep {
   SymbolId symbol = 0;
   HirClassInstanceId ownerClass = 0;
   bool requiresActiveCleanup = false;
-  std::optional<HirDropType> nativeRetirement;
-  // Source cleanup is a separate, potentially failing lifecycle operation.
-  std::optional<HirDropType> sourceCleanup;
   HirBindingId binding = 0;
   std::optional<HirValueId> initializer;
   HirStatementId statement = 0;
@@ -1216,9 +1217,9 @@ public:
   [[nodiscard]] const std::vector<HirValueId> &
   valueIdsForSource(const Expr &source) const;
 
-  // Reached synthetic statement roots whose descendants HIR references.
-  // Concrete semantic deltas and the HirLowerer may die before MIR lowering.
-  // With HirLoweringScope::retainMadeSyntax, all syntax that those deltas own.
+  // Everything that a source pointer of this program can name beside the
+  // parsed files: the syntax that its instances' analyses made. Those
+  // analyses and the HirLowerer may die before MIR lowering.
   [[nodiscard]] const std::vector<std::shared_ptr<const void>> &
   sourceStatementOwners() const {
     return sourceStatementOwners_;
@@ -1477,9 +1478,6 @@ struct HirLoweringScope {
   // the provider reports from then on.
   bool inspectsApart = false;
   std::function<void()> beforeInspected;
-  // Keep the syntax that the analysis of an instance makes as long as the
-  // program, for an inspection that reads the sources of values.
-  bool retainMadeSyntax = false;
   // Drops an error that the analysis of an instance found, as
   // FrontendOptions::overlook does for the others.
   std::function<bool(const Diagnostic &)> overlook;
@@ -1529,7 +1527,8 @@ public:
       const GenericSubstitution &substitution = {},
       const std::vector<ConstructorId> &completedConstructors = {},
       const Expr *expressionRoot = nullptr,
-      std::span<const SymbolId> storageDependencies = {});
+      std::span<const SymbolId> storageDependencies = {},
+      const SourceGraph *producerGraph = nullptr);
 
   [[nodiscard]] HirLoweringResult lowerConstantConstructor(
       const SemanticModel &semantics,

@@ -202,41 +202,61 @@ bool isMirNativeIndirectCall(const MirProgram &program, const MirBody &body,
   return true;
 }
 
-std::vector<MirPlaceId> mirLoanProtectedSources(const MirBody &body,
-                                                MirLoanId id) {
+std::optional<std::vector<MirPlaceId>>
+mirLoanProtectedSources(const MirBody &body, MirLoanId id) {
   const MirLoan *loan = body.findLoan(id);
   if (loan == nullptr || loan->id != id)
-    return {};
+    return std::nullopt;
   std::vector<MirPlaceId> sources;
   const auto append = [&](MirPlaceId source) {
-    if (body.findPlace(source) == nullptr)
+    const auto *place = body.findPlace(source);
+    if (!place || place->id != source)
       return false;
     if (std::find(sources.begin(), sources.end(), source) == sources.end())
       sources.push_back(source);
     return true;
   };
   const auto appendLoan = [&](const MirLoan &record) {
-    return append(record.source) &&
+    const auto validParent = [&](MirLoanId parent) {
+      if (!parent)
+        return true;
+      const auto *row = body.findLoan(parent);
+      return parent != record.id && row && row->id == parent;
+    };
+    return validParent(record.parent) && append(record.source) &&
            std::all_of(record.additionalDependencies.begin(),
                        record.additionalDependencies.end(),
                        [&](const auto &dependency) {
-                         return dependency.source == 0 ||
-                                append(dependency.source);
+                         return validParent(dependency.parent) &&
+                                (dependency.source
+                                     ? append(dependency.source)
+                                     : !dependency.designatedFields.empty());
                        });
   };
   std::unordered_set<MirLoanId> visited;
   while (loan != nullptr) {
     if (!visited.insert(loan->id).second || !appendLoan(*loan))
-      return {};
+      return std::nullopt;
     const MirLoanId dependency = loan->storedDependency;
     if (dependency == 0)
       break;
     loan = body.findLoan(dependency);
     if (loan == nullptr || loan->id != dependency ||
         loan->kind != MirLoanKind::Stored)
-      return {};
+      return std::nullopt;
   }
   return sources;
+}
+
+std::vector<MirPlaceId> mirPossibleLoanSources(const MirBody &body,
+                                               MirLoanId id) {
+  if (auto sources = mirLoanProtectedSources(body, id))
+    return std::move(*sources);
+  std::vector<MirPlaceId> all;
+  all.reserve(body.places.size());
+  for (std::size_t index = 0; index < body.places.size(); ++index)
+    all.push_back(static_cast<MirPlaceId>(index + 1));
+  return all;
 }
 
 const std::vector<MirValueUse> &MirBody::usesOf(MirValueId id) const {
@@ -2576,7 +2596,8 @@ canonicalPlace(const MirBody &body, MirPlaceId placeId,
 }
 
 [[nodiscard]] bool canonicalPlacesOverlap(const MirCanonicalPlace &left,
-                                          const MirCanonicalPlace &right) {
+                                          const MirCanonicalPlace &right,
+                                          const UnionMemberQuery &unionMember) {
   if (left.ambiguous || right.ambiguous) {
     return true;
   }
@@ -2613,7 +2634,7 @@ canonicalPlace(const MirBody &body, MirPlaceId placeId,
     if (lhs.kind == MirProjectionKind::Field &&
         rhs.kind == MirProjectionKind::Field && lhs.field != 0 &&
         rhs.field != 0 && lhs.field != rhs.field) {
-      return false;
+      return unionMember(lhs.field);
     }
     if ((lhs.kind == MirProjectionKind::Index ||
          lhs.kind == MirProjectionKind::PackElement) &&
@@ -4281,6 +4302,19 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     const MirPersistentStorageEffectQuery *query,
     std::span<const SymbolId> persistent, MirPlaceObservationSink *observations,
     const MirProgram *program = nullptr) {
+  // Standalone body verification has no class inventory. Lowering and
+  // whole-program verification do, and they decide every loan conflict.
+  std::optional<std::unordered_set<SymbolId>> unionMembers;
+  const UnionMemberQuery unionMember = [&](SymbolId field) {
+    if (!unionMembers)
+      unionMembers = program != nullptr ? mirUnionMembers(*program)
+                                        : std::unordered_set<SymbolId>{};
+    return unionMembers->contains(field);
+  };
+  const auto placesOverlap = [&](const MirCanonicalPlace &left,
+                                 const MirCanonicalPlace &right) {
+    return canonicalPlacesOverlap(left, right, unionMember);
+  };
   std::unordered_set<MirLoanId> baseCarrierLoans;
   if (body.kind == MirBodyKind::Constructor)
     for (const auto &block : body.blocks)
@@ -6544,10 +6578,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         for (const SymbolId field : group.designatedFields)
           fields.push_back({.kind = MirProjectionKind::Field, .field = field});
         for (const HirBindingId carrier : group.carriers)
-          if (canonicalPlacesOverlap(accessed,
-                                     {.root = MirPlaceRootKind::Binding,
-                                      .binding = carrier,
-                                      .projections = fields}))
+          if (placesOverlap(accessed, {.root = MirPlaceRootKind::Binding,
+                                       .binding = carrier,
+                                       .projections = fields}))
             return true;
       }
       return false;
@@ -6561,11 +6594,11 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     // to: an access through a reference the object stores, `holder.items.*`,
     // conflicts as it would with the link. That reference resolves to other
     // storage, so compare the paths themselves.
-    const auto reachesReferent = [](const MirCanonicalPlace &object,
-                                    const MirCanonicalPlace &path) {
+    const auto reachesReferent = [&](const MirCanonicalPlace &object,
+                                     const MirCanonicalPlace &path) {
       return !object.ambiguous && !path.ambiguous &&
              path.projections.size() > object.projections.size() &&
-             canonicalPlacesOverlap(object, path) &&
+             placesOverlap(object, path) &&
              std::any_of(
                  path.projections.begin() +
                      static_cast<std::ptrdiff_t>(object.projections.size()),
@@ -6647,13 +6680,12 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           origins.begin(), origins.end(), [&](const ExclusiveOrigin &origin) {
             return origin.place != 0 &&
                    !madeFrom(read.throughLoan, origin.taken) &&
-                   (canonicalPlacesOverlap(canonicalPlace(body, origin.place,
-                                                          bindingLoans, active),
-                                           read) ||
-                    canonicalPlacesOverlap(canonicalPlace(body, origin.place,
-                                                          bindingLoans, active,
-                                                          true),
-                                           path));
+                   (placesOverlap(canonicalPlace(body, origin.place,
+                                                 bindingLoans, active),
+                                  read) ||
+                    placesOverlap(canonicalPlace(body, origin.place,
+                                                 bindingLoans, active, true),
+                                  path));
           });
     };
     // `view = View(holder.near())` shares the exclusive borrow that `holder`
@@ -6664,8 +6696,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                                         const MirCanonicalPlace &read,
                                         MirLoanId reader) {
       const auto overlapsRead = [&](MirPlaceId source) {
-        return canonicalPlacesOverlap(
-            canonicalPlace(body, source, bindingLoans, active), read);
+        return placesOverlap(canonicalPlace(body, source, bindingLoans, active),
+                             read);
       };
       std::unordered_set<MirLoanId> seen;
       std::vector<MirLoanId> pending = exclusiveThrough[loan.id - 1];
@@ -6862,9 +6894,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           if (input.consumer == instruction && placeId != 0)
             continue;
           if ((write || input.access == AccessMode::Mutable) &&
-              canonicalPlacesOverlap(
-                  place,
-                  canonicalPlace(body, input.source, bindingLoans, active))) {
+              placesOverlap(place, canonicalPlace(body, input.source,
+                                                  bindingLoans, active))) {
             auto rejected =
                 failure(body, owner,
                         "persistent call input is invalidated before its "
@@ -7003,18 +7034,18 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                 const MirCanonicalPlace childPlace =
                     canonicalPlace(body, loan.source, bindingLoans, active);
                 if (!sharedReferenceAccess)
-                  return canonicalPlacesOverlap(place, childPlace);
+                  return placesOverlap(place, childPlace);
                 // A shared read may proceed beside shared descendants only:
                 // one produced through exclusive access excludes it too.
                 return (loan.excludesOtherAccess() &&
-                        canonicalPlacesOverlap(place, childPlace)) ||
+                        placesOverlap(place, childPlace)) ||
                        std::any_of(
                            loan.additionalDependencies.begin(),
                            loan.additionalDependencies.end(),
                            [&](const auto &dependency) {
                              return (dependency.access == AccessMode::Mutable ||
                                      loan.exclusiveSource) &&
-                                    canonicalPlacesOverlap(
+                                    placesOverlap(
                                         place,
                                         canonicalPlace(body, dependency.source,
                                                        bindingLoans, active));
@@ -7163,7 +7194,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                                });
             return true;
           }
-          return canonicalPlacesOverlap(place, referent);
+          return placesOverlap(place, referent);
         };
         const bool additionalConflict = std::any_of(
             loan.additionalDependencies.begin(),
@@ -7198,10 +7229,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
              !reachesMadeThrough(
                  loan, place.throughLoan, write, [&](MirPlaceId source) {
                    return source != 0 &&
-                          canonicalPlacesOverlap(canonicalPlace(body, source,
-                                                                bindingLoans,
-                                                                active),
-                                                 place);
+                          placesOverlap(canonicalPlace(body, source,
+                                                       bindingLoans, active),
+                                        place);
                  }))) {
           continue;
         }
@@ -7483,7 +7513,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                           body.loans[loan - 1], *borrowed,
                           [&](MirPlaceId source, AccessMode access) {
                             return access == AccessMode::Mutable &&
-                                   canonicalPlacesOverlap(
+                                   placesOverlap(
                                        canonicalPlace(body, source,
                                                       bindingLoans, active),
                                        canonicalPlace(body, candidate.source,
@@ -7563,7 +7593,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               canonicalPlace(body, sourceId, bindingLoans, active);
           const auto holds = [&](MirPlaceId owner, AccessMode permission) {
             return owner != 0 && permission == AccessMode::Mutable &&
-                   canonicalPlacesOverlap(
+                   placesOverlap(
                        canonicalPlace(body, owner, bindingLoans, active),
                        place);
           };
@@ -7727,19 +7757,19 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                 return false;
               const auto place =
                   canonicalPlace(body, source, bindingLoans, active);
-              return std::any_of(
-                  named.begin(), named.end(), [&](const auto &lentPlace) {
-                    return canonicalPlacesOverlap(lentPlace, place);
-                  });
+              return std::any_of(named.begin(), named.end(),
+                                 [&](const auto &lentPlace) {
+                                   return placesOverlap(lentPlace, place);
+                                 });
             };
             const bool through = reachesMadeThrough(
                 group, resolved.loan, writes, [&](MirPlaceId source) {
                   const auto place =
                       canonicalPlace(body, source, bindingLoans, active);
-                  return std::any_of(
-                      named.begin(), named.end(), [&](const auto &lentPlace) {
-                        return canonicalPlacesOverlap(lentPlace, place);
-                      });
+                  return std::any_of(named.begin(), named.end(),
+                                     [&](const auto &lentPlace) {
+                                       return placesOverlap(lentPlace, place);
+                                     });
                 });
             const auto also = std::find_if(
                 group.additionalDependencies.begin(),
@@ -7832,7 +7862,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           // dependency on its own storage would follow the old location,
           // so that move conflicts like any other.
           if (!ambiguous && carrierLoan != 0 &&
-              !canonicalPlacesOverlap(
+              !placesOverlap(
                   canonicalPlace(body, resolved.place, bindingLoans, active),
                   canonicalPlace(body, body.loans[carrierLoan - 1].source,
                                  bindingLoans, active))) {
@@ -7996,8 +8026,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           if (!borrows[left].write && !borrows[right].write) {
             continue;
           }
-          if (canonicalPlacesOverlap(borrows[left].place,
-                                     borrows[right].place)) {
+          if (placesOverlap(borrows[left].place, borrows[right].place)) {
             return failure(
                 body, owner,
                 "overlapping call-duration reference operands include a "
@@ -8902,7 +8931,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               sameCanonicalRoot(reservedPlace, otherPlace) &&
               !abstractStoredAccess(other, reservedPlace).overlaps)
             continue;
-          if (canonicalPlacesOverlap(reservedPlace, otherPlace)) {
+          if (placesOverlap(reservedPlace, otherPlace)) {
             return failure(body, owner,
                            "two-phase loan " + std::to_string(loan) +
                                " activates while overlapping loan " +
@@ -9098,12 +9127,11 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               sameCanonicalRoot(childPlace, otherPlace) &&
               !abstractStoredAccess(other, childPlace).overlaps)
             continue;
-          const bool primaryOverlap =
-              canonicalPlacesOverlap(childPlace, otherPlace);
+          const bool primaryOverlap = placesOverlap(childPlace, otherPlace);
           bool overlaps = primaryOverlap;
           bool otherWrites = primaryOverlap && other.excludesOtherAccess();
           for (const auto &dependency : other.additionalDependencies) {
-            const bool overlap = canonicalPlacesOverlap(
+            const bool overlap = placesOverlap(
                 childPlace,
                 canonicalPlace(body, dependency.source, bindingLoans, active));
             overlaps = overlaps || overlap;
@@ -9146,10 +9174,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                   other, parent, child.access == AccessMode::Mutable,
                   [&](MirPlaceId source) {
                     return source != 0 &&
-                           canonicalPlacesOverlap(canonicalPlace(body, source,
-                                                                 bindingLoans,
-                                                                 active),
-                                                  childPlace);
+                           placesOverlap(canonicalPlace(body, source,
+                                                        bindingLoans, active),
+                                         childPlace);
                   });
           if ((overlaps && !sharedReadOnlyAccess) || lendsReferent ||
               lendsMadeThrough) {
@@ -9415,7 +9442,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           for (const auto &[previous, mode] : parallelAccesses)
             if ((access.access == AccessMode::Mutable ||
                  mode == AccessMode::Mutable) &&
-                canonicalPlacesOverlap(origin, previous))
+                placesOverlap(origin, previous))
               return failure(body, owner,
                              "parallel task loans have conflicting access",
                              block.id, instruction.id);
@@ -10649,7 +10676,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             const bool compatibleReservationRead =
                 body.loans[loan - 1].access == AccessMode::ReadOnly &&
                 active[other.id - 1] == MirLoanFlowState::Reserved;
-            if (canonicalPlacesOverlap(childPlace, otherPlace) &&
+            if (placesOverlap(childPlace, otherPlace) &&
                 !compatibleReadOnlyDependency && !compatibleReservationRead) {
               // Overlapping live sibling loans are a source aliasing
               // violation, not an internal inconsistency.
@@ -11711,6 +11738,15 @@ MirVerificationResult verifyMirPersistentStorageLoanFlow(
   return verifyMirLoanFlow(
       body, owner, hidden, direct, query, persistent, nullptr, program,
       analysis && program == &analysis->program() ? analysis : nullptr);
+}
+
+std::unordered_set<SymbolId> mirUnionMembers(const MirProgram &program) {
+  std::unordered_set<SymbolId> members;
+  for (const MirClassInstance &instance : program.classInstances())
+    if (instance.kind == ClassKind::Union)
+      for (const MirClassFieldInfo &member : instance.declaredFields)
+        members.insert(member.symbol);
+  return members;
 }
 
 bool mirCanonicalPlaceContains(const MirBody &body, MirPlaceId parent,
@@ -13333,9 +13369,6 @@ validFailureInstructionShape(const MirInstruction &instruction) {
            instruction.bodyTarget.has_value();
   case FailurePropagationKind::Destructor:
     return instruction.kind == MirInstructionKind::Drop ||
-           ((instruction.kind == MirInstructionKind::CleanupProgramStorage ||
-             instruction.kind == MirInstructionKind::DrainThreadLocals) &&
-            instruction.hostedStartupOperation != 0) ||
            (instruction.kind == MirInstructionKind::CleanupBeforeAssign &&
             instruction.replacementCleanup) ||
            (instruction.kind == MirInstructionKind::Call &&
@@ -14057,46 +14090,7 @@ verifyMirHostedStartupBodyStructure(const MirBody &body, std::size_t owner) {
         const bool failureBoundary =
             instruction.kind == MirInstructionKind::Lifecycle &&
             instruction.cleanupBoundaryEnd != 0;
-        // Native lifetime shutdown is a closed suffix, not arbitrary work in
-        // a failure block. Program verification seals the C-thread target and
-        // native-only recipes in addition to this body-local ordering proof.
-        bool nativeShutdown = false;
-        if (block.terminator.kind == MirTerminatorKind::ContainFailure &&
-            !block.instructions.empty() &&
-            block.instructions.back().kind ==
-                MirInstructionKind::RetireProgramStorage) {
-          auto suffix = block.instructions.rbegin();
-          nativeShutdown = suffix->id == instruction.id;
-          ++suffix;
-          if (suffix != block.instructions.rend() &&
-              suffix->kind == MirInstructionKind::Call &&
-              suffix->functionTarget && suffix->definedFailure.empty() &&
-              suffix->info.type == SemanticType::Void && !suffix->result &&
-              suffix->operands.empty()) {
-            nativeShutdown = nativeShutdown || suffix->id == instruction.id;
-            ++suffix;
-          }
-          if (suffix != block.instructions.rend() &&
-              suffix->kind == MirInstructionKind::DrainThreadLocals)
-            nativeShutdown = nativeShutdown || suffix->id == instruction.id;
-        }
-        const bool hasSourceShutdown =
-            std::any_of(block.instructions.begin(), block.instructions.end(),
-                        [](const auto &candidate) {
-                          return candidate.kind ==
-                                 MirInstructionKind::CleanupProgramStorage;
-                        });
-        const bool sourceShutdown =
-            hasSourceShutdown && instruction.hostedStartupOperation != 0 &&
-            instruction.definedFailure.empty() &&
-            (instruction.kind == MirInstructionKind::CleanupProgramStorage ||
-             instruction.kind == MirInstructionKind::DrainThreadLocals ||
-             (instruction.kind == MirInstructionKind::Call &&
-              instruction.functionTarget &&
-              instruction.info.type == SemanticType::Void &&
-              !instruction.result && instruction.operands.empty()));
-        if (!failureDrop && !failureBoundary && !nativeShutdown &&
-            !sourceShutdown) {
+        if (!failureDrop && !failureBoundary) {
           return failure(body, owner,
                          "hosted-startup active-failure block contains a "
                          "non-cleanup instruction",
@@ -14219,10 +14213,6 @@ verifyMirHostedStartupBodyStructure(const MirBody &body, std::size_t owner) {
            (producer->kind == MirInstructionKind::CallBody &&
             producer->definedFailure.propagation ==
                 FailurePropagationKind::BodyCall) ||
-           ((producer->kind == MirInstructionKind::CleanupProgramStorage ||
-             producer->kind == MirInstructionKind::DrainThreadLocals) &&
-            producer->definedFailure.propagation ==
-                FailurePropagationKind::Destructor) ||
            (block.activeFailure != 0 &&
             producer->kind == MirInstructionKind::Drop &&
             producer->definedFailure.propagation ==
@@ -17703,8 +17693,9 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                     referent.kind == SemanticType::StringView)
               ? findMirTemporaryCarrierDependency(body, *place)
               : MirTemporaryCarrierDependency{};
-      const bool borrowed = captureDependency ||
-                            (place && mirJoinedView(*place, materialization));
+      const bool borrowed =
+          captureDependency ||
+          (place && mirUnloanedView(body, *place, materialization));
       const bool callableConstruction =
           producer && producer->kind == MirInstructionKind::Compute &&
           ((referent.kind == SemanticType::Lambda &&
@@ -18221,19 +18212,6 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
              (instruction.definedFailure.propagation ==
                   FailurePropagationKind::BodyCall ||
               instruction.definedFailure.empty());
-    case MirInstructionKind::CleanupProgramStorage:
-    case MirInstructionKind::DrainThreadLocals:
-      return body.kind == MirBodyKind::HostedStartup && noOperation &&
-             !hasResult && !instruction.destination && !instruction.receiver &&
-             instruction.operands.empty() &&
-             instruction.parameterTypes.empty() && !instruction.loan &&
-             !instruction.functionTarget && !instruction.constructorTarget &&
-             !instruction.lambdaTarget && !instruction.bodyTarget &&
-             (instruction.definedFailure.empty() ||
-              instruction.definedFailure.propagation ==
-                  FailurePropagationKind::Destructor) &&
-             instruction.info.type == SemanticType::Void &&
-             instruction.lifecycle.empty();
     case MirInstructionKind::AsyncCurrentWaker:
       // The running frame's identity: an operand-free value of the waker
       // capability, formed only in an async body.
@@ -18278,7 +18256,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                                 .functionTarget = instruction.functionTarget,
                                 .info = {.type = SemanticType::Void}};
     case MirInstructionKind::BeginThreadLocals:
-    case MirInstructionKind::RetireProgramStorage:
+    case MirInstructionKind::DrainThreadLocals:
       return body.kind == MirBodyKind::HostedStartup && noOperation &&
              !hasResult && !instruction.destination && !instruction.receiver &&
              instruction.operands.empty() &&
@@ -18724,7 +18702,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       // An explicitly moved local is materialized the same way, in its own
       // hidden slot.
       const auto materialization =
-          source && source->root == MirPlaceRootKind::Temporary
+          source && (source->root == MirPlaceRootKind::Temporary ||
+                     source->root == MirPlaceRootKind::Value)
               ? findMirTemporaryMaterialization(body, *source,
                                                 source->sourceValue)
               : MirTemporaryMaterialization{};
@@ -18745,7 +18724,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
            source->type.kind != SemanticType::StringView) ||
           source->access != AccessMode::Mutable ||
           source->traits.containsBorrowedState !=
-              (receiver || mirJoinedView(*source, materialization)) ||
+              (receiver || mirUnloanedView(body, *source, materialization)) ||
           (!receiver && loan.storedDependency != 0)) {
         return failure(body, owner,
                        "call-argument loan " + std::to_string(loan.id) +
@@ -20361,8 +20340,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               instruction.info.type != source.type ||
               produced.kind != MirLoanKind::Return || produced.entry ||
               !produced.escapes || produced.parent != 0 ||
-              source.kind != MirOperandKind::Loan || source.place != 0 ||
-              source.value != 0 || instruction.hirValue == 0 ||
+              source.kind != MirOperandKind::Loan || source.value != 0 ||
+              instruction.hirValue == 0 ||
               instruction.hirValue != produced.producedBy)
             return false;
           const MirLoan *retained = body.findLoan(source.loan);
@@ -20414,7 +20393,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                !storedFieldAlias && !receiverChild) ||
               retained->entry || retained->escapes ||
               retained->producedBy == 0 ||
-              retained->producedBy != instruction.hirValue ||
+              (source.place == 0 &&
+               retained->producedBy != instruction.hirValue) ||
               (storedFieldAlias ? storedFieldAlias->referent
                                 : publicationSource) != produced.source ||
               retained->storedDependency != produced.storedDependency ||
@@ -20425,6 +20405,17 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               (retained->access != produced.access &&
                retained->access != AccessMode::Mutable))
             return false;
+          if (source.place != 0) {
+            if (!parameterChild || retained->referenceSelection ||
+                !mir_detail::storedMemberReturnAddress(body, block, instruction,
+                                                       *retained))
+              return false;
+          } else if (const auto *storage = body.findPlace(retained->source);
+                     storage && storage->root == MirPlaceRootKind::Value &&
+                     !retained->referenceSelection &&
+                     storage->type != source.type) {
+            return false;
+          }
           const auto current =
               std::find_if(block.instructions.begin(), block.instructions.end(),
                            [&](const MirInstruction &candidate) {

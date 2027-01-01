@@ -86,6 +86,7 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
       if (cache) {
         cache->packageExpansions.clear();
         cache->packageRecords.clear();
+        compiled_module::PackageStagedPrograms::unbindProducers(*cache);
       }
       cache = nullptr;
     }
@@ -107,6 +108,11 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     expansions.cache = &cache;
     cache.packageExpansions = std::move(inputs.packageExpansions);
     cache.packageRecords = std::move(inputs.packageRecords);
+    if (!cache.packageRecords.empty() ||
+        std::ranges::any_of(
+            inputs.sourceGraph.sourceUnits(),
+            [](const auto &u) { return !u.checkedPackageRecords.empty(); }))
+      compiled_module::PackageStagedPrograms::bindProducers(cache, false);
     for (const auto &rows : inputs.packageFunctionReceipts)
       cache.importVerifiedFunctionSnapshot(rows);
     auto programs = std::make_shared<compiled_module::PackageStagedPrograms>(
@@ -162,9 +168,13 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
         bool before = worker::allowSaving(false);
         ~Unsaved() { worker::allowSaving(before); }
       } unsaved;
-      return Frontend(checked).analyzeLoaded(
-          request.entry(), inputs.sourceGraph, inputs.sources,
-          inputs.diagnostics, inputs.sourceValid);
+      // A package's compiled bodies must not stand in for its sources, which
+      // `records` would let them do.
+      auto graph = inputs.sourceGraph;
+      graph.clearVerifiedPackageBodies();
+      return Frontend(checked).analyzeLoaded(request.entry(), std::move(graph),
+                                             inputs.sources, inputs.diagnostics,
+                                             inputs.sourceValid);
     });
   // What a package or an earlier build defines is judged above, with everything
   // else. Here its rows stand in for it.
@@ -853,8 +863,7 @@ detail::compileEdited(const CompilationRequest &request,
     frontend = analyzeForArtifact(request, inputs, progress, application);
     if (!frontend.canGenerateCode() ||
         !ApplicationRecords::recordable(frontend.diagnostics))
-      return records.miss("an edited function has errors or other warnings"),
-             std::nullopt;
+      return records.missForDiagnostics(frontend), std::nullopt;
     const PhaseTimeScope timeScope("gti-match-records");
     replacement = records.replacement(frontend, round + 1 == preciseRounds);
     if (!replacement && !records.widened())

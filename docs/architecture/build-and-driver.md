@@ -71,6 +71,35 @@ takes an earlier result, and gets a test like
 `tests/project/region_check_relinked_objects`: the second build judges the same
 bodies as the first.
 
+A symbolic type argument used only for its identity can retain nested
+structure such as `Cell<T>&` without a concrete storage layout. The comparison
+checker verifies the argument against the declaration's region scheme before
+omitting it from callable slot classification. Types used for a receiver,
+parameter, result or stored value still require their ordinary layout.
+A missing nominal declaration leaves the check incomplete.
+
+The comparison checker uses the caller’s numbered lifetime slots when a
+call explicitly forwards a type parameter and recovers a typed pointer.
+A raw borrow preserves each callable slot of the pointee, including repeated
+bound occurrences. The owner still bounds the reference and mutable borrows
+still require retention. Missing identity evidence leaves the ordinary
+pointer recovery checks in force.
+
+For a store through an overloaded subscript, MIR lowering and the comparison
+checker use the same argument selection. The index evaluates under the
+receiver reservation. The returned mutable reference protects the subsequent
+store. A nested store within an index still contributes its entire evaluation
+to the outer reservation.
+
+Only an accepted body publishes a determined relation row. When an erased
+callable's contract is uncertain, a provisional rejection can depend on tying
+the receiver to an invocation's arguments. The comparison checker propagates
+that uncertainty to affected callers, including callers of a function with a
+missing callee definition. It checks the diagnostic again without the disputed
+ties. Independent errors keep their own source paths. If none survive, the
+body is unsupported. This diagnostic check cannot establish acceptance or
+supply a relation row.
+
 An artifact that is built from source alone is judged in the build's own
 analysis (`BuildRegionCheck`), which must compile, print and save the same as
 without the check. Constructors that nothing calls are lowered apart for it.
@@ -89,6 +118,7 @@ Every other program gets a second analysis that uses nothing saved. The word
 | Program of an unchanged build script | Compiled again |
 | Frontend, unit and macro caches | The check comes first and makes its own analysis from the sources, without any cache |
 | Package archive | Bodies are judged from the sources that every archive contains. The relations stored in it aren't read |
+| Compiled standard library of the toolchain | The program still links it, so its objects and cache keys stay the same. It gets the second analysis, which takes no compiled body and judges the library's from their sources. A build with `records` needs a row for every body, and the archive has none: such a build has cache keys of its own, leaves the archive out and compiles the library from source |
 | Target that a stopped build doesn't reach | Named as not reached |
 | Build script where nothing compiles it: under `gti check`, and when a package library is built | Named as not judged |
 
@@ -113,8 +143,60 @@ or an error disqualifies the result. `second`, `beside-errors` and
 `past-refusals` can still print observations. Their comparison builds use a
 separate cache key and never publish rows from the diagnostic analysis.
 
+`records` also reports which derived class instances each callable
+lifetime check consulted. A lookup that found no implementations still
+counts. Each consumer records the lookup even when another body already
+asked the same question. The checker captures these observations before
+trying hypothetical lifetime changes for diagnostic suggestions.
+The comparison resolves class identities in the
+original analysis and compares the entire set of direct derived instances
+in the destination. Missing or ambiguous identities and changed sets make
+that observation incomplete. A partial build only describes its own
+inventory. These observations grant no verdict and never authorize reuse.
+
 A body that runs only while a constant is evaluated is judged like every other.
 If it has no MIR, the report counts it as unsupported.
+
+Erasing a reference keeps its loan and access mode. Restoring it connects the
+erased lifetime to each lifetime in the result, so reads keep their owners
+borrowed. The erased type cannot tell the checker how long a replacement
+borrow must live. The checker reports a restoration as unsupported if mutable
+access can replace a borrow, or if shared access reaches a lifetime slot
+that is not covariant. This verdict appears in the comparison report only.
+
+Semantic lifetime schemes record both material storage and callable-signature
+occurrences of a type parameter, including specialization patterns and nested
+fields, bases and payloads. The experimental checker uses a positive signature
+occurrence together with the absence of material storage to keep invocation
+lifetimes fresh through a generic holder. Unused parameters and opaque uses do
+not establish that property. Named outside lifetimes retain covariance or
+contravariance; mutable paths retain invariance, and erased targets still have
+to satisfy their signature and override contracts.
+When reconstructing a specialized class from an erased type, the declaration
+supplies its lifetime pattern. A callable result tied to the enclosing object
+keeps that lifetime even with no arguments. An unwritten nullary result still
+defaults to static. Each reconstruction freshens local binders independently.
+A returned callable's bound signature slots need no ordinary input supplier;
+this is decided after numbering, so generic or material occurrences that make
+the slot an outside lifetime retain the supplier requirement.
+
+Before comparing overrides, the checker verifies that receiver positions,
+projected base positions and declared lifetime relations refer to numbered
+slots in their own signatures or to static storage. A callable lifetime
+bound at invocation has no ordinary receiver slot. If an override requires
+that mapping or a base signature is unavailable, the checker reports
+incomplete coverage and withholds the judgment.
+
+Receiver evaluation keeps the place selected before the arguments. A staged
+method receiver rooted in a local/reference binding or `this`, with only stable
+fields or fixed-array elements after that root, is borrowed when the call
+consumes it, after argument effects. Paths through retained references or owners
+keep their earlier loans, and an argument still borrowed during the call can
+conflict with the receiver. The same rule covers staged method receivers and
+operator calls. Constraint generation follows CFG reverse postorder, so block
+numbering cannot delay the definition of a receiver or a reserved argument
+until after its use. Early receiver loans are retained across every argument
+branch, including when that branch has a later block number than the call.
 
 ## Target Boundaries
 
@@ -1000,6 +1082,25 @@ does not imply that waiting for one target means the other targets are idle.
 
 ### Compile-time telemetry
 
+`gti build --time-trace <new.json>` profiles one project target, including
+project resolution, source preparation, build-cache validation, frontend and
+backend compilation, native source waits, and the final native link. The trace
+uses the existing Chrome Trace `traceEvents` format (`dur` is in microseconds).
+`gti-build-*` spans contain the existing `gti-*` frontend and `llvm-*` spans;
+`mir-borrow-contracts` marks production MIR borrow-contract verification. The
+new opt-in checker still prints its own `region-check summary ... time-us=...`
+when `GTI_REGION_CHECK=1`; its `region-check` trace span may overlap the MIR
+span. Parallel native identity and source work may also overlap, so phase
+durations must not be added to obtain elapsed time. `build --all` uses child
+processes and does not accept a single-process time trace.
+
+The project command also writes `gti: build timing startup_us=... build_us=...
+peak_rss_bytes=...` to stderr. Startup covers CLI setup before tracing begins;
+build time excludes trace serialization. Peak RSS is the driver's process
+high-water mark, including profiler memory, and excludes native compiler and
+linker child processes. An existing trace destination is refused, and a failed
+trace write never replaces it. Timing collection is off by default.
+
 `gti --time-trace <path>` writes a Chrome Trace Format profile of one
 compilation through LLVM's time profiler. Every `PhaseTimeScope` in the
 compiler contributes a nested, named region; tracing costs nothing when it is
@@ -1039,6 +1140,20 @@ Unique counts sum across analyses. Provider lookup counters distinguish
 unavailable reuse, ineligible keys, cold lookups, failed validation and local
 or session hits. These are events, so late demands can retry a lookup.
 `demandFallbacks` counts restarts in complete analysis.
+
+Three additional work lines split body counts between `macro`, `constant`
+and `application`. `attempts` counts fresh preparations including retries,
+`prepared` counts successful ones, `executions` counts evaluator entries
+and `replays` counts reused answers. `prepareUs`, `executeUs` and `replayUs`
+measure the corresponding intervals in microseconds, excluding nested
+work counted in its own category. For macros, `memoryHits` and `proofHits`
+distinguish resident programs from decoded proofs. `proofUs` measures the
+probe and any restoration. `plans` and `images` count native lowering plans
+and image compilations with `planUs` and `imageUs` reporting their costs.
+Execution includes worker acquisition and transport. Caller checking
+is outside these intervals. The LSP frontend
+trace reports these categories for each request as `macroWork`,
+`constantWork` and `applicationWork`.
 
 The counts come from `gti/work_census.h`. They are process-wide and cover
 every frontend the command ran, so staged constant and macro programs and
@@ -1166,8 +1281,15 @@ use the same worker limit as ordinary project lowering and verification.
 Checks still complete before interpretation and report in program order.
 The interpreter runs the invocation once on the requesting thread.
 
-Project builds on macOS and Linux can also restore a verified procedural macro
-program from an earlier compiler process. The frontend checks the current
+Native execution first looks for a
+[verified producer](semantic-analysis.md#reusing-a-verified-producer).
+A valid proof can skip staging through verification. Source-built packages
+and the application can share that work in one command. A reference to an
+already owned package program preserves its storage identity. It cannot
+authorize skipping verification if the proof is unavailable.
+
+During staging, project builds on macOS and Linux can also restore a
+procedural macro program from an earlier compiler process. The frontend checks the current
 macro and its reachable helpers and constructs their HIR. The cache key covers
 the checked HIR, admitted source bytes and parser tokens of its source
 dependencies, type and borrow contracts, target and failure metadata.
@@ -1374,6 +1496,20 @@ applies to project executables and test targets built by `gti build`,
 generation and the build cache. Debug information, instrumentation, build
 reports, `--keep-cpp` and imported non-package `.gtilib` files turn it off.
 
+When the compiler cannot verify an edit from the previous build, it checks
+the complete program. Only that final analysis reports diagnostics to the
+user. For a failed incremental check, `--verbose` also identifies up to
+three diagnostic codes or groups from the attempt, labelled
+`incremental analysis only`. This explains why the compiler tried again
+even if the complete build succeeds.
+
+A macro expansion can call a function that the incremental build checks
+on demand. While checking that declaration, the frontend suspends the
+caller's active expansion and its resource counters. A macro written in
+the callee gets the same budget it would have had if that declaration
+were checked first. Returning to the caller restores its remaining budget.
+Nested expansions within the caller still share its limits.
+
 **Test targets.** Each suite keeps its own complete build. The driver compares
 edits against the source the user wrote, before the frontend added the test
 dispatcher. The frontend checks the current inventory and the compiler
@@ -1501,9 +1637,25 @@ that no edit of a function can change: one that an unchanged dependency's
 record stands for, or a declaration without one. What such a body demands may
 be unknown, so both programs must also reach the same set of them. A generated
 constructor is attributed to its written class, whose owner, base and
-field-initializer demands remain in the graph. An
-unauthenticated root, unresolved owner, changed shape, or unavailable proof
-causes a full rebuild.
+field-initializer demands remain in the graph.
+
+For a macro-generated lambda, the opening bracket can lack a written source
+location. The compiler follows the HIR values that create the lambda through
+any enclosing lambdas to a fully lowered declaration. Each step requires an
+unambiguous creator, the same source expression, and a matching demand edge.
+Naming a lambda type alone does not establish ownership. An unauthenticated
+root, unresolved owner, changed shape, or unavailable proof causes a full
+rebuild.
+
+A concrete implementation can itself hold a shared owner of another
+interface. After the graph proves both sets of shapes, the inventory
+comparison includes the verified implementations of that inner interface
+even if the edit omits them all. Every retained implementation must be
+borrow-free before the comparison can classify the outer type as borrow-free.
+A genuinely empty selection provides no such evidence. Both inventories
+must still match their respective records. Ordinary borrow queries and
+cleanup selection use their existing proof rules.
+
 The independent pointer, storage, retention and adapter checks still apply.
 The graph is not itself permission to skip a borrow check.
 
@@ -1546,7 +1698,11 @@ that the edit links to equals the whole program's: static storage, the code
 that initializes it before `main` and the dispatch tables. The inventory may differ only
 by assumed implementations, and every function whose address the whole
 program takes must be one the edit took or assumed. Bodies are matched by persistent
-identity, and lambdas by their source. `GTI_EDIT_COMPARE_DUMP=<dir>`
+identity, and lambdas by their source. A function-item type names its semantic
+declaration, which both analyses share. A cleanup field keeps its declaration
+symbol even when local binding numbers change. Calls and callable signatures name
+instances, which the comparison resolves by persistent identity.
+`GTI_EDIT_COMPARE_DUMP=<dir>`
 writes the two canonical texts of the first differing body there.
 
 An omitted lambda has no checked declaration to supply its effects.
@@ -2662,6 +2818,8 @@ traversed. Explicit roots can select contained hidden/generated directories or
 directory aliases, but cannot cross a nested package boundary. Source
 file symlinks must stay inside their owning package. A missing default `src`
 directory is allowed for projects using explicit paths elsewhere.
+One discovery pass remembers the result of each ancestor manifest probe for
+siblings, including canonical file aliases. The next resolution probes again.
 A nested `gti.toml` remains a package boundary even when it is a broken
 symlink; a damaged child manifest never makes its private sources part of the
 parent package.
@@ -2989,8 +3147,19 @@ The first version supports plain GTI packages. `GTI-B2006` rejects a build
 dependency whose closure contains a build program, `[bindgen]` imports or
 package native code, since nothing builds those for the host, and
 `[build-dependencies]` on a package whose build script is a `command`.
-`gti publish` rejects `[build-dependencies]` (`GTI-B1710`) until registry
-metadata can record them, so for now they belong to consuming projects.
+Registry publication supports registry-only `[build-dependencies]`. Metadata
+keeps them in a separate table (Shelf JSON uses `buildDependencies`). Both
+tables contribute to the same resolution, cycle checks and locked dependency
+graph. The metadata checksum binds each edge's role. Archive verification
+compares both tables, including aliases and requirements. The combined limit
+is 256 entries. A transitive script approval also records the exact registry
+identities of the helper closure compiled into that script. A helper update
+requires fresh review. Publishing and fetching do not execute scripts.
+Existing direct `allow-build-scripts` entries remain explicit identity grants.
+
+Shelf publication validates the manifest name separately from the publisher
+slug. A missing description or license points to the package table. Invalid
+values point to their TOML fields.
 
 The output tree is managed below
 `build/gti/build-scripts/<package>/<version>/<target>/<profile>/<project-target>`.
@@ -3237,8 +3406,9 @@ Revoke sessions in the dashboard or use `gti logout`.
 Use `GTI_SHELF_PUBLISHER` to set a default organization for `gti publish`.
 An explicit `--registry official` still selects Gitea. The package name and
 version come from the manifest. Shelf previews the tracked file list, byte
-count and checksum before asking for confirmation. Publication is private by
-default. Use `--public` on every public release. Visibility is fixed on first
+count and checksum before asking for confirmation. Shelf publication is public by
+default. Use `--private` on every private release. Explicit `--public` remains
+supported. Check automated commands using `--yes` before upgrading. Visibility is fixed on first
 publication. An existing version cannot be replaced.
 
 For automation, create a read or publish token in the dashboard, optionally
@@ -3787,7 +3957,13 @@ The current key includes:
 - the native C++ compiler command, resolved executable content, and `--version`
   output (plus the same identity for the C compiler when C sources are
   declared);
-- runtime headers/archive;
+- the runtime archive and include tree. For a plain LLVM build with no user
+  native inputs, the tree identity omits only the installed `gti-llvm` SDK
+  subtree: generated LLVM objects and their final link do not read those
+  headers. Other top-level entries, including `gti` runtime headers, retain
+  content identity. Any user native input or non-LLVM build retains the full
+  include tree, so native include lookup and header-only groups still
+  invalidate conservatively;
 - selected native standards;
 - declared native include directories as full sorted tree identities, so
   adding, removing, or editing any file below a declared include root changes

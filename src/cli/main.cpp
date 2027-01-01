@@ -41,6 +41,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <exception>
@@ -58,6 +59,10 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -316,6 +321,7 @@ struct ProjectOptions {
   std::optional<bool> keepCpp;
   std::optional<bool> debugInfo;
   std::optional<std::filesystem::path> buildReport;
+  std::optional<std::filesystem::path> timeTrace;
   bool emitMir = false;
   bool buildAll = false;
   std::optional<int> jobs;
@@ -350,7 +356,8 @@ struct FetchOptions {
 
 struct RegistryOptions {
   std::string publisher, alias;
-  bool explicitRegistry = false, publicVisibility = false, yes = false;
+  bool explicitRegistry = false, yes = false;
+  std::optional<bool> publicVisibility;
   std::vector<std::string> tags;
   std::string package;
   std::string requirement;
@@ -451,7 +458,8 @@ void printUsage(std::ostream &stream) {
          "       gti add <[publisher/]package[@requirement]> [--as <alias>] "
          "[--registry <name>]\n"
          "       gti fetch [dependency] [--offline] [--locked]\n"
-         "       gti publish --publisher <organization> [--public] [--yes] "
+         "       gti publish --publisher <organization> [--public|--private] "
+         "[--yes] "
          "[--dry-run]\n"
          "       gti publish [--registry <name>] [--name <name>] [--tag "
          "<tag>]... [--dry-run]\n"
@@ -532,7 +540,7 @@ void printUsage(std::ostream &stream) {
          "      --codegen-threads <N>  Bound workers independently of unit "
          "count.\n"
          "      --time-trace <path>  Write a compile-time profile as Chrome "
-         "Trace JSON.\n"
+         "Trace JSON (direct or single-target project build).\n"
          "      --dump-mir-before <path>\n"
          "                       Write canonical MIR before GTI optimization.\n"
          "      --dump-mir-after <path>\n"
@@ -1458,6 +1466,35 @@ ArgumentResult parseProjectArguments(int argc, char *argv[],
       options.buildReport = std::filesystem::path(argv[index]);
       continue;
     }
+    if (argument == "--time-trace") {
+      if (options.command != ProjectCommand::Build) {
+        std::cerr << "gti: --time-trace is supported by gti build only\n";
+        return ArgumentResult::ExitFailure;
+      }
+      if (++index >= argc || std::string_view(argv[index]).starts_with("--")) {
+        std::cerr << "gti: missing path after --time-trace\n";
+        return ArgumentResult::ExitFailure;
+      }
+      if (options.timeTrace) {
+        std::cerr << "gti: --time-trace may be specified only once\n";
+        return ArgumentResult::ExitFailure;
+      }
+      options.timeTrace = std::filesystem::path(argv[index]);
+      if (options.timeTrace->extension() != ".json") {
+        std::cerr << "gti: --time-trace requires a .json file\n";
+        return ArgumentResult::ExitFailure;
+      }
+      std::error_code pathError;
+      const auto destination =
+          std::filesystem::symlink_status(*options.timeTrace, pathError);
+      if ((pathError && pathError != std::errc::no_such_file_or_directory) ||
+          std::filesystem::exists(destination)) {
+        std::cerr << "gti: --time-trace destination already exists or cannot "
+                     "be inspected\n";
+        return ArgumentResult::ExitFailure;
+      }
+      continue;
+    }
     if (argument == "--emit-mir") {
       if (options.command != ProjectCommand::Build) {
         std::cerr << "gti: --emit-mir is not supported by gti "
@@ -1801,6 +1838,18 @@ ArgumentResult parseProjectArguments(int argc, char *argv[],
     std::cerr << "gti: --all and --emit-mir cannot be used together\n";
     return ArgumentResult::ExitFailure;
   }
+  if (options.buildAll && options.timeTrace) {
+    std::cerr << "gti: --time-trace requires a single target; select one "
+                 "without --all\n";
+    return ArgumentResult::ExitFailure;
+  }
+  if (options.timeTrace && options.buildReport &&
+      lang::driver::artifactPathsAlias(*options.timeTrace,
+                                       *options.buildReport)) {
+    std::cerr
+        << "gti: --time-trace and --build-report must use different paths\n";
+    return ArgumentResult::ExitFailure;
+  }
   if (options.buildReport && options.emitMir) {
     std::cerr << "gti: --build-report requires an executable build\n";
     return ArgumentResult::ExitFailure;
@@ -1905,8 +1954,13 @@ ArgumentResult parseRegistryArguments(int argc, char *argv[],
       printUsage(std::cout);
       return ArgumentResult::ExitSuccess;
     }
-    if (publish && argument == "--public") {
-      options.publicVisibility = true;
+    if (publish && (argument == "--public" || argument == "--private")) {
+      const bool visible = argument == "--public";
+      if (options.publicVisibility && *options.publicVisibility != visible) {
+        std::cerr << "gti: --public and --private cannot be combined.\n";
+        return ArgumentResult::ExitFailure;
+      }
+      options.publicVisibility = visible;
       continue;
     }
     if (publish && argument == "--yes") {
@@ -3396,6 +3450,7 @@ int buildProjectPlan(
     lang::driver::CompiledLibrarySnapshots *selectedLibraries = nullptr,
     lang::driver::ProjectLibrarySnapshot *capturedLibrary = nullptr,
     std::filesystem::path *unsupportedLibrary = nullptr) {
+  const lang::PhaseTimeScope buildTime("gti-build-target", plan.targetName());
   lang::driver::CompiledLibrarySnapshots localLibraries;
   auto &libraries = selectedLibraries ? *selectedLibraries : localLibraries;
   if (options.useCache)
@@ -3977,7 +4032,8 @@ bool searchedByPath(const std::filesystem::path &directory) {
 int runProjectAttempt(
     const ProjectOptions &options, const char *driver,
     const std::vector<std::filesystem::path> &sourceOnlyLibraries,
-    std::filesystem::path &unsupportedLibrary) {
+    std::filesystem::path &unsupportedLibrary,
+    bool *traceDestinationSafe = nullptr) {
   const std::optional<std::filesystem::path> currentDirectory =
       projectDirectory(options);
   if (!currentDirectory) {
@@ -4004,21 +4060,36 @@ int runProjectAttempt(
   if (!selection.target) {
     return selection.failure;
   }
-  lang::driver::ProjectResolutionResult resolution =
-      lang::driver::resolveProjectBuild(lang::driver::ProjectBuildRequest(
-          *currentDirectory, options.target, options.profile, *selection.target,
-          std::move(overrides), options.package,
-          {.requireLock = true,
-           .allowAcquisition =
-               !(options.offline || options.locked || options.noBuild)},
-          lang::driver::RuntimeProfile::Hosted, projectToolchainPolicy(options),
-          {.cCompiler = options.cc.has_value()}));
+  lang::driver::ProjectResolutionResult resolution = [&] {
+    const lang::PhaseTimeScope graphTime("gti-build-project-resolution");
+    return lang::driver::resolveProjectBuild(lang::driver::ProjectBuildRequest(
+        *currentDirectory, options.target, options.profile, *selection.target,
+        std::move(overrides), options.package,
+        {.requireLock = true,
+         .allowAcquisition =
+             !(options.offline || options.locked || options.noBuild)},
+        lang::driver::RuntimeProfile::Hosted, projectToolchainPolicy(options),
+        {.cCompiler = options.cc.has_value()}));
+  }();
   if (!resolution.succeeded()) {
     reportDiagnostics(resolution.diagnostics, resolution.sources);
     return exitCode(ExitStatus::Compilation);
   }
 
   const lang::driver::ProjectBuildPlan &plan = *resolution.plan;
+  if (options.timeTrace &&
+      (lang::driver::artifactPathsAlias(*options.timeTrace, plan.entry()) ||
+       lang::driver::artifactPathsAlias(*options.timeTrace,
+                                        plan.manifestPath()) ||
+       lang::driver::artifactPathsAlias(*options.timeTrace, plan.output()) ||
+       lang::driver::artifactPathsAlias(*options.timeTrace,
+                                        plan.generatedSource()))) {
+    if (traceDestinationSafe)
+      *traceDestinationSafe = false;
+    std::cerr
+        << "gti: --time-trace must not overwrite a project input or output\n";
+    return exitCode(ExitStatus::Usage);
+  }
   if (options.bundleMacos &&
       (plan.target().os != "macos" || lang::TargetInfo::host().os != "macos" ||
        !plan.macosBundle() ||
@@ -4255,7 +4326,7 @@ int runProjectAttempt(
   return exitCode(ExitStatus::Success);
 }
 
-// One line of per-body work for the whole command; see gti/work_census.h.
+// Per-body work for the whole command; see gti/work_census.h.
 // A cache hit reports zeros, which is the evidence that nothing was rebuilt.
 struct WorkCensusReport {
   explicit WorkCensusReport(bool verbose) : enabled(verbose) {
@@ -4293,10 +4364,44 @@ struct WorkCensusReport {
               << " sessionHits=" << work[WorkKind::InstanceSessionHits]
               << " demandFallbacks=" << work[WorkKind::InstanceDemandFallbacks]
               << "\n";
+    const auto programs = lang::workBreakdown();
+    using lang::WorkCategory;
+    const auto report = [&](const char *name, WorkCategory category) {
+      const auto &counts = programs[category];
+      std::cerr << "gti: work: " << name;
+      if (category != WorkCategory::Application)
+        std::cerr << " attempts=" << counts[WorkKind::PreparationAttempt]
+                  << " prepared=" << counts[WorkKind::Prepared]
+                  << " executions=" << counts[WorkKind::Execution]
+                  << " replays=" << counts[WorkKind::Replay] << " prepareUs="
+                  << counts[WorkKind::PrepareNanoseconds] / 1000
+                  << " executeUs="
+                  << counts[WorkKind::ExecuteNanoseconds] / 1000
+                  << " replayUs=" << counts[WorkKind::ReplayNanoseconds] / 1000;
+      if (category == WorkCategory::Macro)
+        std::cerr << " memoryHits=" << counts[WorkKind::MemoryHits]
+                  << " proofHits=" << counts[WorkKind::ProofHits]
+                  << " proofUs=" << counts[WorkKind::ProofNanoseconds] / 1000
+                  << " plans=" << counts[WorkKind::NativePlans]
+                  << " planUs=" << counts[WorkKind::PlanNanoseconds] / 1000
+                  << " images=" << counts[WorkKind::NativeImages]
+                  << " imageUs=" << counts[WorkKind::ImageNanoseconds] / 1000;
+      std::cerr << " analysed=" << counts[WorkKind::SemanticFunctionBody]
+                << " generic=" << counts[WorkKind::SemanticFunctionInstance]
+                << " hir=" << counts[WorkKind::HirFunction]
+                << " mir=" << counts[WorkKind::MirBody]
+                << " passes=" << counts[WorkKind::MirProgramRound]
+                << " checked=" << counts[WorkKind::MirBodyVerification] << "\n";
+    };
+    report("macro", WorkCategory::Macro);
+    report("constant", WorkCategory::Constant);
+    report("application", WorkCategory::Application);
   }
 };
 
-int runProject(const ProjectOptions &options, const char *driver) {
+int runProject(const ProjectOptions &options, const char *driver,
+               bool *traceDestinationSafe = nullptr) {
+  const lang::PhaseTimeScope projectTime("gti-build-project");
   const WorkCensusReport workReport{options.verbose};
   lang::BackgroundRelease::start();
   struct StopBackgroundRelease {
@@ -4306,8 +4411,8 @@ int runProject(const ProjectOptions &options, const char *driver) {
   std::vector<std::filesystem::path> sourceOnlyLibraries;
   while (true) {
     std::filesystem::path unsupported;
-    const int status =
-        runProjectAttempt(options, driver, sourceOnlyLibraries, unsupported);
+    const int status = runProjectAttempt(options, driver, sourceOnlyLibraries,
+                                         unsupported, traceDestinationSafe);
     if (unsupported.empty())
       return status;
     if (std::find(sourceOnlyLibraries.begin(), sourceOnlyLibraries.end(),
@@ -5460,6 +5565,7 @@ int runDocumentation(int argc, char *argv[]) {
 } // namespace
 
 int main(int argc, char *argv[]) {
+  const auto processStart = std::chrono::steady_clock::now();
   if (auto status = lang::driver::worker::configure(argc, argv))
     return *status;
   lang::cli::startCompilerHeap();
@@ -5526,6 +5632,82 @@ int main(int argc, char *argv[]) {
     }
     if (options.buildAll) {
       return runProjectBuildAll(options, argv[0]);
+    }
+    if (options.timeTrace) {
+      if (!lang::timeTraceAvailable()) {
+        std::cerr << "gti: --time-trace requires LLVM support libraries\n";
+        return exitCode(ExitStatus::Usage);
+      }
+      const auto buildStart = std::chrono::steady_clock::now();
+      lang::beginTimeTrace("gti build");
+      bool traceDestinationSafe = true;
+      const int status = runProject(options, argv[0], &traceDestinationSafe);
+      const auto buildEnd = std::chrono::steady_clock::now();
+      bool traceWritten = true;
+      if (!traceDestinationSafe) {
+        lang::discardTimeTrace();
+        traceWritten = false;
+      } else {
+        // LLVM writes by path. Stage in the destination directory, then use
+        // an exclusive hard link so a file created during the build cannot be
+        // replaced by the trace (including a dangling symlink).
+        std::filesystem::path parent = options.timeTrace->parent_path();
+        if (parent.empty())
+          parent = ".";
+        std::filesystem::path staged;
+#if defined(__unix__) || defined(__APPLE__)
+        std::string pattern = (parent / ".gti-time-trace-XXXXXX").string();
+        std::vector<char> name(pattern.begin(), pattern.end());
+        name.push_back('\0');
+        const int descriptor = mkstemp(name.data());
+        if (descriptor >= 0) {
+          close(descriptor);
+          staged = name.data();
+        }
+#else
+        staged = lang::driver::stagedArtifactPath(*options.timeTrace);
+#endif
+        if (staged.empty()) {
+          lang::discardTimeTrace();
+          traceWritten = false;
+        } else {
+          traceWritten = lang::endTimeTrace(staged.string());
+          std::error_code publishError;
+          if (traceWritten)
+            std::filesystem::create_hard_link(staged, *options.timeTrace,
+                                              publishError);
+          std::error_code cleanupError;
+          std::filesystem::remove(staged, cleanupError);
+          traceWritten = traceWritten && !publishError && !cleanupError;
+        }
+        if (!traceWritten)
+          std::cerr << "gti: failed to publish time trace to '"
+                    << options.timeTrace->string()
+                    << "' (destination may already exist)\n";
+      }
+      const auto micros = [](auto duration) {
+        return std::chrono::duration_cast<std::chrono::microseconds>(duration)
+            .count();
+      };
+      std::cerr << "gti: build timing startup_us="
+                << micros(buildStart - processStart)
+                << " build_us=" << micros(buildEnd - buildStart);
+#if defined(__unix__) || defined(__APPLE__)
+      struct rusage usage{};
+      if (getrusage(RUSAGE_SELF, &usage) == 0) {
+#if defined(__APPLE__)
+        constexpr unsigned long long rssUnit = 1;
+#else
+        constexpr unsigned long long rssUnit = 1024;
+#endif
+        std::cerr << " peak_rss_bytes="
+                  << static_cast<unsigned long long>(usage.ru_maxrss) * rssUnit;
+      }
+#endif
+      std::cerr << '\n';
+      return !traceWritten && status == exitCode(ExitStatus::Success)
+                 ? exitCode(ExitStatus::Io)
+                 : status;
     }
     return runProject(options, argv[0]);
   }
@@ -5664,7 +5846,8 @@ int main(int argc, char *argv[]) {
                   options.alias)
             : lang::driver::publishRegistryPackage(
                   *directory, options.registry, options.package, options.dryRun,
-                  options.tags, options.publisher, options.publicVisibility,
+                  options.tags, options.publisher,
+                  options.publicVisibility.value_or(true),
                   [&](std::string_view preview) {
                     std::cerr << preview;
                     if (options.yes)

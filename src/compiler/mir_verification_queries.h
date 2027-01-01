@@ -14,6 +14,55 @@
 
 namespace lang::mir_detail {
 
+// A ramp retains typed input occurrences, not one uniform access for all
+// references nested inside an object. Parameter indices are zero-based;
+// receiver is a separate occurrence. ValueDependencies transfers the value's
+// complete dependency set, preserving each nested loan's original access.
+struct AsyncTaskInput {
+  enum class Source { Receiver, Parameter };
+  enum class Retention { Reference, ValueDependencies };
+  Source source = Source::Parameter;
+  std::size_t parameter = 0; // Only meaningful for Parameter.
+  SemanticType type = SemanticType::Unknown;
+  Retention retention = Retention::ValueDependencies;
+  std::optional<AccessMode> access; // Exactly for Reference.
+  friend bool operator==(const AsyncTaskInput &,
+                         const AsyncTaskInput &) = default;
+};
+
+// Derives inputs from concrete types, independently of returnBorrow* metadata.
+// nullopt is incomplete or unsupported concrete type evidence; an empty vector
+// means no eligible parameter under the verifier rule.
+[[nodiscard]] std::optional<std::vector<AsyncTaskInput>>
+asyncTaskRetainedParameters(const MirProgram &program,
+                            const std::vector<SemanticType> &parameters);
+
+struct AsyncTaskContract {
+  MirBodyAddress callee;
+  SemanticType taskType = SemanticType::Unknown;
+  SemanticType resultType = SemanticType::Unknown;
+  std::vector<AsyncTaskInput> inputs; // Receiver first, then parameter order.
+  friend bool operator==(const AsyncTaskContract &,
+                         const AsyncTaskContract &) = default;
+};
+
+// Requires canonical program identity/shape (excluding recorded borrow
+// summaries). Recursive/opaque type shapes and consuming receivers currently
+// refuse. Type validation memoizes completed shapes and refuses at 4096 visits
+// or depth 64; exceeding these observation bounds never yields partial
+// evidence. A description of the direct ramp's retention obligation, NOT
+// evidence that its resume body, frame, cleanup, or recorded return-borrow
+// summary is valid. A consumer must also verify those facts. No concrete
+// call-site operands or region-slot numbers are inferred here. Task-only
+// retention does not describe the dependencies of the eventual result, which
+// need their own body proof.
+[[nodiscard]] std::optional<AsyncTaskContract>
+describeAsyncTaskContract(const MirProgram &program,
+                          const MirFunctionInstance &function);
+[[nodiscard]] std::optional<AsyncTaskContract>
+describeAsyncTaskContract(const MirProgram &program,
+                          const MirLambdaInstance &lambda);
+
 // Every reachable normal return copies the whole value behind one shared
 // reference formal. This proves contents forwarding, not a borrow of the
 // formal's referent storage. Unknown or mixed return shapes have no proof.
@@ -279,6 +328,12 @@ returnOriginFormal(std::span<const SemanticType> parameterTypes,
                                    std::size_t parameter,
                                    std::span<const BorrowedFieldOrigin> fields);
 
+// Text that a call copies out of the one field its contract names, from a
+// parameter or the receiver of this body, or from an object inside of it. The
+// caller owns that text, so the call has no loan here.
+[[nodiscard]] bool callerTextResult(const MirBody &body,
+                                    const MirInstruction &call);
+
 [[nodiscard]] bool functionPointerOperation(const MirProgram &program,
                                             const MirInstruction &instruction);
 // Unsafe raw text assertions retain a checked witness without assigning
@@ -326,6 +381,12 @@ byValueFormalStoredFieldAlias(const MirBody &body, const MirLoan &alias);
 [[nodiscard]] bool
 referenceParameterReturnPublication(const MirBody &body, const MirBlock &block,
                                     const MirInstruction &instruction);
+
+// Prove the runtime address separately from the result lifetime authority.
+[[nodiscard]] bool storedMemberReturnAddress(const MirBody &body,
+                                             const MirBlock &block,
+                                             const MirInstruction &instruction,
+                                             const MirLoan &retained);
 
 // Recognize the exact, single-use signed-minimum literal schedule shared by
 // native emission and constant execution. Ordinary runtime negation is not

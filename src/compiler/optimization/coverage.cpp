@@ -66,8 +66,6 @@ MirOptimizationCoverage optimizationCoverage(MirInstructionKind kind) {
   case MirInstructionKind::EnsureThreadLocal:
   case MirInstructionKind::DrainThreadLocals:
   case MirInstructionKind::BeginThreadLocals:
-  case MirInstructionKind::CleanupProgramStorage:
-  case MirInstructionKind::RetireProgramStorage:
     return barrier("exact body effects; no contextual range transfer");
   case MirInstructionKind::AsyncCurrentWaker:
     return barrier("async frame identity; frame lowering owns the body");

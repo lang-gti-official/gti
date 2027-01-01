@@ -408,6 +408,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
                                        return false;
                                      },
                                  .inputs = &fileInputs};
+    std::optional<std::unordered_set<SourceUnitId>> producerUnits;
     for (std::size_t i = 0; i < request.types.size(); ++i) {
       const auto kind = static_cast<CompilerTypeKind>(
           static_cast<std::size_t>(CompilerTypeKind::SyntaxTokens) + i);
@@ -420,7 +421,23 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         reject("The trusted syntax capability declarations are unavailable.");
         return true;
       }
-      request.types[i] = openClassType(found->second);
+      const auto type = openClassType(found->second);
+      if (kind >= CompilerTypeKind::MacroPackage && sourceGraph &&
+          sourceGraph->findUnit(function->sourceUnit)) {
+        // Optional file handles from an unrelated caller cannot occur in
+        // the producer. Keep any reachable service, including transitive
+        // private imports and implementation partners. Unknown ownership
+        // leaves the original type in place.
+        if (const auto *info = semanticModel.findClassType(type.classId);
+            info && sourceGraph->findUnit(info->sourceUnit)) {
+          if (!producerUnits)
+            producerUnits =
+                sourceGraph->proceduralDependencies(function->sourceUnit);
+          if (!producerUnits->contains(info->sourceUnit))
+            continue;
+        }
+      }
+      request.types[i] = type;
     }
     // Identity is conservative: exact text/origins, incoming hygiene, lexical
     // declarations and generic substitutions. The immutable analysis itself
@@ -542,10 +559,13 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         : proceduralVerificationCache
             ? proceduralVerificationCache->stagedDependencies
             : nullptr;
-    const bool reusable = allowReplay && !proceduralWork->stagingDepth &&
-                          !definition.name().generated &&
-                          !definition.name().expansion &&
-                          (!effects || effects->invalidInstances.empty());
+    // Program ownership survives even when every invocation must run.
+    // It provides no syntax and cannot satisfy an expansion lookup.
+    const bool programEligible =
+        reuseConstantEvaluations && !proceduralWork->stagingDepth &&
+        !definition.name().generated && !definition.name().expansion &&
+        (!effects || effects->invalidInstances.empty());
+    const bool reusable = programEligible && allowReplay;
     // Only an outermost invocation (depth 1) with a budget of its own (no
     // stagingDepth) looks in a table of an earlier build or of a package, or
     // adds to one. An inner invocation shares its outer one's step budget; it
@@ -660,7 +680,8 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     std::optional<ProducedExpansion> produced;
     std::optional<SealedSyntaxExpression> sealed;
     std::string programKey;
-    if (independent && cache->fixedForProgram(function->sourceUnit) &&
+    if (programEligible && !packaged && cache &&
+        cache->fixedForProgram(function->sourceUnit) &&
         !requestSession.layoutAssertionWork && proceduralVerificationCache &&
         proceduralVerificationCache->stagedDependencies == cache) {
       programKey = StagedDependencyCache::programPrefix +
@@ -672,6 +693,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         cache->retain(programKey, cache->find(programKey));
     }
     if (reused) {
+      const StagedWorkScope replayWork(true, StagedWorkPhase::Replay);
       if (std::getenv("GTI_TRACE_MACRO_UNITS"))
         std::fprintf(stderr, "macro-replay\n");
       if (workMetrics)
@@ -787,6 +809,16 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       // Rebuild the root HIR and verify restored MIR before admitting a unit.
       const auto previous =
           programKey.empty() ? std::string_view{} : cache->find(programKey);
+      // The program reference may already name the package's own row.
+      // Preserve that storage decision on edit. It conveys no permission
+      // to execute the row: only a verified unit can serve the invocation.
+      if (!previous.empty() && proceduralVerificationCache) {
+        const auto *store = proceduralVerificationCache->stagedMacroStore();
+        auto ref = mir_detail::StagedProgramCodec::invocation(previous);
+        if (store && ref && ref->root == 1 &&
+            store->containsPackageProgram(ref->key))
+          request.programReference = previous;
+      }
       {
         if (deferred && !complete())
           return true;
@@ -878,6 +910,12 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           fitsLocally(retainedBytes))
         produced->localWarnings.assign(diagnostics.begin() + warningsBefore,
                                        diagnostics.end());
+    }
+    if (fileInputs.snapshot) {
+      const auto *owner = sourceGraph->findUnit(currentSourceUnit);
+      fileInputs.snapshot->record(
+          reused ? reused->observations : fileInputs.observations,
+          owner ? owner->path.generic_string() : std::string{});
     }
     const auto expression = sealed->expression;
     proceduralActive.back().expression = expression;
@@ -1448,15 +1486,8 @@ auto SemanticVisitor::Impl::makeMacroProbe(const Call &call)
     probe.requestSession.programConcreteEffects =
         std::make_shared<ProgramConcreteEffectState>(
             *requestSession.programConcreteEffects);
-  if (const auto &queries = requestSession.completeReturnQueries) {
-    auto fork = std::make_shared<CompleteReturnQueryState>();
-    fork->depth = queries->depth;
-    fork->discovered = queries->discovered;
-    fork->completed = queries->completed;
-    for (const auto &[key, entry] : queries->entries)
-      fork->entries.emplace(key, std::make_shared<CompleteReturnQuery>(*entry));
-    probe.requestSession.completeReturnQueries = std::move(fork);
-  }
+  if (const auto &queries = requestSession.completeReturnQueries)
+    probe.requestSession.completeReturnQueries = queries->fork();
   if (const auto &queries = requestSession.rawResultQueries) {
     auto fork = std::make_shared<RawResultQueryState>();
     fork->depth = queries->depth;

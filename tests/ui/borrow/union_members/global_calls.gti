@@ -1,0 +1,28 @@
+// A call that writes one member of a global union conflicts with a borrow of another.
+//@ check-fail
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+mut Number number{};
+void change() {
+  unsafe {
+    number.bits = 2u32;
+  }
+}
+int called() {
+  unsafe {
+    int& whole = number.whole;
+    change(); //~ ERROR GTI-S2045
+    return whole;
+  }
+}
+int read_after_change(int& whole) {
+  change();
+  return whole;
+}
+int passed() {
+  unsafe {
+    return read_after_change(number.whole); //~ ERROR GTI-S2045
+  }
+}

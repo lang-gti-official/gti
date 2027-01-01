@@ -278,12 +278,55 @@ root = "main.gti"
         assert "Locked codegen@0.1.1" in run(env, app, "fetch")
         assert "hello from the registry?" in run(env, app, "run")
 
-        # Registry metadata has nowhere to record build dependencies yet.
+        # Publish a library whose build program imports a registry helper.
+        (app / "src").mkdir()
+        # Registry sources are immutable. Exercise the helper without writing
+        # the generated module into the downloaded package.
+        (app / "build.gti").write_text(
+            'import codegen;\nimport std.string;\n'
+            'int main() { auto generated = codegen::greeting_module("ok"); '
+            'return generated.empty() ? 1 : 0; }\n')
+        (app / "src/lib.gti").write_text(
+            'export module main;\nexport int message() { return 42; }\n')
+        path = app / "gti.toml"
+        path.write_text(path.read_text().split("[targets.app]")[0] +
+                        '[modules]\nmain = "src/lib.gti"\n')
         subprocess.run(["git", "init", "-q"], cwd=app, check=True)
-        subprocess.run(["git", "add", "gti.toml", "build.gti", "main.gti"],
-                       cwd=app, check=True)
-        run(env, app, "publish", "--dry-run",
-            expect="cannot declare [build-dependencies]")
+        subprocess.run(["git", "add", "gti.toml", "build.gti", "src"], cwd=app, check=True)
+        valid = path.read_text()
+        path.write_text(valid.replace('source = "build.gti"', 'command = ["echo"]'))
+        run(env, app, "publish", "--publisher", "acme", "--dry-run", expect="Only a GTI build program")
+        path.write_text(valid)
+        run(env, app, "publish", "--publisher", "acme", "--dry-run")
+        run(env, app, "package", "--output", "app.gtipkg")
+        run(env, app, "package", "verify", "app.gtipkg")
+        run(env, app, "publish")
+        release = registry.files["app", "0.1.0"]
+        assert b"[build-dependencies.codegen]" in release["package.toml"]
+        consumer = ROOT / "consumer"
+        consumer.mkdir()
+        manifest = consumer / "gti.toml"
+        manifest.write_text('manifest-version = 1\n[package]\nname = "consumer"\nversion = "1.0.0"\n'
+                            '[dependencies]\napp = "=0.1.0"\n[targets.consumer]\n'
+                            'kind = "executable"\nroot = "main.gti"\n')
+        source = consumer / "main.gti"
+        source.write_text('import app;\nint main() { std::println(message()); return 0; }\n')
+        run(env, consumer, "fetch")
+        assert "official:codegen@0.1.1" in (consumer / "gti.lock").read_text()
+        run(env, consumer, "build", expect="GTI-B2002")
+        manifest.write_text(manifest.read_text()+'[build]\nallow-build-scripts = ["app@0.1.0"]\n')
+        registry.reads.clear()
+        run(env, consumer, "fetch", "--locked", "--offline")
+        assert "42" in run(env, consumer, "run", "--offline", "--locked")
+        assert not registry.reads
+        source.write_text('import codegen;\nint main() { return 0; }\n')
+        run(env, consumer, "build", expect="GTI-I0012")
+        # Moving a build edge into ordinary metadata must not grant access.
+        release["package.toml"] = release["package.toml"].replace(
+            b"[build-dependencies.codegen]", b"[dependencies.codegen]")
+        (consumer / "gti.lock").unlink()
+        run(dict(env, GTI_PACKAGE_CACHE=str(ROOT / "altered")), consumer, "fetch",
+            expect="Archive dependencies differ")
         check_tags(env, registry)
 
 

@@ -70,7 +70,7 @@ struct ProducerEvidence {
   std::unordered_map<SymbolId, const SymbolRecord *> concrete;
   std::map<ReceiptSpace, std::unordered_map<std::size_t, std::size_t>> numbers;
   std::vector<SourceUnitId> sources;
-  llvm::BLAKE3 hash;
+  llvm::BLAKE3 hash, plan;
   ProducerEvidence(const SemanticModel &model, const HirProgram &hir)
       : model(model) {
     for (const auto &s : hir.instanceSymbols())
@@ -151,6 +151,16 @@ public:
     write(it->second);
     if (!first)
       return;
+
+    // The portable identity renumbers these. A detached host plan stores
+    // the original symbol and type numbers. Bind each first-use ordinal to
+    // its original number, in traversal order (including per-body resets).
+    // Other IDs are already exact in the portable stream.
+    std::array<uint8_t, 9> binding{};
+    binding[0] = static_cast<uint8_t>(space);
+    for (unsigned i = 0; i != 8; ++i)
+      binding[1 + i] = static_cast<uint8_t>(uint64_t(id) >> (8 * i));
+    producer->plan.update(binding);
 
     const auto &model = producer->model;
     auto declaration = [&](const auto *info) {
@@ -992,10 +1002,16 @@ struct StagedProgramIdentity {
       throw std::logic_error("Incomplete verified macro identity");
     w.flushProducer();
     static constexpr char digits[] = "0123456789abcdef";
-    for (auto byte : evidence.hash.final()) {
-      unit.identity.push_back(digits[byte >> 4]);
-      unit.identity.push_back(digits[byte & 15]);
-    }
+    const auto append = [&](std::string &out, const auto &digest) {
+      for (auto byte : digest) {
+        out.push_back(digits[byte >> 4]);
+        out.push_back(digits[byte & 15]);
+      }
+    };
+    const auto producer = evidence.hash.final();
+    append(unit.identity, producer);
+    evidence.plan.update(producer);
+    append(unit.planBinding, evidence.plan.final());
   }
 
   static std::string input(const HirProgram &hir,
@@ -1034,6 +1050,98 @@ std::string stagedSourceKey(const SourceUnit &unit, std::string_view text) {
   writer.maxBytes = 48 * 1024 * 1024;
   writer.fields(unit.path.string(), text, *unit.tokens);
   return writer.finish('U');
+}
+
+// Keep every signature, delimiter, helper and parser input. Only the
+// interior of a different procedural body can be dropped. Each segment
+// owns its exact spelling and relative token positions. Its absolute base
+// is reconstructed from the live declaration boundaries on a proof hit.
+// Parse recovery, projected syntax and incomplete lexical evidence fall
+// back to the same whole-source digest used for ordinary imports.
+void stagedMacroDefinitions(SourceUnit &unit, std::string_view text,
+                            const std::vector<Token> &tokens,
+                            const StmtList &declarations) {
+  const auto path = unit.path.string();
+  BodyKeyWriter outline;
+  outline.fields(path);
+  auto bodies = std::make_shared<SourceUnit::MacroDefinitions>();
+  std::size_t cursor = 0, index = 0, omitted = 0;
+  int baseLine = 0;
+  auto emit = [&](BodyKeyWriter &writer, std::size_t end, bool last = false) {
+    writer.fields(text.substr(cursor, end - cursor));
+    while (index < tokens.size() && (last || tokens[index].position < end)) {
+      Token token = tokens[index++];
+      if (token.position < cursor || token.line < baseLine)
+        return false;
+      token.position -= cursor;
+      token.line -= baseLine;
+      writer.fields(true, token);
+    }
+    writer.fields(false);
+    cursor = end;
+    if (index)
+      baseLine = tokens[index - 1].line;
+    return true;
+  };
+  for (const auto &token : tokens)
+    if (token.generated || token.expansion || token.completion ||
+        token.source != path || token.position > text.size())
+      return;
+  // Keep lexical order through nested and reopened namespaces. The
+  // namespace declarations and all their export markers remain in the
+  // shared segments; only disjoint procedure interiors are separated.
+  const auto collect = [&](auto &visit, const StmtList &group) -> bool {
+    for (const auto &item : group) {
+      if (const auto *space = stmtAs<NamespaceDecl>(item.get())) {
+        if (!visit(visit, space->declarations()))
+          return false;
+        continue;
+      }
+      const auto *fn = stmtAs<FunctionDecl>(item.get());
+      if (!fn || !fn->isProceduralMacro() || !fn->body() ||
+          !fn->body()->extent())
+        continue;
+      const auto &span = *fn->body()->extent();
+      const auto at = fn->name().position;
+      if (span.source != path || fn->name().source != path || at < cursor ||
+          span.start <= at || span.end > text.size() ||
+          span.end <= span.start + 1 || text[span.start] != '{' ||
+          text[span.end - 1] != '}')
+        return false;
+      if (!emit(outline, span.start + 1) || !index ||
+          tokens[index - 1].kind != TokenKind::LEFT_BRACE ||
+          tokens[index - 1].position != span.start)
+        return false;
+      BodyKeyWriter body;
+      const int firstLine = baseLine;
+      if (!emit(body, span.end - 1) || index == tokens.size() ||
+          tokens[index].line < firstLine ||
+          tokens[index].kind != TokenKind::RIGHT_BRACE ||
+          tokens[index].position != span.end - 1)
+        return false;
+      // The next segment starts at the closing brace, including when the
+      // previous body ends with comments or whitespace on several lines.
+      baseLine = tokens[index].line;
+      SourceUnit::MacroDefinition row{body.finish('B'), at - omitted,
+                                      span.start + 1, span.end - 1,
+                                      baseLine - firstLine};
+      outline.fields(row.name, row.begin - omitted);
+      omitted += row.end - row.begin;
+      if (row.key.empty() || !bodies->emplace(at, std::move(row)).second)
+        return false;
+    }
+    return true;
+  };
+  if (!collect(collect, declarations))
+    return;
+  if (bodies->size() < 2 || !emit(outline, text.size(), true))
+    return;
+  const auto shared = outline.finish('D');
+  if (shared.empty())
+    return;
+  for (auto &[_, row] : *bodies)
+    row.key += shared;
+  unit.stagedMacroDefinitions = std::move(bodies);
 }
 
 std::string stagedInputKey(const HirProgram &hir,
@@ -1149,7 +1257,7 @@ functionLoanVerificationKey(std::string_view structuralKey, const MirBody &body,
                             const FunctionReceiptIdentities *identities) {
   BodyKeyWriter writer;
   writer.identities = identities;
-  writer.fields(std::string_view("mir-loan-query-inputs-v1"), structuralKey,
+  writer.fields(std::string_view("mir-loan-query-inputs-v2"), structuralKey,
                 carried);
   if (!writer.complete)
     return {};
@@ -1167,6 +1275,13 @@ functionLoanVerificationKey(std::string_view structuralKey, const MirBody &body,
     for (const auto &[target, held] : stores)
       if (target.kind == MirPlaceRootKind::Symbol && held && !held->empty())
         writer.write(isStaticTextSymbol(program, target.identity));
+  // The members of a union are one storage: paths that part there overlap.
+  const auto unionMembers =
+      program ? mirUnionMembers(*program) : std::unordered_set<SymbolId>{};
+  for (const auto &place : body.places)
+    for (const auto &part : place.projections)
+      if (part.kind == MirProjectionKind::Field)
+        writer.write(unionMembers.contains(part.field));
   // Whether a returned value may carry borrows its type does not name.
   writer.write(program && opaqueBorrowResult(*program, body.returnType));
   return writer.finish(loanReceiptTag);

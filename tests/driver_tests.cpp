@@ -1,4 +1,5 @@
 #include "../src/driver/build_source_identity.h"
+#include "../src/driver/module_discovery.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/build.h"
 #include "gti/driver/build_report.h"
@@ -2535,6 +2536,45 @@ void testWholeProgramBuildCache(const std::filesystem::path &testExecutable) {
          "with its reason instead of guessing a key");
 }
 
+void testModuleDiscoveryBoundaryWork() {
+  TemporaryDirectory temporary;
+  const auto root = std::filesystem::canonical(temporary.root());
+  const auto src = root / "src";
+  const auto modules = src / "modules";
+  std::filesystem::create_directories(modules);
+  for (int index = 0; index < 24; ++index) {
+    std::ofstream(modules / ("item" + std::to_string(index) + ".gti"))
+        << "export module item" << index << ";\n";
+  }
+  lang::driver::detail::ModuleDiscoverySettings settings;
+  settings.roots = {src};
+  settings.explicitRoots = true;
+  const auto discover = [&](lang::driver::detail::ModuleDiscoveryWork &work) {
+    lang::SourceManager sources;
+    std::vector<lang::Diagnostic> diagnostics;
+    auto result = lang::driver::detail::discoverModules(root, settings, sources,
+                                                        diagnostics, &work);
+    expect(diagnostics.empty(), "module discovery should accept source tree");
+    return result;
+  };
+  lang::driver::detail::ModuleDiscoveryWork first;
+  expect(discover(first).size() == 24 && first.packageBoundaryProbes == 2,
+         "module discovery should inspect each ancestor manifest once per "
+         "resolution, independent of sibling file count");
+
+  const auto child = modules / "child";
+  std::filesystem::create_directory(child);
+  std::ofstream(child / "item24.gti") << "export module item24;\n";
+  std::ofstream(child / "gti.toml") << "invalid child manifest\n";
+  lang::driver::detail::ModuleDiscoveryWork nested;
+  expect(discover(nested).size() == 24 && nested.packageBoundaryProbes == 3,
+         "a nested package boundary should exclude its sources");
+  std::filesystem::remove(child / "gti.toml");
+  lang::driver::detail::ModuleDiscoveryWork removed;
+  expect(discover(removed).size() == 25 && removed.packageBoundaryProbes == 3,
+         "each new resolution should observe removed package boundaries");
+}
+
 void testNativeDependencyDiscoveryPrimitives() {
   std::string errorMessage;
   const auto parsed = [&](std::string_view contents) {
@@ -3606,6 +3646,7 @@ int main(int argc, char *argv[]) {
   testManagedOutputSafety();
   testWholeProgramBuildCache(std::filesystem::absolute(argv[0]));
   testNativeDependencyDiscoveryPrimitives();
+  testModuleDiscoveryBoundaryWork();
   testNativeLibraryNameResolution();
   testBuildSourceMaterialIdentityProjection();
   testBuildProvenance(std::filesystem::absolute(argv[0]));

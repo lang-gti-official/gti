@@ -3417,8 +3417,10 @@ void retireAllTagMemory(AbstractState &state) {
 // relation. Direct writes to by-value frame storage cannot reach the implicit
 // receiver; a write through a dereference may.
 template <typename Overlaps>
-void retireTagState(const MirBody &body, AbstractState &state,
-                    const MirPlace &written, MirPlaceId destination, bool fresh,
+void retireTagState(const MirBody &body,
+                    const MirPlaceAliasEscapeAnalysis &aliases,
+                    AbstractState &state, const MirPlace &written,
+                    MirPlaceId destination, bool fresh,
                     const Overlaps &overlaps) {
   bool indirect = false;
   bool fieldSeen = false;
@@ -3450,9 +3452,7 @@ void retireTagState(const MirBody &body, AbstractState &state,
     const auto writtenPath = fieldPath(body, root, destination, true);
     if (!writtenPath)
       return true;
-    const auto prefix = std::min(writtenPath->size(), path.size());
-    return std::equal(writtenPath->begin(), writtenPath->begin() + prefix,
-                      path.begin());
+    return aliases.fieldPathsOverlap(*writtenPath, path);
   };
   const auto retireFacts = [&](TagAlternatives &alternatives) {
     for (auto &[variant, facts] : alternatives.facts) {
@@ -3552,11 +3552,8 @@ void invalidatePlaceRoot(const MirBody &body,
                      SemanticType::Reference;
         });
     if (const auto path = fieldPath(body, pointer.place, destination, true);
-        owned && path) {
-      const auto prefix = std::min(path->size(), pointer.field.size());
-      return std::equal(path->begin(), path->begin() + prefix,
-                        pointer.field.begin());
-    }
+        owned && path)
+      return aliases.fieldPathsOverlap(*path, pointer.field);
     return overlaps(pointer.place);
   };
   std::erase_if(state.fieldAddresses, [&](const auto &entry) {
@@ -3660,10 +3657,7 @@ void invalidatePlaceRoot(const MirBody &body,
       return false;
     if (!knownOwnedPath)
       return true;
-    const auto prefix =
-        std::min(receiverPath->size(), entry.second.field.size());
-    return std::equal(receiverPath->begin(), receiverPath->begin() + prefix,
-                      entry.second.field.begin());
+    return aliases.fieldPathsOverlap(*receiverPath, entry.second.field);
   };
   std::erase_if(state.entryRelativeFields, overlapsEntry);
   std::erase_if(state.entryRelativeValues, overlapsEntry);
@@ -3671,12 +3665,8 @@ void invalidatePlaceRoot(const MirBody &body,
     const auto &origin = entry.second;
     if ((origin.root != 0 || fresh) && !overlaps(origin.root))
       return false;
-    if (const auto path = fieldPath(body, origin.root, destination)) {
-      const auto prefix = std::min(path->size(), origin.path.size());
-      return std::equal(path->begin(), path->begin() + prefix,
-                        origin.path.begin());
-    }
-    return true;
+    const auto path = fieldPath(body, origin.root, destination);
+    return !path || aliases.fieldPathsOverlap(*path, origin.path);
   });
   std::erase_if(state.integerPlaces, [&](const auto &entry) {
     if (fresh)
@@ -3711,9 +3701,7 @@ void invalidatePlaceRoot(const MirBody &body,
       continue;
     }
     std::erase_if(iterator->second.integers, [&](const auto &field) {
-      const auto prefix = std::min(path->size(), field.first.size());
-      return std::equal(path->begin(), path->begin() + prefix,
-                        field.first.begin());
+      return aliases.fieldPathsOverlap(*path, field.first);
     });
     iterator->second.elements.reset();
     iterator->second.elementIntegers.clear();
@@ -3723,7 +3711,7 @@ void invalidatePlaceRoot(const MirBody &body,
                 [&](const auto &entry) { return overlaps(entry.second); });
   std::erase_if(state.loadedOrigins,
                 [&](const auto &entry) { return overlaps(entry.second); });
-  retireTagState(body, state, *written, destination, fresh, overlaps);
+  retireTagState(body, aliases, state, *written, destination, fresh, overlaps);
   // Whole-root object invalidation is conservative for indirect aliases.
   // An independently retained typed field identity still denotes its current
   // scalar value after a disjoint owned-field write. Recover only that exact
@@ -8240,9 +8228,9 @@ operandProtectedPlaces(const MirBody &body, const MirOperand &operand) {
   std::vector<MirPlaceId> result;
   const auto retainLoan = [&](MirLoanId id) {
     const auto sources = mirLoanProtectedSources(body, id);
-    if (sources.empty())
+    if (!sources || sources->empty())
       return false;
-    appendUnique(result, sources);
+    appendUnique(result, *sources);
     return true;
   };
   const MirOperand *source = &operand;

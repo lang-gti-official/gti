@@ -1,7 +1,7 @@
 class Guard {
   int value;
 public:
-  Guard(int value) : value(value) {}
+  Guard(int value) : value(value) { std::println(value); }
   ~Guard() { std::println(this.value); }
 };
 

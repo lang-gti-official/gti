@@ -451,6 +451,9 @@ struct SharedCallEffects {
 
 struct AnalysisContext {
   const MirProgram *program = nullptr;
+  // Only the inventory builder can include omitted implementations in the
+  // fact it is about to record and compare against the complete build.
+  bool validatingRetainedSelections = false;
   SharedCallEffects *shared = nullptr;
   std::span<const mir_detail::MirFunctionSummary> predecessors;
   // The same table, read only for settled store targets; worker lanes see it.
@@ -1737,18 +1740,22 @@ static bool computeHoldsNoBorrow(AnalysisContext &context,
           *usesClassInventory = true;
         // Omitted application code may create an implementation this
         // program lacks. Its recorded fact holds only with the inventory.
-        if (const auto *hidden = choices.hiddenOf(record->id)) {
-          if (!usesClassInventory ||
+        const auto *hidden = choices.hiddenOf(record->id);
+        const bool recordedSelection =
+            context.validatingRetainedSelections && hidden && !hidden->empty();
+        if (hidden) {
+          if ((!usesClassInventory && !recordedSelection) ||
               std::ranges::any_of(*hidden, [](const auto &implementation) {
                 return !implementation.second;
               }))
             return false;
-          *usesClassInventory = true;
+          if (usesClassInventory)
+            *usesClassInventory = true;
         }
         if (found == choices.concrete.end()) {
-          // Only a query recording that dependency can use the empty
-          // selection. Still inspect the view's fields, bases and arguments.
-          if (!usesClassInventory || !record->abstract)
+          // A recorded selection can be entirely hidden. A genuinely empty
+          // view still needs a query tracking that class dependency.
+          if (!recordedSelection && (!usesClassInventory || !record->abstract))
             return false;
         } else {
           for (const auto id : found->second)
@@ -2721,6 +2728,15 @@ const SemanticType &withoutReference(const SemanticType &type) {
 }
 
 } // namespace
+bool mirUnloanedView(const MirBody &body, const MirPlace &place,
+                     const MirTemporaryMaterialization &materialization) {
+  return mirJoinedView(place, materialization) ||
+         (materialization && place.type.kind == SemanticType::StringView &&
+          place.traits.containsBorrowedState &&
+          materialization.producer->info.type == place.type &&
+          mir_detail::callerTextResult(body, *materialization.producer));
+}
+
 const MirInstruction *mirClosureOf(const MirBody &body, const MirLoan &loan) {
   for (const auto &block : body.blocks)
     for (const auto &instruction : block.instructions)
@@ -5104,8 +5120,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           instruction.kind == MirInstructionKind::Modify ||
           instruction.kind == MirInstructionKind::EnsureThreadLocal ||
           instruction.kind == MirInstructionKind::DrainThreadLocals ||
-          instruction.kind == MirInstructionKind::BeginThreadLocals ||
-          instruction.kind == MirInstructionKind::RetireProgramStorage) {
+          instruction.kind == MirInstructionKind::BeginThreadLocals) {
         result.complete = false;
         if (!scalarMemoryAccess)
           incompleteEffects();
@@ -8026,8 +8041,10 @@ void MirBodyWorkers::run(
                                             : nullptr};
   std::atomic<std::size_t> next = 0;
   const bool uncounted = UncountedWork::active();
+  const auto workContext = WorkContextScope::capture();
   const auto run = [&](unsigned i) {
     const UncountedWork work(uncounted);
+    const WorkContextScope scopeContext(workContext);
     auto &lane = lanes[i];
     try {
       std::optional<MirCarrierAnalysisScope> scope;
@@ -8141,9 +8158,15 @@ MirCarrierFlow MirCarrierAnalysis::flow(const MirBody &body,
 std::optional<ApplicationInventory>
 applicationInventory(const SemanticModel &model, const SourceGraph &graph,
                      const HirProgram &hir, const MirProgram &program,
-                     const PersistentInstanceIdentities &ids) {
+                     const PersistentInstanceIdentities &ids,
+                     InventoryProof proof) {
   const bool partial = omittedEntry(program);
-  AnalysisContext context{.program = &program};
+  // A concrete implementation may itself contain a shared owner of another
+  // view. The inventory includes that view and its hidden alternatives too.
+  AnalysisContext context{.program = &program,
+                          .validatingRetainedSelections =
+                              partial &&
+                              proof == InventoryProof::MatchedDemandClosure};
   const auto &choices = context.selections();
   if (!choices.complete)
     return std::nullopt;

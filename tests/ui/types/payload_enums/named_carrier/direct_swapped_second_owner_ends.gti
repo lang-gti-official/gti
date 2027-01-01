@@ -1,0 +1,21 @@
+// A swapped enum result cannot outlive its second input supplier.
+//@ check-fail
+struct Pair<lifetime a, lifetime b> {
+ int&<a> first; int&<b> second;
+ Pair(int&<a> x, int&<b> y):first(x),second(y){}
+};
+enum Choice<lifetime a, lifetime b>{none,some(Pair<a,b> value)};
+Choice<b,a> wrap<lifetime a,lifetime b>(int&<a>x,int&<b>y){return Choice<b,a>::some(Pair<b,a>(y,x));}
+int main() {
+ int x = 2;
+ int y = 40;
+ mut auto result = Choice<_, _>::none;
+ {
+  int shortOwner = 7;
+  result = wrap(x, shortOwner);
+ }
+ switch (result) { //~ ERROR GTI-S2017
+ case Choice::none: return 1;
+ case Choice::some(auto& pair): return pair.first + pair.second;
+ }
+}

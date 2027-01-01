@@ -1,0 +1,8 @@
+manifest-version = 1
+[package]
+name = "literal-client"
+version = "1.0.0"
+[dependencies]
+scale = { path = "lib" }
+[limits]
+syntax-tokens = 20

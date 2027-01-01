@@ -3678,18 +3678,7 @@ verifyHirProgramPlans(const SemanticModel &semantics,
         step.kind != semantic.kind || step.role != semantic.role ||
         step.source != semantic.declaration || step.symbol != semantic.symbol ||
         step.dataConstant != semantic.dataConstant ||
-        step.requiresActiveCleanup != semantic.requiresActiveCleanup ||
-        step.nativeRetirement.has_value() !=
-            semantic.requiresNativeRetirement ||
-        step.sourceCleanup.has_value() != semantic.requiresSourceCleanup ||
-        (step.sourceCleanup &&
-         (step.nativeRetirement || semanticBinding == nullptr ||
-          step.sourceCleanup->type != semanticBinding->type ||
-          !step.sourceCleanup->requiresActiveCleanup)) ||
-        (step.nativeRetirement &&
-         (semanticBinding == nullptr ||
-          step.nativeRetirement->type != semanticBinding->type ||
-          !step.nativeRetirement->requiresActiveCleanup))) {
+        step.requiresActiveCleanup != semantic.requiresActiveCleanup) {
       result.errors.emplace_back(
           "program initialization step identity differs from semantics");
     }

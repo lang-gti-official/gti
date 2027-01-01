@@ -1357,8 +1357,8 @@ std::vector<std::shared_ptr<const void>> SemanticModel::madeSyntax() const {
     if (made)
       for (const ConstexprForIteration &iteration : made->iterations)
         add(iteration.block);
-  for (const auto &[syntax, made] : reflectedBodies)
-    add(made);
+  // HIR keeps a reflected body itself when it lowers one. Most are never
+  // lowered, and all of them together are large.
   for (const auto &[syntax, made] : macroExpansions)
     add(made);
   for (const auto &[syntax, made] : macroValueExpansions)
@@ -1367,7 +1367,11 @@ std::vector<std::shared_ptr<const void>> SemanticModel::madeSyntax() const {
     add(made.expression);
   for (const auto &[syntax, made] : lambdas)
     add(made.specialization);
+  for (const auto &[id, made] : lambdaTypeDiscoveries)
+    add(made.specialization);
   for (const auto &[syntax, made] : implicitFieldInitializers)
+    add(made);
+  for (const auto &[field, made] : frozenBaseAnchors)
     add(made);
   for (const auto &made : designatedConstructors)
     add(made);
@@ -2428,6 +2432,7 @@ void SemanticModel::clear() {
   foreignStorage_.clear();
   analyzedFunctionBodies.clear();
   preambleRecoveryLocals.clear();
+  projectedStores_.rows.clear();
   expressions.clear();
   statementFullExpressions.clear();
   constructorFullExpressions.clear();
@@ -3994,8 +3999,9 @@ void SemanticModel::finalizeCallableForwardings() {
   return result;
 }
 
-[[nodiscard]] PlaceRelationResult placeRelation(const PlaceKey &left,
-                                                const PlaceKey &right) {
+[[nodiscard]] PlaceRelationResult
+placeRelation(const PlaceKey &left, const PlaceKey &right,
+              const UnionMemberQuery &unionMember) {
   if (left.domain != right.domain) {
     return {.compatibleDomain = false};
   }
@@ -4018,7 +4024,9 @@ void SemanticModel::finalizeCallableForwardings() {
     if (lhs.kind == PlaceProjectionKind::Field &&
         rhs.kind == PlaceProjectionKind::Field && lhs.field != 0 &&
         rhs.field != 0 && lhs.field != rhs.field) {
-      return {.relation = PlaceRelation::Disjoint};
+      return {.relation = unionMember && unionMember(lhs.field)
+                              ? PlaceRelation::MayAlias
+                              : PlaceRelation::Disjoint};
     }
     if (lhs.kind == PlaceProjectionKind::ConstantIndex &&
         rhs.kind == PlaceProjectionKind::ConstantIndex &&
@@ -4040,9 +4048,9 @@ void SemanticModel::finalizeCallableForwardings() {
                           : PlaceRelation::RightStrictPrefix};
 }
 
-[[nodiscard]] bool placesMayOverlap(const PlaceKey &left,
-                                    const PlaceKey &right) {
-  const PlaceRelationResult relation = placeRelation(left, right);
+[[nodiscard]] bool placesMayOverlap(const PlaceKey &left, const PlaceKey &right,
+                                    const UnionMemberQuery &unionMember) {
+  const PlaceRelationResult relation = placeRelation(left, right, unionMember);
   return !relation.compatibleDomain ||
          relation.relation != PlaceRelation::Disjoint;
 }

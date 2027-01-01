@@ -74,7 +74,9 @@ driver helpers, LLVM pass units, formatter checks) live in `tests/unit/` and
 link into one executable, `gti_unit_tests`, registered once in
 `tests/gti_test.cmake`. A file declares `GTI_UNIT_TEST(name)` cases
 (`tests/unit/unit_test.h`); each case runs in its own child process, and 77
-skips. The cases keep the names of the CTest entries they replaced, so a name
+skips. CTest reserves up to two workers within the configured test budget.
+Each child has its own output pipe, process group and elapsed time limit.
+Direct runs are serial unless given `--jobs N`. The cases keep the names of the CTest entries they replaced, so a name
 below such as `runtime_failure_boundary` or `test_runner` is now
 `gti_unit_tests --test <name>`; `--list` shows them all. Outside that target a
 file's case is its `main`, which is how the installed-library smoke and the
@@ -424,6 +426,20 @@ model covers only the shapes it builds. "No unsafe program accepted" says nothin
 - `own_unrelated`, which has no twin with raw pointers. Its function is wrong for some
   caller and not for this one, so only the verdicts are compared. `python3 scripts/debug/selftest.py` checks
 the tool's own decisions with stand-in compilers and needs no Rust.
+
+## Checking region solutions
+
+The RFC 0021 verifier checks the solver's result independently. Each
+batch assigns up to 64 distinct loans or caller lifetimes to bits. Before
+following a holding, the verifier checks that its region exists and that
+every set bit names a source. Each source can occur in only one batch.
+
+A compressed range of needs, holdings or dismissal scopes must split at a branch or join,
+even when consecutive point numbers connect two blocks. The verifier
+checks incoming paths at the first point of each range, including the
+backward propagation of writable borrows. The tests in
+`tests/unit/region_solver.cpp` also submit incomplete solutions to check
+that the verifier rejects them.
 
 ## Past use-after-free reports
 

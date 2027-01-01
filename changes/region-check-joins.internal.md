@@ -1,0 +1,1 @@
+The experimental borrow checker now rejects incomplete solver results that skip an incoming path at a control-flow join conceal an outgoing branch in a dismissal scope, or misidentify loans and caller lifetimes in a batch.

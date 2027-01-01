@@ -65,10 +65,14 @@ struct ApplicationInventory {
   std::set<std::string> pointerTargets;
   [[nodiscard]] bool covers(const ApplicationInventory &edited) const;
 };
+// Retained selections can contribute to nested inventory facts only after
+// the edited dependency graph proves both executable and diagnostic shapes.
+enum class InventoryProof { Unverified, MatchedDemandClosure };
 [[nodiscard]] std::optional<ApplicationInventory>
 applicationInventory(const SemanticModel &, const SourceGraph &,
                      const HirProgram &, const MirProgram &,
-                     const PersistentInstanceIdentities &);
+                     const PersistentInstanceIdentities &,
+                     InventoryProof = InventoryProof::Unverified);
 
 // What indirect calls and adapters reach without naming it. Callers reach
 // these through a pointer, a native callback or a thread task.
@@ -211,6 +215,7 @@ struct ApplicationBodyIds {
 applicationBodies(const SemanticModel &, const SourceGraph &,
                   const HirProgram &, const MirProgram &,
                   const ApplicationBodyIds *only = nullptr,
-                  const PersistentInstanceIdentities *ids = nullptr);
+                  const PersistentInstanceIdentities *ids = nullptr,
+                  InventoryProof = InventoryProof::Unverified);
 
 } // namespace lang
