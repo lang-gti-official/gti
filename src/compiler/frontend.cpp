@@ -1431,33 +1431,20 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
           }
         }
       }
-      // Follow reborrows of an owned subobject back to its local. A
-      // dereference can instead reach storage supplied by the caller.
-      const bool localSubobject =
-          !origin.ambiguous && origin.root == MirPlaceRootKind::Binding &&
-          !origin.projections.empty() &&
-          std::all_of(origin.projections.begin(), origin.projections.end(),
-                      [](const auto &projection) {
-                        return projection.kind == MirProjectionKind::Field ||
-                               projection.kind == MirProjectionKind::Base;
-                      });
-      if (!localSubobject &&
-          (!place || place->root != MirPlaceRootKind::Binding ||
-           !place->projections.empty()))
-        continue;
-      const auto localId = localSubobject ? origin.binding : place->binding;
-      if (std::find(explained.begin(), explained.end(), localId) !=
-          explained.end())
+      if (place == nullptr || place->root != MirPlaceRootKind::Binding ||
+          !place->projections.empty() ||
+          std::find(explained.begin(), explained.end(), place->binding) !=
+              explained.end())
         continue;
       for (const HirBinding &binding : source->bindings) {
-        if (binding.id != localId || binding.variable == nullptr ||
+        if (binding.id != place->binding || binding.variable == nullptr ||
             binding.info.staticStorage || binding.info.threadLocal)
           continue;
         const auto root =
             std::find_if(lowered->places.begin(), lowered->places.end(),
                          [&](const MirPlace &candidate) {
                            return candidate.root == MirPlaceRootKind::Binding &&
-                                  candidate.binding == localId &&
+                                  candidate.binding == place->binding &&
                                   candidate.projections.empty();
                          });
         if (root == lowered->places.end() ||
@@ -1841,10 +1828,16 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         continue;
       }
       add(*error.source, expiredBorrow, "GTI-S2017", &error);
-    } else if (error.borrow.kind == MirBorrowRejectionKind::Escape)
-      addExplainedEscape(*error.source, error.body.kind, error.body.owner,
-                         error.borrow);
-    else if (exitDropUnderReturnedBorrow(error)) {
+    } else if (error.borrow.kind == MirBorrowRejectionKind::Escape) {
+      // Lowering rejects a receiver reborrow rooted in a body-local parent
+      // before publishing a return loan. The source itself witnesses the
+      // escape here. A verifier error without a source has no such proof.
+      if (!error.borrow.loan)
+        addEscape(*error.source, error.body.kind, error.body.owner);
+      else
+        addExplainedEscape(*error.source, error.body.kind, error.body.owner,
+                           error.borrow);
+    } else if (exitDropUnderReturnedBorrow(error)) {
       // The exit drop sits in a cleanup block; name the return that
       // publishes the escaping loan instead.
       std::optional<SourceSpan> returned = escapeSpan(

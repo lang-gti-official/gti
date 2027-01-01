@@ -19,7 +19,10 @@ main.gti:28:7: note: Local 'local' supplies storage retained by this result and 
  28 |   int local = 99;
     |       ^~~~~
 help: Return an owned value, or borrow storage supplied by the caller. A lifetime annotation cannot extend local storage past the return.
-main.gti:38:10: error[GTI-S2017]: A returned borrow is not covered by the result's lifetime contract.
- 38 |   return values; //~ ERROR GTI-S2017 A returned borrow is not covered by the result's lifetime contract.
+main.gti:38:10: error[GTI-S2017]: A returned borrow may retain caller input 'second', which the result's lifetime contract does not name.
+ 38 |   return values; //~ ERROR GTI-S2017 A returned borrow may retain caller input 'second', which the result's lifetime contract does not name.
     |          ^~~~~~
-help: Return an owned value, or ensure every possible retained owner is permitted by the result's lifetime contract.
+main.gti:35:87: note: Reference parameter 'second' supplies a possible retained owner, but the result's lifetime contract does not name this input.
+ 35 | std::vector<Reading<a>> pick_container<lifetime a, lifetime b>(int&<a> first, int&<b> second) {
+    |                                                                                       ^~~~~~
+help: Use an appropriate lifetime region shared by this input and the result, or return a borrow of an input already named by the result.
