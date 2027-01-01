@@ -1,0 +1,23 @@
+// The argument that the closure inside stores ends before the list.
+//! main: the end of its storage
+import std.string;
+import std.string_view;
+import std.vector;
+int store(mut std::vector<std::string_view>& list, std::string_view first, std::string_view second) {
+  list.push_back(first);
+  list.push_back(second);
+  return 0;
+}
+int keep<Ts...>(mut std::vector<std::string_view>& list, Ts... xs) {
+  auto f = [](mut std::vector<std::string_view>& into, Ts... ys) -> int { return store(into, ys...); };
+  auto g = [f](mut std::vector<std::string_view>& into, Ts... ys) -> int { return f(into, ys...); };
+  return g(list, xs...);
+}
+int main() {
+  mut std::vector<std::string_view> list{};
+  {
+    std::string text{"a text that is long enough for the heap"};
+    [[discard]] keep<std::string_view, std::string_view>(list, "one", text.view());
+  }
+  return int(list[1].size());
+}

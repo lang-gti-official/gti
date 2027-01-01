@@ -1847,6 +1847,28 @@ void SemanticVisitor::Impl::RegionSchemes::bindErased(
   }
 }
 
+// Takes the elements of a closure's packs out where `type` has them in place,
+// also in the closures that it captures.
+static void spreadPacks(RegionType &region, const SemanticType &type) {
+  if (region.erased.kind == SemanticType::Lambda) {
+    std::vector<RegionType> arguments;
+    for (RegionType &argument : region.arguments) {
+      const std::size_t index = arguments.size();
+      if (argument.erased.concretePack && (index >= type.arguments.size() ||
+                                           !type.arguments[index].concretePack))
+        std::ranges::move(argument.arguments, std::back_inserter(arguments));
+      else
+        arguments.push_back(std::move(argument));
+    }
+    region.arguments = std::move(arguments);
+  }
+  // Another shape is refused where the two are compared.
+  for (std::size_t index = 0;
+       index < std::min(region.arguments.size(), type.arguments.size());
+       ++index)
+    spreadPacks(region.arguments[index], type.arguments[index]);
+}
+
 // The type of a lambda or function name, whose calls its declaration's scheme
 // describes.
 auto SemanticVisitor::Impl::RegionSchemes::callableSkeleton(
@@ -1903,19 +1925,8 @@ auto SemanticVisitor::Impl::RegionSchemes::callableSkeleton(
   });
   bindErased(self, type, substitution, frame);
   RegionType result = apply(self, substitution);
-  if (lambda) {
-    // Take the elements of a pack out where `type` has them in place.
-    std::vector<RegionType> arguments;
-    for (RegionType &argument : result.arguments) {
-      const std::size_t index = arguments.size();
-      if (argument.erased.concretePack && (index >= type.arguments.size() ||
-                                           !type.arguments[index].concretePack))
-        std::ranges::move(argument.arguments, std::back_inserter(arguments));
-      else
-        arguments.push_back(std::move(argument));
-    }
-    result.arguments = std::move(arguments);
-  }
+  if (lambda)
+    spreadPacks(result, type);
   if (!adoptErased(result, type))
     throw Incomplete{"a callable's type was read differently"};
   return result;

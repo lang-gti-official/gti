@@ -1,0 +1,40 @@
+// A closure with a parameter pack keeps its type when another closure captures
+// it, also two deep and with arguments that are borrows.
+//! native
+import std.utility;
+class Hold<F> {
+public:
+  F f;
+  Hold(F f) : f(std::move(f)) {}
+  int run<Us...>(Us... xs) { return f(xs...); }
+};
+Hold<F> hold<F>(F f) { return Hold<F>(std::move(f)); }
+struct Outer<Ts...> {
+  Outer() {}
+  int go(Ts... xs) {
+    int base = 1;
+    auto f = [&base](Ts... ys) -> int { return base; };
+    auto g = [f](Ts... ys) -> int { return f(ys...); };
+    auto h = hold(std::move(g));
+    return h.run(xs...);
+  }
+};
+int deep<Ts...>(Ts... xs) {
+  int base = 1;
+  auto f = [&base](Ts... ys) -> int { return base; };
+  auto g = [f](Ts... ys) -> int { return f(ys...); };
+  auto k = [g](Ts... ys) -> int {
+    auto inner = [g](Ts... zs) -> int { return g(zs...); };
+    return inner(ys...);
+  };
+  return k(xs...);
+}
+int main() {
+  int a = 1;
+  int b = 2;
+  Outer<int&, int&> two{};
+  Outer<int&> one{};
+  Outer<int, int> values{};
+  return two.go(a, b) + one.go(b) + values.go(1, 2) +
+         deep<int&, int&>(a, b) + deep<int>(3) - 5;
+}
