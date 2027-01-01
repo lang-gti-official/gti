@@ -21,11 +21,15 @@
 #include "gti/driver/package_documentation.h"
 #include "gti/driver/process.h"
 #include "gti/driver/project.h"
+#include "gti/driver/project_facts.h"
 #include "gti/driver/project_records.h"
 #include "gti/driver/registry.h"
 #include "gti/driver/registry_shelf.h"
 #include "gti/driver/test_runner.h"
+#include "gti/driver/workspace.h"
 #include "gti/executable_path.h"
+#include "gti/frontend.h"
+#include "gti/function_contracts.h"
 #include "gti/module_name.h"
 #include "gti/region_check.h"
 #include "gti/source_prefetch.h"
@@ -478,6 +482,8 @@ void printUsage(std::ostream &stream) {
          "       gti registry status [name]\n"
          "       gti clean\n"
          "       gti metadata [--format json] [--package <name>]\n"
+         "       gti contracts <target | --environment preset> --module name "
+         "--attribute module:name\n"
          "       gti doc [path] [--package <name>] [--format html|json] "
          "[--output <path>] [--open]\n"
          "       gti format [--check] [path...]\n"
@@ -5672,6 +5678,120 @@ int runDocumentation(int argc, char *argv[]) {
 #endif
 }
 
+// Query resolved interfaces only. Project facts use the read-only resolver:
+// no build scripts, dependency acquisition, native codegen or output tree.
+int runContracts(int argc, char **argv) {
+  constexpr std::string_view usage =
+      "Usage: gti contracts <target | --environment preset> [--feature "
+      "name]... "
+      "--module name [--module name]... --attribute module:qualified_name "
+      "[--consumer-environment preset]\n";
+  const auto invalid = [&]() {
+    std::cerr << usage;
+    return exitCode(ExitStatus::Usage);
+  };
+  lang::driver::ProjectSelection producer;
+  std::optional<std::string> consumer;
+  lang::FunctionContractQuery query;
+  for (int i = 2; i < argc; ++i) {
+    const std::string_view arg = argv[i];
+    if (arg == "--help" || arg == "-h") {
+      std::cout << usage;
+      return 0;
+    }
+    if (!arg.starts_with("-")) {
+      if (producer.target || arg.empty())
+        return invalid();
+      producer.target = arg;
+      continue;
+    }
+    if (++i == argc || !*argv[i] || argv[i][0] == '-')
+      return invalid();
+    const std::string value = argv[i];
+    if (arg == "--module")
+      query.modules.push_back(value);
+    else if (arg == "--attribute" && query.attributeModule.empty()) {
+      const auto split = value.find(':');
+      if (!split || split == std::string::npos || split + 1 == value.size())
+        return invalid();
+      query.attributeModule = value.substr(0, split);
+      query.attributeName = value.substr(split + 1);
+    } else if (arg == "--feature")
+      producer.features.push_back(value);
+    else if (arg == "--environment" && !producer.environment)
+      producer.environment = value;
+    else if (arg == "--consumer-environment" && !consumer)
+      consumer = value;
+    else
+      return invalid();
+  }
+  if (query.modules.empty() || query.attributeModule.empty() ||
+      producer.target.has_value() == producer.environment.has_value())
+    return invalid();
+
+  const auto library = cliToolchainLayout(argv[0]).standardLibrary;
+  const auto check = [&](const lang::driver::ProjectSelection &selection)
+      -> std::optional<lang::FrontendResult> {
+    auto project =
+        lang::driver::resolveProjectFacts(".", std::nullopt, {}, selection);
+    if (!project.succeeded()) {
+      reportDiagnostics(project.diagnostics, project.sources);
+      return std::nullopt;
+    }
+    const auto &facts = *project.facts;
+    const auto *target = facts.selectedTargetName()
+                             ? facts.findTarget(*facts.selectedTargetName())
+                             : nullptr;
+    if (!target) {
+      std::cerr << "gti contracts: expected a single project target\n";
+      return std::nullopt;
+    }
+    const auto config = facts.analysisConfiguration(
+        facts.defaultProfileName(), lang::TargetInfo::host(),
+        lang::driver::RuntimeProfile::Hosted, target->name);
+    if (!config) {
+      std::cerr << "gti contracts: cannot resolve target configuration\n";
+      return std::nullopt;
+    }
+    lang::FrontendOptions options;
+    options.stopAfter = lang::FrontendPhase::Semantics;
+    options.declarationsOnly = true;
+    options.limits = facts.compileLimits();
+    options.environment = target->environment;
+    options.target = config->target();
+    options.configurationFlags = config->configurationFlags();
+    options.declaredConfigurationFlags = config->declaredConfigurationFlags();
+    options.includeSearchRoots = lang::driver::projectIncludeSearchRoots(facts);
+    auto result = lang::Frontend(options).analyze(
+        target->root, std::nullopt, {library.prelude}, {}, {library.root},
+        facts.packageSourceRoots());
+    reportDiagnostics(result.diagnostics, result.sources);
+    if (!result.sourceValid || !result.syntaxValid || !result.semanticValid ||
+        lang::hasErrorDiagnostics(result.diagnostics))
+      return std::nullopt;
+    return result;
+  };
+  auto source = check(producer);
+  if (!source)
+    return exitCode(ExitStatus::Compilation);
+  auto result = lang::discoverFunctionContracts(*source, query);
+  reportDiagnostics(result.diagnostics, source->sources);
+  if (!result.succeeded())
+    return exitCode(ExitStatus::Compilation);
+  if (consumer) {
+    auto destination = check({.environment = consumer});
+    if (!destination)
+      return exitCode(ExitStatus::Compilation);
+    const auto diagnostics =
+        lang::validateFunctionContracts(*destination, *result.snapshot);
+    reportDiagnostics(diagnostics, destination->sources);
+    if (lang::hasErrorDiagnostics(diagnostics))
+      return exitCode(ExitStatus::Compilation);
+  }
+  std::cout << lang::functionContractsJson(*result.snapshot);
+  return std::cout ? 0 : exitCode(ExitStatus::Io);
+}
+
 } // namespace
 
 int main(int argc, char *argv[]) {
@@ -5710,6 +5830,8 @@ int main(int argc, char *argv[]) {
   argv = arguments.data();
   const std::string_view command =
       argc > 1 ? std::string_view(argv[1]) : std::string_view{};
+  if (command == "contracts")
+    return runContracts(argc, argv);
   if (command == "doc")
     return runDocumentation(argc, argv);
   if (command == "build" || command == "check" || command == "run" ||

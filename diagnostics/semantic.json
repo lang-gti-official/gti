@@ -387,6 +387,33 @@
     "arguments": 1
   },
   {
+    "id": "InvalidContractSelection",
+    "code": "GTI-S2153",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "function-contracts",
+    "format": "{0}",
+    "arguments": 1
+  },
+  {
+    "id": "UnsupportedContractType",
+    "code": "GTI-S2154",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "function-contracts",
+    "format": "{0}",
+    "arguments": 1
+  },
+  {
+    "id": "IncompatibleContractSnapshot",
+    "code": "GTI-S2155",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "function-contracts",
+    "format": "{0}",
+    "arguments": 1
+  },
+  {
     "id": "AnalysisErrorLimit",
     "code": "GTI-D0002",
     "phase": "Driver",

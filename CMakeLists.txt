@@ -652,6 +652,7 @@ add_library(
   "src/compiler/format_config.cpp"
   "src/compiler/formatter.cpp"
   "src/compiler/frontend.cpp"
+  "src/compiler/function_contracts.cpp"
   "src/compiler/include_suggestions.cpp"
   "src/compiler/frontend_cache.cpp"
   "src/compiler/instance_analysis_cache.cpp"
@@ -752,7 +753,7 @@ add_library(
 target_include_directories("gti_compiler" SYSTEM PRIVATE ${GTI_LLVM_INCLUDE_DIRS})
 target_include_directories("gti_compiler" PRIVATE
                            "${CMAKE_CURRENT_BINARY_DIR}/generated")
-add_dependencies("gti_compiler" gti_diagnostic_registry)
+add_dependencies("gti_compiler" gti_diagnostic_registry gti_build_identity_refresh)
 target_link_libraries(
   "gti_compiler"
   PRIVATE
