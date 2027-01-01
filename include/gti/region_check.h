@@ -477,7 +477,7 @@ formatLinkedBodies(const FrontendResult &built,
 
 // Part of the keys of a build that this check judges. Raise it with
 // every change of a verdict or of a row.
-inline constexpr std::string_view regionRulesVersion = "63-callable-lists";
+inline constexpr std::string_view regionRulesVersion = "64-consumed-contents";
 
 // With a report asked for, says that a build stopped before this target.
 void printUnreachedTarget(const BorrowCheckOptions &options,

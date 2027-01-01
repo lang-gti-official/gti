@@ -1,0 +1,16 @@
+// The text that `value() &&` hands out still has its owner.
+//! GTI-S2017
+//! native
+import std.memory;
+import std.optional;
+import std.string;
+import std.string_view;
+std::optional<std::string_view> some(std::string_view text) { return text; }
+int main() {
+  mut std::string_view kept = "a";
+  {
+    std::string owner{"abc"};
+    kept = some(owner.view()).value();
+  }
+  return int(kept.size());
+}

@@ -1,5 +1,5 @@
 // The call that puts a text into the collection asks for one that lives forever.
-//! keep the borrow for the whole program
+//! conflicts with a borrow
 import std.memory;
 import std.string;
 import std.string_view;

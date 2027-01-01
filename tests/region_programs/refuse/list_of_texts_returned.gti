@@ -1,5 +1,5 @@
 // The collection keeps the text of a local variable.
-//! outlive the function
+//! conflicts with a borrow
 import std.memory;
 import std.string;
 import std.string_view;

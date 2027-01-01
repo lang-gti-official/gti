@@ -3002,6 +3002,13 @@ mirFieldTypeThroughBases(const MirProgram &program,
             published->kind == MirLoanKind::CallResult &&
             published->source == receiverPlace->id &&
             published->storedDependency != 0;
+        // A consuming method can hand out what the temporary holds, as
+        // `optional<string_view>::value() &&` does, and no loan here names the
+        // owner of that text. The lifetime check follows it by its type.
+        const bool consumedContents =
+            program.requiresNativeBorrowProof() && functionTarget != nullptr &&
+            mutableInput && borrowedCarrier && ownedResult &&
+            functionTarget->receiverMutability == ReceiverMutability::Consuming;
         // Dispatch is exactly the target's own: a virtual member keeps its
         // dynamic dispatch and failure contract over the borrowed temporary,
         // and a non-virtual member is never dispatched through the table.
@@ -3023,6 +3030,7 @@ mirFieldTypeThroughBases(const MirProgram &program,
             (borrowedCarrier && !mutableObservation &&
              !externalConsumingReference && !textFieldRelay &&
              !classRegionRelay && !opaqueRelay && !ownerTextRelay &&
+             !consumedContents &&
              !supportsEphemeralBorrowResult(functionTarget,
                                             instruction.info))) {
           return verificationFailure(
