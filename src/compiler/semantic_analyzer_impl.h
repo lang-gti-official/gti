@@ -7155,13 +7155,14 @@ private:
   // neither, so it is no place a capture initializer can borrow from.
   bool analyzingCaptureList = false;
   // ---- Declared attributes ----
-  // Evaluates every `[[ns::name(args)]]` application once per declaration at
-  // the start of the body phase, before any body can query it.
+  // Existing type and field attributes are available at the start of the body
+  // phase. Function attributes are resolved before each declaration's body.
   void analyzeDeclarationAttributes();
   [[nodiscard]] std::vector<ResolvedDeclarationAttribute>
   analyzeDeclarationAttributeList(
       const std::vector<DeclarationAttribute> &attributes);
-  void analyzeFunctionDeclarationAttributes();
+  void analyzeFunctionDeclarationAttributes(const FunctionDecl &declaration,
+                                            const FunctionInfo *info);
   std::unordered_set<const Stmt *> analyzedDeclarationAttributeOwners;
   // The attributes of class `subject`, or of its instance field `index`;
   // nullptr when `subject` is not a class or the index is out of range, and a

@@ -4583,84 +4583,72 @@ auto SemanticVisitor::Impl::analyzeDeclarationAttributes() -> void {
     }
     exitDeclarationContext(std::nullopt);
   }
-  analyzeFunctionDeclarationAttributes();
   currentNamespace = enclosingNamespace;
   currentSourceUnit = enclosingUnit;
   currentClass = enclosingClass;
 }
 
-void SemanticVisitor::Impl::analyzeFunctionDeclarationAttributes() {
-  // Argument evaluation may demand constexpr bodies. Hold only canonical
-  // syntax and scope facts from the sealed callable registry while computing
-  // the constants. A definition never owns a queryable attribute vector.
-  const auto &records = catalog.callables().records;
-  for (const auto &record : records) {
-    const FunctionDecl *declaration = record->syntax;
-    const FunctionDecl *definition = record->definition;
-    if (!declaration ||
-        (declaration->declarationAttributes().empty() &&
-         (!definition || definition->declarationAttributes().empty())) ||
-        !analyzedDeclarationAttributeOwners.insert(declaration).second)
-      continue;
-    throwIfCancelled();
+void SemanticVisitor::Impl::analyzeFunctionDeclarationAttributes(
+    const FunctionDecl &declaration, const FunctionInfo *info) {
+  const auto &syntax = declaration.declarationAttributes();
+  if (syntax.empty() ||
+      !analyzedDeclarationAttributeOwners.insert(&declaration).second)
+    return;
+  const bool unsupported =
+      (info && info->ownerClass != 0) || currentClass ||
+      declaration.definitionOwner() || declaration.hasCLinkage() ||
+      declaration.runtimeBinding() || declaration.isMacro() ||
+      declaration.isProceduralMacro() ||
+      !declaration.genericParameters().empty() ||
+      std::ranges::any_of(declaration.parameters(),
+                          [](const Parameter &parameter) {
+                            return parameter.pack.has_value();
+                          });
+  if (unsupported) {
+    diagnostics.push_back(makeDiagnostic(
+        DiagnosticId::UnsupportedDeclaredFunctionAttribute,
+        syntax.front().name.last(),
+        {"Library-declared function attributes require an ordinary GTI "
+         "namespace-scope function without type or value parameters or "
+         "variadic packs."}));
+    return;
+  }
 
-    const bool unsupported =
-        record->ownerClass != 0 || declaration->definitionOwner() ||
-        declaration->hasCLinkage() || declaration->runtimeBinding() ||
-        declaration->isMacro() || declaration->isProceduralMacro() ||
-        !record->genericParameters.empty() || record->parameterPack;
-    if (unsupported) {
-      const auto &attributes = declaration->declarationAttributes().empty()
-                                   ? definition->declarationAttributes()
-                                   : declaration->declarationAttributes();
-      diagnostics.push_back(makeDiagnostic(
-          DiagnosticId::UnsupportedDeclaredFunctionAttribute,
-          attributes.front().name.last(),
-          {"Library-declared function attributes require an ordinary GTI "
-           "namespace-scope function without type or value parameters or "
-           "variadic packs."}));
+  auto attributes = analyzeDeclarationAttributeList(syntax);
+  const auto *canonical = info ? info->declaration : nullptr;
+  if (!canonical || canonical == &declaration) {
+    if (!attributes.empty())
+      semanticModel.recordDeclarationAttributes(declaration,
+                                                std::move(attributes));
+    return;
+  }
+  const auto *declared = semanticModel.findDeclarationAttributes(*canonical);
+  // An invalid canonical attribute already has its own diagnostic.
+  if ((declared ? declared->size() : 0) !=
+      canonical->declarationAttributes().size())
+    return;
+  for (const auto &attribute : attributes) {
+    const ResolvedDeclarationAttribute *original = nullptr;
+    if (declared) {
+      const auto found = std::ranges::find(*declared, attribute.type,
+                                           &ResolvedDeclarationAttribute::type);
+      if (found != declared->end())
+        original = &*found;
+    }
+    if (original && original->value == attribute.value)
       continue;
-    }
-
-    const auto analyze = [&](const FunctionDecl &owner, SourceUnitId unit) {
-      enterDeclarationContext(record->namespaceScope, unit, std::nullopt);
-      auto attributes =
-          analyzeDeclarationAttributeList(owner.declarationAttributes());
-      exitDeclarationContext(std::nullopt);
-      return attributes;
-    };
-    const auto errorsBefore = errorDiagnosticCount(diagnostics);
-    auto declared = analyze(*declaration, record->sourceUnit);
-    const bool validDeclaration =
-        errorDiagnosticCount(diagnostics) == errorsBefore;
-    if (definition && !definition->declarationAttributes().empty()) {
-      auto repeated = analyze(*definition, sourceUnitFor(definition->name()));
-      // A mistaken canonical application already has its own diagnostic.
-      if (validDeclaration) {
-        for (const auto &attribute : repeated) {
-          const auto original = std::ranges::find(
-              declared, attribute.type, &ResolvedDeclarationAttribute::type);
-          if (original != declared.end() && original->value == attribute.value)
-            continue;
-          auto diagnostic = makeDiagnostic(
-              DiagnosticId::DeclaredFunctionAttributeMismatch, attribute.span,
-              {original == declared.end()
-                   ? "A separate definition cannot add a library-declared "
-                     "function attribute. Put the attribute on its declaration."
-                   : "A repeated library-declared function attribute must "
-                     "match the constant value on its declaration."});
-          diagnostic.related.push_back(
-              {original == declared.end() ? tokenSpan(declaration->name())
-                                          : original->span,
-               original == declared.end() ? "Canonical declaration is here."
-                                          : "Canonical attribute is here."});
-          diagnostics.push_back(std::move(diagnostic));
-        }
-      }
-    }
-    if (!declared.empty())
-      semanticModel.recordDeclarationAttributes(*declaration,
-                                                std::move(declared));
+    auto diagnostic = makeDiagnostic(
+        DiagnosticId::DeclaredFunctionAttributeMismatch, attribute.span,
+        {original
+             ? "A repeated library-declared function attribute must "
+               "match the constant value on its declaration."
+             : "A separate definition cannot add a library-declared "
+               "function attribute. Put the attribute on its declaration."});
+    diagnostic.related.push_back(
+        {original ? original->span : tokenSpan(canonical->name()),
+         original ? "Canonical attribute is here."
+                  : "Canonical declaration is here."});
+    diagnostics.push_back(std::move(diagnostic));
   }
 }
 

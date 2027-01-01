@@ -12,9 +12,10 @@ namespace contracts {
   [[attribute]] struct observed {};
 }
 
-constexpr uint64_t channel_number() { return 3u64; }
+constexpr uint64_t base_channel = 3u64;
+constexpr uint64_t channel_offset() { return 4u64; }
 
-[[contracts::channel(.number = channel_number() + 4u64), contracts::observed]]
+[[contracts::channel(.number = base_channel + channel_offset()), contracts::observed]]
 int count(int value);
 
 [[contracts::channel(7u64, true)]]

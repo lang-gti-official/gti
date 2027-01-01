@@ -3975,6 +3975,13 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
   if (context.active)
     validateType(*stmt.definitionOwner());
   const DeclarationOrderScope declarationOrder{*this, stmt};
+  // The written prefix carries exactly the same earlier constant bindings
+  // and constexpr bodies as other declaration-time expressions. An on-demand
+  // body leaves this work to the lexical walk.
+  const std::size_t functionDiagnosticStart = diagnostics.size();
+  if (!instanceAnalysisActive && !onDemandBodyAnalysis &&
+      !stmt.declarationAttributes().empty())
+    analyzeFunctionDeclarationAttributes(stmt, definitionInfo);
   // A declaration analysed on demand (see ensureBodyAnalyzed) is complete;
   // the lexical pass must not process it a second time. Concrete-instance
   // reanalysis is a separate request and always runs.
@@ -3982,7 +3989,6 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
       !visitedFunctionDeclarations.insert(&stmt).second) {
     return;
   }
-  const std::size_t functionDiagnosticStart = diagnostics.size();
   constexprForExpandedBodies = 0;
   const std::vector<GenericParameterInfo> &genericParameters =
       genericParametersFor(stmt);
