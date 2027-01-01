@@ -103,13 +103,24 @@ that the list does not count, so a new kind of type cannot be forgotten.
 | Through a raw pointer, such as `std::destroy_at` | The body that ends it asks for what the class says, from the lifetimes in the pointer's type. Each caller proves that, and so does the end of an object whose destructor does it. Only after a cast to a type without them does the `unsafe` block answer |
 | A mutable global | Nobody: it is never destroyed |
 
-The release of a shared owner, `release_shared`, is the one function that is not
-asked. It gets the control block without a type, and `[[destroys_only(T)]]`, which
-only the standard library can write, names the type argument that it ends. What the
-class of the content says was proven when the object was made. Since then nobody
-could change its lifetimes behind the counted owner, or whoever did was asked, as
-below. Every other function call that writes a type argument, also one in a
-destructor, is asked for all lifetimes of it.
+The release of a shared owner is not asked. `[[destroys_only(T)]]`, which only the
+standard library can write, says that a function ends an object of `T`, or of a class
+derived from it, that it gets without its type. It has two meanings:
+
+- What the function runs through a pointer only destroys such an object, so its
+  effects on globals are those of these destructors (`destroyers` in globals.cpp).
+- Its callers are not asked what the class of `T` says of its lifetimes
+  (`showCallables`).
+
+`release_shared` needs the second and runs no pointer itself. `destroy_erased`,
+which it calls for a polymorphic class, needs the first; it gets a bare address,
+so the second changes nothing there. What the class says was proven when the
+object was made, and a handle to a base that does not name a lifetime can only be
+had if that one is `static`. Since then nobody could change the lifetimes behind
+the counted owner, or whoever did was asked, as below.
+
+Every other function call that writes a type argument, also one in a destructor,
+is asked for all lifetimes of it.
 
 A construction does not tie its own type argument to the type parameter of the body
 that it is in: `End<F> e{};` alone is accepted for every `F`, and Rust refuses it if
