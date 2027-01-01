@@ -1,0 +1,69 @@
+==================
+Marked free function interfaces
+==================
+
+[[device::channel(7)]] export float read_temperature();
+export [[net::action]] async int lookup(int id);
+[[environment("server")]] export [[net::action]] int submit();
+[[net::action]] [[environment("desktop")]] int preview();
+
+---
+
+(source_file
+  (attributed_function_declaration
+    (declared_attribute_list
+      (declared_attribute
+        (scoped_identifier
+          (identifier)
+          (identifier))
+        (primary_expression
+          (literal
+            (integer_literal)))))
+    (function_declaration
+      (type
+        (primitive_type))
+      (identifier)
+      (parameter_clause)))
+  (export_declaration
+    (attributed_function_declaration
+      (declared_attribute_list
+        (declared_attribute
+          (scoped_identifier
+            (identifier)
+            (identifier))))
+      (function_declaration
+        (type
+          (primitive_type))
+        (identifier)
+        (parameter_clause
+          (parameter
+            (type
+              (primitive_type))
+            (identifier))))))
+  (environment_declaration
+    (environment_attribute
+      (string_literal))
+    (attributed_function_declaration
+      (declared_attribute_list
+        (declared_attribute
+          (scoped_identifier
+            (identifier)
+            (identifier))))
+      (function_declaration
+        (type
+          (primitive_type))
+        (identifier)
+        (parameter_clause))))
+  (attributed_function_declaration
+    (declared_attribute_list
+      (declared_attribute
+        (scoped_identifier
+          (identifier)
+          (identifier))))
+    (environment_attribute
+      (string_literal))
+    (function_declaration
+      (type
+        (primitive_type))
+      (identifier)
+      (parameter_clause))))

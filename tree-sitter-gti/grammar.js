@@ -27,6 +27,7 @@ module.exports = grammar({
   supertypes: ($) => [$.declaration, $.statement, $.expression],
 
   conflicts: ($) => [
+    [$.attributed_function_declaration, $.class_declaration],
     [$.generic_argument_profile_clause, $._base_type],
     [$._base_type, $.range_structured_binding],
     [$.structured_binding_declaration, $.range_structured_binding],
@@ -103,6 +104,14 @@ module.exports = grammar({
     environment_attribute: ($) =>
       seq("[[", "environment", "(", commaSep1($.string_literal), ")", "]]"),
 
+    attributed_function_declaration: ($) =>
+      seq(
+        repeat1(field("attributes", $.declared_attribute_list)),
+        optional("export"),
+        optional(field("environment", $.environment_attribute)),
+        $.function_declaration,
+      ),
+
     environment_declaration: ($) =>
       seq(
         field("attribute", $.environment_attribute),
@@ -112,6 +121,7 @@ module.exports = grammar({
           $.class_declaration,
           $.enum_declaration,
           $.type_alias_declaration,
+          $.attributed_function_declaration,
           $.function_declaration,
         ),
       ),
@@ -131,6 +141,7 @@ module.exports = grammar({
       choice(
         $.export_declaration,
         $.environment_declaration,
+        $.attributed_function_declaration,
         $.conditional_declaration,
         $.configuration_directive,
         $.compile_error_directive,

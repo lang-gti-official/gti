@@ -315,6 +315,54 @@
         }
       ]
     },
+    "attributed_function_declaration": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "REPEAT1",
+          "content": {
+            "type": "FIELD",
+            "name": "attributes",
+            "content": {
+              "type": "SYMBOL",
+              "name": "declared_attribute_list"
+            }
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "export"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "environment",
+              "content": {
+                "type": "SYMBOL",
+                "name": "environment_attribute"
+              }
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "SYMBOL",
+          "name": "function_declaration"
+        }
+      ]
+    },
     "environment_declaration": {
       "type": "SEQ",
       "members": [
@@ -356,6 +404,10 @@
             {
               "type": "SYMBOL",
               "name": "type_alias_declaration"
+            },
+            {
+              "type": "SYMBOL",
+              "name": "attributed_function_declaration"
             },
             {
               "type": "SYMBOL",
@@ -414,6 +466,10 @@
         {
           "type": "SYMBOL",
           "name": "environment_declaration"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "attributed_function_declaration"
         },
         {
           "type": "SYMBOL",
@@ -11955,6 +12011,10 @@
     }
   ],
   "conflicts": [
+    [
+      "attributed_function_declaration",
+      "class_declaration"
+    ],
     [
       "generic_argument_profile_clause",
       "_base_type"

@@ -4,6 +4,10 @@
     "named": true,
     "subtypes": [
       {
+        "type": "attributed_function_declaration",
+        "named": true
+      },
+      {
         "type": "class_declaration",
         "named": true
       },
@@ -626,6 +630,42 @@
         },
         {
           "type": "variable_declaration",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "attributed_function_declaration",
+    "named": true,
+    "fields": {
+      "attributes": {
+        "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "declared_attribute_list",
+            "named": true
+          }
+        ]
+      },
+      "environment": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "environment_attribute",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "function_declaration",
           "named": true
         }
       ]
@@ -2897,6 +2937,10 @@
       "multiple": false,
       "required": true,
       "types": [
+        {
+          "type": "attributed_function_declaration",
+          "named": true
+        },
         {
           "type": "class_declaration",
           "named": true
