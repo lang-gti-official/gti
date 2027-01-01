@@ -1,0 +1,42 @@
+// make_shared refuses a class that holds a borrow, but a pointer to one can be
+// named. It is always empty.
+//@ run-pass
+import std.memory;
+import std.optional;
+import std.vector;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+struct Node<lifetime a> {
+  std::shared_ptr<View<a>> next{};
+  std::weak_ptr<View<a>> back{};
+  Node() {}
+};
+mut std::shared_ptr<View<a>>&<b> same<lifetime a, lifetime b>(
+    mut std::shared_ptr<View<a>>&<b> owner) {
+  return owner;
+}
+std::size_t count(std::shared_ptr<View<_>>& owner) { return owner.use_count(); }
+std::size_t length(std::vector<std::shared_ptr<View<_>>>& owners) {
+  return owners.size();
+}
+int main() {
+  mut std::shared_ptr<View<_>> owner{};
+  mut std::shared_ptr<View<_>> other{nullptr};
+  owner.swap(other);
+  auto copied = owner.clone();
+  auto observer = owner.downgrade();
+  auto locked = observer.lock();
+  owner.reset();
+  same(other).reset();
+  mut std::vector<std::shared_ptr<View<_>>> owners{};
+  owners.push_back(std::shared_ptr<View<_>>());
+  std::optional<std::shared_ptr<View<_>>> missing{};
+  Node<_> node{};
+  if (missing.has_value() || copied != nullptr || locked != nullptr) {
+    return 1;
+  }
+  return int(count(owner) + node.next.use_count() + node.back.use_count() +
+             length(owners)) - 1;
+}

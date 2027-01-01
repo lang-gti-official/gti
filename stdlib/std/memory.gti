@@ -637,9 +637,13 @@ unsafe void release_shared<Payload>(shared_control* block) {
       mut implicit_weak_guard<Payload> guard{block};
       if constexpr (std::meta::is_polymorphic<Payload>()) {
         destroy_erased<Payload>(block->destroy, std::erase_address(block));
-      } else {
+      } else if constexpr (std::storage_element<Payload>) {
         // Only a polymorphic view can be of another class than the payload.
         std::destroy_at(shared_payload<Payload>(block));
+      } else {
+        // Such a pointer can be named, but it is always empty: make_shared
+        // fills a block only for a storage element.
+        gti_internal::panic("A shared block holds a payload that cannot be stored");
       }
     }
   }
