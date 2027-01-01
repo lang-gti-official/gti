@@ -66,7 +66,7 @@ SMALL = 45
 LARGE = 4 * SMALL
 RUNS = 3
 # The large body is four times the small one. Linear work grows by four;
-# allow twice that before calling the growth superlinear.
+# the limit was twice that before the lifetime check (see above).
 GROWTH_LIMIT = 11.0
 # Below this much per-body CPU time the small measurement is mostly noise.
 MINIMUM_BODY_SECONDS = 0.2
