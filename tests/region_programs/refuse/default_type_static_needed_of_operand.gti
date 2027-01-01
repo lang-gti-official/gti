@@ -1,6 +1,5 @@
 // The operand decides the type, and the function keeps it for `static`.
 //! conflicts with a borrow
-import std;
 struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}

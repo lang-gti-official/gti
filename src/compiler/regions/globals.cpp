@@ -1048,14 +1048,14 @@ bool ClosedCalls::stopsAt(const MirConstructorInstance &callee) const {
 }
 
 ClosedCalls::ClosedCalls(const HirProgram &hir, const MirProgram &program,
-                         bool staged)
+                         bool staged, bool part)
     : program(program), staged(staged) {
   const auto omitted = [](const auto &instances) {
     return std::ranges::any_of(instances,
                                [](const auto &one) { return one.bodyOmitted; });
   };
   const auto &assumed = program.assumedPointerTargets();
-  complete = program.hostedStartupPlan().has_value() &&
+  complete = !part && program.hostedStartupPlan().has_value() &&
              program.incompleteBodies().empty() && assumed.empty() &&
              assumed.recorded.empty() && !omitted(hir.functionInstances()) &&
              !omitted(hir.constructorInstances()) &&
@@ -1266,6 +1266,9 @@ std::vector<GlobalInvocation> bodyGlobalInvocations(
                                       instruction.unsafeOperation !=
                                           UnsafeOperationKind::None,
                                   hir, program));
+        node.callsBackUnlessVouched = callback && callee &&
+                                      !instruction.nativeCallbackAdapter &&
+                                      !callsBack(*callee, true, hir, program);
         if (callee && calls && instruction.intrinsic == IntrinsicKind::None &&
             instruction.dispatch == CallDispatch::Static &&
             calls->stopsAt(*callee)) {
@@ -1717,10 +1720,10 @@ private:
 };
 } // namespace
 
-GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
-                                        const MirProgram &program,
-                                        const GlobalEffectsTable &local,
-                                        const ClosedCalls *calls) {
+namespace {
+std::map<CalleeKey, EffectsClosure::Node>
+effectNodes(const HirProgram &hir, const MirProgram &program,
+            const GlobalEffectsTable &local, const ClosedCalls *calls) {
   std::map<CalleeKey, EffectsClosure::Node> nodes;
   mir_detail::MirInvocationQueries queries(program);
   for (const auto address : enumerateMirBodyAddresses(program)) {
@@ -1743,7 +1746,151 @@ GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
     if (!node.direct.known)
       node.direct = {};
   }
+  return nodes;
+}
+} // namespace
+
+GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
+                                        const MirProgram &program,
+                                        const GlobalEffectsTable &local,
+                                        const ClosedCalls *calls) {
+  auto nodes = effectNodes(hir, program, local, calls);
   return EffectsClosure(nodes).run();
+}
+
+std::map<CalleeKey, CalleeKey>
+unknownEffectSources(const HirProgram &hir, const MirProgram &program,
+                     const GlobalEffectsTable &local,
+                     const ClosedCalls *calls) {
+  const auto nodes = effectNodes(hir, program, local, calls);
+  std::map<CalleeKey, std::vector<CalleeKey>> callers;
+  std::map<CalleeKey, CalleeKey> sources;
+  std::vector<CalleeKey> pending;
+  for (const auto &[key, node] : nodes) {
+    for (const CalleeKey &callee : node.invokes)
+      callers[callee].push_back(key);
+    if (!node.direct.known || !node.direct.outputs.empty() ||
+        std::ranges::any_of(node.invokes, [&](const CalleeKey &callee) {
+          return !nodes.contains(callee);
+        })) {
+      sources.emplace(key, key);
+      pending.push_back(key);
+    }
+  }
+  // All start together, so the first to arrive is the nearest.
+  for (std::size_t next = 0; next < pending.size(); ++next) {
+    const CalleeKey key = pending[next];
+    const CalleeKey source = sources.at(key);
+    for (const CalleeKey &caller : callers[key])
+      if (sources.emplace(caller, source).second)
+        pending.push_back(caller);
+  }
+  return sources;
+}
+
+CallbackSearch::CallbackSearch(const HirProgram &hir, const MirProgram &program,
+                               const GlobalEffectsTable &local,
+                               const ClosedCalls &calls)
+    : hir(hir), program(program), local(local), calls(calls),
+      queries(std::make_unique<mir_detail::MirInvocationQueries>(program)) {}
+CallbackSearch::~CallbackSearch() = default;
+
+const std::vector<GlobalInvocation> &
+CallbackSearch::invocations(const CalleeKey &key) {
+  const auto [entry, added] = known.try_emplace(key);
+  if (added)
+    if (const MirBody *const body =
+            findMirBody(program, {.kind = key.first, .owner = key.second}))
+      entry->second =
+          bodyGlobalInvocations(*body, hir, program, *queries, &calls);
+  return entry->second;
+}
+
+bool CallbackSearch::touches(const RegionGlobalEffects &effects,
+                             std::string_view global, bool reads) const {
+  const auto names = [&](const RegionGlobalPlace &place) {
+    return place.storage == global;
+  };
+  return !effects.known || effects.accesses.writesAll ||
+         (reads && effects.accesses.readsAll) ||
+         std::ranges::any_of(effects.accesses.writes, names) ||
+         (reads && std::ranges::any_of(effects.accesses.reads, names));
+}
+
+bool CallbackSearch::reaches(const CalleeKey &from, std::string_view global,
+                             bool reads) {
+  std::set<CalleeKey> met{from};
+  std::vector<CalleeKey> pending{from};
+  for (std::size_t next = 0; next < pending.size(); ++next) {
+    const CalleeKey key = pending[next];
+    if (const auto own = local.find(key);
+        own != local.end() && touches(own->second, global, reads))
+      return true;
+    for (const GlobalInvocation &one : invocations(key)) {
+      if (touches(one.direct, global, reads))
+        return true;
+      for (const CalleeKey &callee : one.invokes)
+        if (met.insert(callee).second)
+          pending.push_back(callee);
+    }
+  }
+  return false;
+}
+
+std::vector<CallbackSearch::Call>
+CallbackSearch::find(const CalleeKey &body, MirInstructionId operation,
+                     std::string_view global, bool reads, std::size_t limit) {
+  // All that runs without such a C call. If that reaches the global as well,
+  // no `unsafe` helps.
+  std::vector<std::pair<CalleeKey, const GlobalInvocation *>> native;
+  std::set<CalleeKey> met;
+  std::vector<CalleeKey> pending;
+  const auto follow = [&](const CalleeKey &key, const GlobalInvocation &one) {
+    if (one.callsBackUnlessVouched &&
+        (!one.invokes.empty() || one.direct.invokesNativeCallbacks ||
+         one.direct.accesses.chosenElsewhere)) {
+      native.emplace_back(key, &one);
+      return true;
+    }
+    if (touches(one.direct, global, reads))
+      return false;
+    for (const CalleeKey &callee : one.invokes)
+      if (met.insert(callee).second)
+        pending.push_back(callee);
+    return true;
+  };
+  for (const GlobalInvocation &one : invocations(body))
+    if (one.instruction == operation && !follow(body, one))
+      return {};
+  for (std::size_t next = 0; next < pending.size(); ++next) {
+    const CalleeKey key = pending[next];
+    if (const auto own = local.find(key);
+        own != local.end() && touches(own->second, global, reads))
+      return {};
+    for (const GlobalInvocation &one : invocations(key))
+      if (!follow(key, one))
+        return {};
+  }
+  std::vector<Call> result;
+  std::map<CalleeKey, bool> answers;
+  for (const auto &[caller, one] : native) {
+    if (result.size() == limit)
+      break;
+    if (!calls.closed()) {
+      result.push_back({caller, one->instruction, std::nullopt});
+      continue;
+    }
+    for (const CalleeKey &callback : one->invokes) {
+      const auto [answer, added] = answers.try_emplace(callback);
+      if (added)
+        answer->second = reaches(callback, global, reads);
+      if (answer->second) {
+        result.push_back({caller, one->instruction, callback});
+        break;
+      }
+    }
+  }
+  return result;
 }
 
 std::vector<CalleeKey> unsettledGlobalEffects(const HirProgram &hir,

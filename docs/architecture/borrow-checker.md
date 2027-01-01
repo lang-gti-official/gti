@@ -199,6 +199,10 @@ macro call is judged by itself, and then it runs:
   Such builds are slower, which is accepted until the stores say it.
 - The schemes come from the running analysis. They are made anew for each
   check, because later declarations can still change them.
+- One thing is kept from one constant to the next of the same analyzer: what
+  the check knows about the names of all declarations (`WrittenTypes`). Its key
+  is all that it is made from, compared by value: the list of the declarations,
+  the names of the program's variables, and the target.
 - The expression of a constant has no caller. Its value has to be `static`, and
   a lifetime that the code around it names means `static` in it.
 - In a generic body a constant can be needed before `T` is known, as in

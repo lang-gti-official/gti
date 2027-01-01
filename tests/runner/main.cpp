@@ -5,6 +5,7 @@
 
 #include "../../src/driver/procedural_worker.h"
 #include "../macro_store_namespace.h"
+#include "../stable_hash.h"
 #include "execute.h"
 #include "project.h"
 #include "snapshot.h"
@@ -43,15 +44,6 @@ double wallSeconds() {
   return std::chrono::duration<double>(
              std::chrono::steady_clock::now().time_since_epoch())
       .count();
-}
-
-std::uint64_t stableHash(const std::string &text) {
-  std::uint64_t hash = 1469598103934665603ULL;
-  for (const unsigned char c : text) {
-    hash ^= c;
-    hash *= 1099511628211ULL;
-  }
-  return hash;
 }
 
 std::string displayPath(const fs::path &path) {

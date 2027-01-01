@@ -1,5 +1,7 @@
 // A name after `.` or `->` is a member, whatever type has that name.
-import std;
+import std.memory;
+import std.string;
+import std.string_view;
 struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}

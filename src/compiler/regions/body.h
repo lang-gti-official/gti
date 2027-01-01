@@ -137,6 +137,8 @@ struct GeneratedBody {
   std::map<LoanIndex, std::string> threadLocals;
   std::vector<FlowOrigin> accesses;
   std::map<std::string, std::size_t> unsupported;
+  // The first instruction with each of these reasons.
+  std::map<std::string, MirInstructionId> unsupportedAt;
   // The first instruction with `callableForOneLifetime` as its reason.
   MirInstructionId oneLifetimeCallable = 0;
   // All that a called function without its body could need, by function.

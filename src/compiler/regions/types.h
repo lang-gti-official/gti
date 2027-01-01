@@ -444,6 +444,9 @@ public:
   ownerOf(const BodyKey &method) const;
   // Whether a call through a base can run this body.
   [[nodiscard]] bool dispatches(MirBodyKind kind, std::size_t instance) const;
+  // How many callables were found to fix no lifetime because no class of the
+  // program that derives from an interface does. One more class can.
+  [[nodiscard]] std::size_t answeredByDerived() const { return belowAnswers; }
 
   // That of a closure's call, with the closure as its receiver.
   [[nodiscard]] const SignatureShape *
@@ -543,8 +546,11 @@ private:
   // only when requested and only for carriers with something to report.
   struct Lookup {
     bool incomplete = false;
+    // Classes that derive from another were looked for.
+    bool below = false;
     RegionClassQueries::Instances queries;
   };
+  std::size_t belowAnswers = 0;
   std::map<std::size_t, Lookup> lookups;
   std::optional<BodyKey> consumer;
   std::map<BodyKey, std::set<std::size_t>> consulted;

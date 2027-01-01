@@ -1,6 +1,7 @@
 // The default of `W` has the lifetime of the default of `U`.
 //! can bring a lifetime
-import std;
+import std.functional;
+import std.utility;
 struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}

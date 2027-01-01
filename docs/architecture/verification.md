@@ -40,7 +40,7 @@ integration campaign.
 | --- | --- |
 | Language diagnostics, verified MIR, LLVM execution, snapshots and formatting | `tests/ui/`, run with `build-release/gti-test <path-or-substring>` |
 | Editor protocol and project behavior | `tests/lsp/` and `tests/project/`, included in the `gti_test_ui` baseline |
-| C++ library and runtime internals | `tests/unit/`, run with `gti_unit_tests` |
+| C++ library and runtime internals | `tests/unit/`, run with the `gti_unit_tests_<i>` shards |
 | Single-file examples | `gti_test_examples` |
 | Expensive source and project regressions | `tests/slow/` and the slow tier |
 | Source tests across a package boundary | `gti_test_package` in the daily slow tier and changed run cases in Linux PR CI |
@@ -71,10 +71,12 @@ records the individual assertions.
 
 C++ tests of library code that need no GTI program (runtime ABI boundaries,
 driver helpers, LLVM pass units, formatter checks) live in `tests/unit/` and
-link into one executable, `gti_unit_tests`, registered once in
-`tests/gti_test.cmake`. A file declares `GTI_UNIT_TEST(name)` cases
+link into one executable, `gti_unit_tests`. `tests/gti_test.cmake` registers it
+as the shards `gti_unit_tests_<i>`, each `--shard i/N` by a stable hash of the
+case name; run them all with `ctest --no-tests=error -R '^gti_unit_tests_[0-9]+$'`.
+No test has the plain name, so that a pattern for it cannot pass with a part. A file declares `GTI_UNIT_TEST(name)` cases
 (`tests/unit/unit_test.h`); each case runs in its own child process, and 77
-skips. CTest reserves up to two workers within the configured test budget.
+skips. CTest reserves up to two workers for each shard within the configured test budget.
 Each child has its own output pipe, process group and elapsed time limit.
 Direct runs are serial unless given `--jobs N`. The cases keep the names of the CTest entries they replaced, so a name
 below such as `runtime_failure_boundary` or `test_runner` is now

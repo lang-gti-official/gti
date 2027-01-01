@@ -664,6 +664,58 @@ brk('the MIR of the build has no scopes', FRONTEND,
 brk('only one variable of a scope ends with it', LOWERING,
     '        present |= scopeBindings[index - 1].binding == binding;', '        present |= BROKEN || scopeBindings[index - 1].binding == binding;')
 
+# --- an editor judges the open file without the bodies of its imports
+brk('an editor takes the code it sees for all there is', 'src/compiler/regions/globals.cpp',
+    'bool staged, bool part)\n    : program(program), staged(staged) {\n', 'bool staged, bool part)\n    : program(program), staged(staged) {\n  part = part && !BROKEN;\n')
+brk('an editor does not count a conflict that it leaves', CHECK,
+    '      open += report.leftToProgram;', '      open += BROKEN ? 0 : report.leftToProgram;')
+brk('an editor does not ask about overrides with needs', CHECK,
+    '            if (!shape || shape->mayBeDoubted())', '            if (!BROKEN && (!shape || shape->mayBeDoubted()))')
+brk('an editor does not ask about classes behind an owner', TYPES,
+    '  belowAnswers += result.below && !found;', '  belowAnswers += !BROKEN && result.below && !found;')
+brk('an editor takes its first answer for the final one', FRONTEND,
+    '      if (report.openQuestions != 0) {', '      if (!BROKEN && report.openQuestions != 0) {')
+brk('an editor judges imported bodies without a question', CHECK,
+    '    std::size_t open = types.answeredByDerived();', '    std::size_t open = types.answeredByDerived() + (BROKEN ? 1 : 0);')
+brk('an editor takes a module for the whole program', FRONTEND,
+    '        if (lowered.program.hostedStartupPlan())\n          if (auto whole', '        if (BROKEN || lowered.program.hostedStartupPlan())\n          if (auto whole')
+brk('an editor judges imports that it could not lower', FRONTEND,
+    '  if (!missing.empty() || !hir.valid() || !hir.inspectionGap.empty() ||\n      hir.omittedInstanceBodies != 0 ||',
+    '  if ((!BROKEN && !missing.empty()) || !hir.valid() || !hir.inspectionGap.empty() ||\n      hir.omittedInstanceBodies != 0 ||',
+    'the missing bodies are listed for the frontend, which then lowers everything again and drops what this pass says')
+brk('an editor judges imports whose bodies are not here', FRONTEND,
+    '    if (unit.recordedBodies || unit.compiledScalarInterface ||\n        unit.verifiedPackageBodies)\n      return std::nullopt;\n  if (wasCancelled',
+    '    if (!BROKEN && (unit.recordedBodies || unit.compiledScalarInterface ||\n        unit.verifiedPackageBodies))\n      return std::nullopt;\n  if (wasCancelled',
+    'only the driver gives the frontend files without their bodies. The editor reads every file')
+brk('an editor finishes a cancelled lowering of imports', FRONTEND,
+    '  if (wasCancelled(options))\n    return std::nullopt;\n  missing = ', '  if (!BROKEN && wasCancelled(options))\n    return std::nullopt;\n  missing = ',
+    'the next step asks again, so only time is lost. All of them together are the break after these')
+brk('an editor judges imports after it was cancelled', FRONTEND,
+    '      wasCancelled(options))\n    return std::nullopt;\n  const bool digests', '      (!BROKEN && wasCancelled(options)))\n    return std::nullopt;\n  const bool digests',
+    'the next step asks again, so only time is lost. All of them together are the break after these')
+brk('an editor does not hear that it was cancelled', FRONTEND,
+    'bool wasCancelled(const FrontendOptions &options) {\n  return options.cancellation &&', 'bool wasCancelled(const FrontendOptions &options) {\n  return !BROKEN && options.cancellation &&')
+brk('an editor proves a part of a program', FRONTEND,
+    '  if (report.openQuestions != 0)\n    return;\n', '  if (!BROKEN && report.openQuestions != 0)\n    return;\n')
+brk('an editor proves a module without its program', FRONTEND,
+    '      (part && !result.mir.hostedStartupPlan()) ||\n', '      (!BROKEN && part && !result.mir.hostedStartupPlan()) ||\n')
+brk('an editor asks nothing about who imports a module', FRONTEND,
+    '  if (options.lowerEntryUnitOnly && !options.requireEntryPoint)\n    return true;', '  if (!BROKEN && options.lowerEntryUnitOnly && !options.requireEntryPoint)\n    return true;')
+brk('an editor does not say that a build decides', FRONTEND,
+    '        result.leftToBuild = report.openQuestions;', '        result.leftToBuild = BROKEN ? 0 : report.openQuestions;')
+
+# --- what an error names first
+brk('a reason that follows from another is told first', MESSAGES,
+    '    return std::tuple(reason == callsUncovered', '    return std::tuple(BROKEN ? 0 : reason == callsUncovered')
+brk('reasons are told by their text', MESSAGES, 'place ? place->start : 0);', 'place && !BROKEN ? place->start : 0);')
+brk('what follows is told among the causes', MESSAGES, '(follows ? following : result)', '(follows && !BROKEN ? following : result)')
+brk('a borrow of a global does not name the unknown body', 'src/compiler/regions/check.cpp',
+    'found->second != key)', 'found->second != key && !BROKEN)')
+brk('unsafe is advised where the global is reached without C', 'src/compiler/regions/globals.cpp',
+    '      if (!follow(key, one))', '      if (!follow(key, one) && !BROKEN)')
+brk('unsafe is advised for a callback given in the call', 'src/compiler/regions/globals.cpp',
+    '            !callsBack(*callee, true, hir, program);', '            (BROKEN || !callsBack(*callee, true, hir, program));')
+
 # --- rows of an earlier build
 brk('a stored row relates nothing', BODY,
     '        recorded.insert_or_assign(key, std::move(*needs));',
@@ -1030,7 +1082,7 @@ brk('a field initializer only holds for one lifetime', BODY, '            storag
 brk('a field initializer names its own lifetimes', BODY, '      written = field->second.regions;\n      if (written.size() != layout.count)', '      if (!BROKEN) written = field->second.regions;\n      if (!BROKEN && written.size() != layout.count)')
 # A case with changed facts catches it. No program was found that needs the line.
 brk('an open class is used', BODY, '!(open && reason == openType)', '!(open && (BROKEN || reason == openType))')
-brk('initializers are not searched for names', CHECK, 'result = writtenTypes.initializerReason(type, fields, body, judged);', 'if (!BROKEN) result = writtenTypes.initializerReason(type, fields, body, judged);')
+brk('initializers are not searched for names', CHECK, 'result = writtenTypes->initializerReason(type, fields, body, judged);', 'if (!BROKEN) result = writtenTypes->initializerReason(type, fields, body, judged);')
 brk('a closure in a `thread_local` needs no search', CHECK, '        result = inThreadLocal(key.second);', '        result = BROKEN ? std::nullopt : inThreadLocal(key.second);')
 
 # --- threads and tasks
@@ -1408,9 +1460,9 @@ brk('a compiled function that proved nothing touches no global', GLOBALS,
 brk('code of another part of the program changes no global of a library', GLOBALS,
     '      if (any || effects.accesses.chosenElsewhere)\n', '      if (!BROKEN && (any || effects.accesses.chosenElsewhere))\n')
 brk('a conflict is left to a program that never follows', CHECK,
-    '      if (programFollows && access.what == codeChosenElsewhere) {\n', '      if ((BROKEN || programFollows) && access.what == codeChosenElsewhere) {\n')
+    '      if (judged != RegionProgram::Whole &&\n          access.what == codeChosenElsewhere) {\n', '      if ((BROKEN || judged != RegionProgram::Whole) &&\n          access.what == codeChosenElsewhere) {\n')
 brk('every conflict of a library is left to the program', CHECK,
-    '        ++report.leftToProgram;\n        continue;\n      }\n', '        ++report.leftToProgram;\n        continue;\n      }\n      if (BROKEN && programFollows)\n        continue;\n')
+    '        ++report.leftToProgram;\n        continue;\n      }\n', '        ++report.leftToProgram;\n        continue;\n      }\n      if (BROKEN && judged != RegionProgram::Whole)\n        continue;\n')
 brk('what surely changes any global passes for code chosen elsewhere', GLOBALS,
     '  into.chosenElsewhere = !certain(into) && !certain(from) &&\n', '  into.chosenElsewhere = (BROKEN || (!certain(into) && !certain(from))) &&\n')
 
@@ -1500,7 +1552,7 @@ brk('calls are known although a recorded target has no instance', GLOBALS,
 brk('calls are known although a body is not whole', GLOBALS,
     'program.incompleteBodies().empty() &&', '(BROKEN || program.incompleteBodies().empty()) &&')
 brk('calls are known in a program that does not start here', GLOBALS,
-    '  complete = program.hostedStartupPlan().has_value() &&', '  complete = (BROKEN || program.hostedStartupPlan().has_value()) &&')
+    '  complete = !part && program.hostedStartupPlan().has_value() &&', '  complete = !part && (BROKEN || program.hostedStartupPlan().has_value()) &&')
 
 # A name in a body is asked for what it stands for.
 brk('written: a call is asked for everything with its name', WRITTEN,
@@ -1531,6 +1583,14 @@ brk('written: a value argument is read as a type', SCHEMES,
     'if (argument.genericArgumentSyntax !=\n                      GenericArgumentSyntax::Value &&', 'if ((BROKEN || argument.genericArgumentSyntax !=\n                      GenericArgumentSyntax::Value) &&')
 brk('written: a value parameter hides the default of a type', WRITTEN,
     'return bool(parameter.pack);', 'return bool(parameter.pack) || (BROKEN && parameter.valueType);')
+
+# The table of these names is kept from one constant to the next.
+brk('written: a kept table forgets which variables it has', WRITTEN,
+    'variables == other.variables &&', '(BROKEN || variables == other.variables) &&')
+brk('written: a kept table forgets which declarations it has', WRITTEN,
+    'return declarations == other.declarations &&', 'return (BROKEN || declarations == other.declarations) &&')
+brk('written: a kept table forgets its target', WRITTEN,
+    '         target == other.target;', '         (BROKEN || target == other.target);')
 
 # --- pairs: with only one of the two the answer is the same
 pair('an operand without an access goes unnoticed', 'an operand of an unknown kind is nothing',

@@ -33,10 +33,10 @@ python3 scripts/agent_workflow.py protection
   (`scripts/tree_consistency.py run`), and a macOS arm64 and Linux x64 build running
   `feedback-fast` and the `gti-test` entries, with per-case JUnit reports
   uploaded as `gti-test-<platform>-<attempt>`. Linux runs `gti_test_ui`, every
-  `tests/ui` shard `gti_test_ui_<i>`, `gti_test_examples` and
-  `gti_unit_tests`. macOS, whose hosted runners are scarce, runs what differs
+  `tests/ui` shard `gti_test_ui_<i>`, `gti_test_examples` and every
+  `tests/unit` shard `gti_unit_tests_<i>`. macOS, whose hosted runners are scarce, runs what differs
   on the platform: `gti_test_ui` (runner self-test, tidy, `tests/project`,
-  `tests/lsp`), `gti_unit_tests` and one `tests/ui` shard chosen from the
+  `tests/lsp`), every `gti_unit_tests_<i>` and one `tests/ui` shard chosen from the
   commit's hash, so successive candidates rotate through every shard
   (`validation_checks.py gate-tests`, the matrix row's `gate` and `rotate`);
   full validation runs every shard and `gti_test_examples` on macOS after
@@ -368,7 +368,7 @@ The previous GitHub-era workflows are archived under
 `docs/plans/archive/github-actions-20261024/` and do not run.
 
 Compiler sanitizer coverage is one library partition, its curated CTest subset
-(including `gti_unit_tests`, the compiler-API checks) and the instrumented
+(including the `gti_unit_tests_<i>` shards, the compiler-API checks) and the instrumented
 runner's self-test, plus sixteen `gti-test-instrumented` shards over `tests/ui`
 and `tests/project`, which analyse every former compiler-aggregate case with
 the sanitized compiler. The existing

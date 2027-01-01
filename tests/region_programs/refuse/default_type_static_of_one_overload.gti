@@ -1,6 +1,6 @@
 // Of two methods with the name, the call runs the one with the default.
 //! a callable for one lifetime
-import std;
+import std.functional;
 struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}

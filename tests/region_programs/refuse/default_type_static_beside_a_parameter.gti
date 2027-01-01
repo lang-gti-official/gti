@@ -1,6 +1,7 @@
 // Nobody says what a default is that names another parameter.
 //! can bring a lifetime
-import std;
+import std.functional;
+import std.utility;
 struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}

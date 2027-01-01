@@ -907,8 +907,8 @@ def auto_revert_contract(root):
 def gti_test_tiers_contract(root):
     """The gti-test tiers run where docs/plans/archive/test-suite-redesign.md section 7
     puts them: a pull request runs gti_test_ui, every tests/ui shard,
-    gti_test_examples and gti_unit_tests on Linux, and gti_test_ui,
-    gti_unit_tests and one tests/ui shard chosen from the commit on macOS; a
+    gti_test_examples and every gti_unit_tests_<i> on Linux, and gti_test_ui,
+    every gti_unit_tests_<i> and one tests/ui shard chosen from the commit on macOS; a
     merge-queue candidate runs only the Linux row; a main dispatch runs both;
     all with per-case JUnit, and the PR holds changed cases to half their limit
     (gti_test_ui is the runner, tidy, tests/project and tests/lsp;
@@ -920,7 +920,7 @@ def gti_test_tiers_contract(root):
     fast = jobs(ci)["fast"]
     checks = load_module(root / "scripts/validation_checks.py", "validation_checks_tiers_contract")
     # gti_test_ui and its tests/ui shards gti_test_ui_<i> (tests/gti_test.cmake).
-    tiers = "gti_test_ui(_[0-9]+)?|gti_test_examples|gti_unit_tests"
+    tiers = "gti_test_ui(_[0-9]+)?|gti_test_examples|gti_unit_tests_[0-9]+"
     # The rows live in the plan job, which keeps the event's platforms; the
     # fast job's matrix is exactly that output, never a static list.
     plan = jobs(ci)["plan"]
@@ -978,17 +978,18 @@ def gti_test_tiers_contract(root):
     selection = fast.split("name: Select this commit's gti-test entries", 1)[1].split("- name:", 1)[0]
     assert "validation_checks.py gate-tests --build build" in selection and '--sha "${GITHUB_SHA}"' in selection
     assert "GTI_GATE: ${{ matrix.gate }}" in selection and "GTI_ROTATE: ${{ matrix.rotate }}" in selection
-    registered = ["gti_test_ui", "gti_test_examples", "gti_unit_tests", "llvm_backend_cli",
+    registered = ["gti_test_ui", "gti_test_examples", "gti_unit_tests_1", "gti_unit_tests_2", "llvm_backend_cli",
                   *(f"gti_test_ui_{index}" for index in range(1, 9))]
     assert checks.gate_tests(registered, tiers, 0, "0" * 40) == (tiers, [])
     covered = set()
     for prefix in range(8):
-        pattern, chosen = checks.gate_tests(registered, "gti_test_ui|gti_unit_tests", 1, f"{prefix:012x}" + "0" * 28)
+        pattern, chosen = checks.gate_tests(registered, "gti_test_ui|gti_unit_tests_[0-9]+", 1, f"{prefix:012x}" + "0" * 28)
         selected = {name for name in registered if re.fullmatch("^(" + pattern + ")$", name)}
-        assert len(chosen) == 1 and selected == {"gti_test_ui", "gti_unit_tests", *chosen}, (pattern, selected)
+        assert len(chosen) == 1 and selected == {"gti_test_ui", "gti_unit_tests_1", "gti_unit_tests_2",
+                                                       *chosen}, (pattern, selected)
         covered |= set(chosen)
     assert covered == {f"gti_test_ui_{index}" for index in range(1, 9)}, "the shard rotates through all eight"
-    for gate, rotate, sha in (("gti_test_ui|gti_unit_tests", 9, "0" * 40), ("nothing", 0, "0" * 40),
+    for gate, rotate, sha in (("gti_test_ui|gti_unit_tests_[0-9]+", 9, "0" * 40), ("nothing", 0, "0" * 40),
                               ("gti_test_ui", 1, "HEAD")):
         try:
             checks.gate_tests(registered, gate, rotate, sha)
@@ -1000,7 +1001,7 @@ def gti_test_tiers_contract(root):
     # only the darwin set, as full validation does.
     darwin = checks.darwin_set(root)
     assert checks.declared_scope(["gti_test_ui_3", "llvm_backend_cli", "execution_coverage"], "darwin",
-                                 "gti_test_ui|gti_unit_tests|gti_test_ui_3", darwin) == (
+                                 "gti_test_ui|gti_unit_tests_[0-9]+|gti_test_ui_3", darwin) == (
         ["llvm_backend_cli"], ["gti_test_ui_3"], ["execution_coverage"])
     assert checks.declared_scope(["gti_test_ui_3", "execution_coverage"], "linux", tiers, darwin) == (
         ["execution_coverage"], ["gti_test_ui_3"], [])
@@ -1021,7 +1022,7 @@ def gti_test_tiers_contract(root):
                    "name: Re-run the tests this pull request declares", "name: Upload gti-test reports"],
             "the tiers run after fast feedback, then the budget, then declared tests")
     step = fast.split("name: Run the runner, project, editor, example and unit baselines", 1)[1].split("- name:", 1)[0]
-    assert '-R "^(gti_test_ui|gti_test_examples|gti_unit_tests)$"' in step
+    assert '-R "^(gti_test_ui|gti_test_examples|gti_unit_tests_[0-9]+)$"' in step
     declared = fast.split("name: Re-run the tests this pull request declares", 1)[1].split("- name:", 1)[0]
     assert "GTI_GATE_TESTS: ${{ steps.tiers.outputs.pattern }}" in declared
     assert '--platform "${GTI_PLATFORM}" --ran "${GTI_GATE_TESTS}"' in declared
@@ -1053,6 +1054,8 @@ def gti_test_tiers_contract(root):
     assert "gti_test_report(${gti_test_ui_name} gti_test_ui_shard_report)" in cmake
     shards = int(re.search(r"set\(gti_test_ui_shards ([0-9]+)\)", cmake).group(1))
     shard_names = {f"gti_test_ui_{index}" for index in range(1, shards + 1)}
+    shards = int(re.search(r"set\(gti_unit_test_shards ([0-9]+)\)", cmake).group(1))
+    unit_names = {f"gti_unit_tests_{index}" for index in range(1, shards + 1)}
     assert all(f"add_test(NAME {name}" in cmake
                for name in ("gti_test_slow", "gti_test_isolate", "gti_test_package"))
     assert '"^gti_test_(slow|isolate|package)$"' in (root / "tests/TestThroughput.cmake").read_text(), \
@@ -1060,7 +1063,8 @@ def gti_test_tiers_contract(root):
     # Full validation: Linux runs every registered per-commit test; macOS runs
     # the gti-test entries through the darwin list.
     darwin = json.loads((root / "tests/ci_darwin_tests.json").read_text())["tests"]
-    assert {"gti_test_ui", "gti_test_examples", "gti_unit_tests"} | shard_names <= set(darwin)
+    assert {"gti_test_ui", "gti_test_examples"} | shard_names <= set(darwin)
+    assert unit_names == {name for name in darwin if name.startswith("gti_unit_tests")}
     assert not {"gti_test_slow", "gti_test_isolate", "gti_test_package"} & set(darwin)
     # The committed seeds, not the working file: full validation overwrites the
     # working table with the newest refreshed artifact, which predates any entry
@@ -1069,8 +1073,8 @@ def gti_test_tiers_contract(root):
                             capture_output=True, text=True, timeout=30, check=False)
     durations = json.loads(seeded.stdout if seeded.returncode == 0 else
                            (root / "tests/ci_test_durations.json").read_text())["seconds"]
-    for name in ("gti_test_ui", "gti_test_examples", "gti_unit_tests", "gti_test_slow", "gti_test_isolate",
-                 *sorted(shard_names)):
+    for name in ("gti_test_ui", "gti_test_examples", "gti_test_slow", "gti_test_isolate",
+                 *sorted(shard_names | unit_names)):
         assert name in durations, f"{name} has no shard-balancing duration"
     # The slow tier reports its gti-test cases per case.
     slow = jobs((workflows / "slow.yml").read_text())["shards"]
@@ -1090,7 +1094,7 @@ def gti_test_tiers_contract(root):
     assert 'pattern="${GTI_SANITIZER_TESTS}|^gti_test_ui$"' in compiler
     # The compiler-API checks that left the aggregate for tests/unit keep a
     # sanitized run in the library subset.
-    assert "GTI_SANITIZER_TESTS: '^gti_unit_tests$|" in compiler
+    assert "GTI_SANITIZER_TESTS: '^gti_unit_tests_[0-9]+$|" in compiler
     shards = sanitizers["gti-test-instrumented"]
     assert "shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]" in shards and "fail-fast: false" in shards
     assert "runs-on: ubuntu-24.04\n" in shards, "the shards use the standard hosted runner"
