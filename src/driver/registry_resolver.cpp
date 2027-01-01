@@ -34,7 +34,14 @@ std::map<RegistryPackageKey, RegistrySelection> resolveRegistryPackages(
       throw RegistryError("GTI-B1710",
                           "Invalid registry package identity or requirement.");
     if (range) {
-      constraints[key].push_back({range, {}, {}});
+      auto lower = std::string_view(tag);
+      if (!lower.empty() && (lower.front() == '=' || lower.front() == '^' ||
+                             lower.front() == '~'))
+        lower.remove_prefix(1);
+      constraints[key].push_back(
+          {range,
+           {},
+           parsePackageVersion(lower) ? std::string(lower) : std::string{}});
       return;
     }
     auto [it, fresh] = targets.try_emplace({key, tag});
@@ -72,6 +79,7 @@ std::map<RegistryPackageKey, RegistrySelection> resolveRegistryPackages(
            std::optional<RegistrySelection>>
       metadata;
   std::map<RegistryPackageKey, std::vector<std::string>> available;
+  std::map<RegistryPackageKey, RegistryError> deniedListings;
   std::optional<RegistryPackageKey> missing;
   std::size_t metadataBytes = 0;
   const auto getMetadata =
@@ -274,7 +282,34 @@ std::map<RegistryPackageKey, RegistrySelection> resolveRegistryPackages(
     if (onlyLock) {
       return std::nullopt;
     }
-    for (const auto &version : getVersions(key)) {
+    // A public generic file can be readable even when anonymous enumeration
+    // is disabled. Probe only complete versions supplied by this branch's
+    // requirements, never tags, guesses, or credentials rejected by Gitea.
+    std::vector<std::string> declared;
+    const std::vector<std::string> *versions;
+    try {
+      if (auto denied = deniedListings.find(key);
+          denied != deniedListings.end())
+        throw denied->second;
+      versions = &getVersions(key);
+    } catch (const RegistryError &error) {
+      if (!error.anonymousListingDenied)
+        throw;
+      deniedListings.try_emplace(key, error);
+      for (const auto &req : next->second)
+        if (!req.target.empty())
+          declared.push_back(req.target);
+      if (declared.empty())
+        throw;
+      std::sort(declared.begin(), declared.end(),
+                [](const auto &a, const auto &b) {
+                  return *parsePackageVersion(a) > *parsePackageVersion(b);
+                });
+      declared.erase(std::unique(declared.begin(), declared.end()),
+                     declared.end());
+      versions = &declared;
+    }
+    for (const auto &version : *versions) {
       if (locked && !latest && locked->version == version) {
         continue;
       }
@@ -298,9 +333,16 @@ std::map<RegistryPackageKey, RegistrySelection> resolveRegistryPackages(
   }
   if (!solution) {
     if (missing && rootConstraints.contains(*missing)) {
-      throw RegistryError("GTI-B1711", "Package '" + missing->identity() +
-                                           "' was not found in the registry.");
+      throw RegistryError(
+          "GTI-B1711",
+          "Package '" + missing->identity() +
+              "' was not found or is not visible in the registry.");
     }
+    if (missing)
+      throw RegistryError(
+          "GTI-B1716",
+          "No compatible package graph. Dependency '" + missing->identity() +
+              "' was not found or is not visible in the registry.");
     throw RegistryError(
         "GTI-B1716",
         "No compatible package versions satisfy the complete dependency graph; "

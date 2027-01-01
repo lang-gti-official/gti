@@ -193,6 +193,14 @@ public:
       if (reply.status == 404) {
         return versions;
       }
+      if (reply.status == 401 || reply.status == 403) {
+        RegistryError denied("GTI-B1713",
+                             "Cannot list versions of '" + registryIdentity +
+                                 ":" + std::string(package) + "' (HTTP " +
+                                 std::to_string(reply.status) + ").");
+        denied.anonymousListingDenied = page == 1 && !credential();
+        throw denied;
+      }
       require(reply, 200);
       auto json = llvm::json::parse(reply.body);
       if (!json || !json->getAsArray()) {
@@ -226,6 +234,11 @@ public:
     if (reply.status == 404) {
       return std::nullopt;
     }
+    if (reply.status == 401 || reply.status == 403)
+      throw RegistryError(
+          "GTI-B1713", "Cannot read metadata for '" + registryIdentity + ":" +
+                           std::string(package) + "@" + std::string(version) +
+                           "' (HTTP " + std::to_string(reply.status) + ").");
     require(reply, 200);
     return std::move(reply.body);
   }
@@ -236,6 +249,12 @@ public:
     if (reply.status == 404) {
       throw RegistryError("GTI-B1715", "Published package archive is missing.");
     }
+    if (reply.status == 401 || reply.status == 403)
+      throw RegistryError("GTI-B1713", "Cannot download archive for '" +
+                                           registryIdentity + ":" +
+                                           std::string(package) + "@" +
+                                           std::string(version) + "' (HTTP " +
+                                           std::to_string(reply.status) + ").");
     require(reply, 200);
     return std::move(reply.body);
   }
