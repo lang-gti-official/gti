@@ -1,0 +1,25 @@
+// `run` calls `h` with text for `a`. What `h` points to keeps it as `static` text.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+mut std::string_view<static>* where = nullptr;
+void keep(std::string_view<static> text) {
+  unsafe {
+    if (where != nullptr) { *where = text; }
+  }
+}
+void run<lifetime a>(std::function_ptr<void(std::string_view<static>)> k, std::string_view<a> text) {
+  std::function_ptr<void(std::string_view<a>)> h = k;
+  h(text);
+}
+int main() {
+  unsafe { where = &slot; }
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    run(std::function_ptr<void(std::string_view<static>)>(keep), local.view());
+  }
+  return 0;
+}

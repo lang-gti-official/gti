@@ -1,6 +1,5 @@
 // The member with the alias's name does not excuse a real use of the alias.
 //! conflicts with a borrow
-import std;
 struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}

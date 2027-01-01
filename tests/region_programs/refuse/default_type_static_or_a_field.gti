@@ -1,0 +1,31 @@
+// A called method is no field, also where a field has the same name. Its
+// default names another one, so only the name tells that it brings `static`.
+//! can bring a lifetime: run
+import std.functional;
+import std.utility;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Sink<U> {
+  mut U* slot = nullptr;
+public:
+  Sink() {}
+  int put(U value) { return 0; }
+};
+struct Field {
+  std::function<int(int)> run;
+  Field(std::function<int(int)> run) : run(std::move(run)) {}
+};
+class Method {
+public:
+  Method() {}
+  Sink<U> run<T = View<static>, U = T>() { return Sink<U>(); }
+};
+int main() {
+  int local = 1;
+  Field field{std::function<int(int)>([](int one) -> int { return one; })};
+  Method method{};
+  auto sink = method.run();
+  return field.run(1) + sink.put(View<_>(local)) - 1;
+}

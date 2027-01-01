@@ -1,0 +1,16 @@
+// A class that holds only the pointer changes its lifetimes as the pointer does.
+//! native
+import std.functional;
+import std.string_view;
+class Calls<R(Args...)> {
+public:
+  std::function_ptr<R(Args...)> f;
+  Calls(std::function_ptr<R(Args...)> f) : f(f) {}
+};
+void takes<lifetime a>(Calls<void(std::string_view<a>)>& h, std::string_view<a> text) {
+  Calls<void(std::string_view<static>)>& wide = h;
+}
+void gives<lifetime a>(Calls<std::string_view<static>(int)>& h, std::string_view<a> text) {
+  Calls<std::string_view<a>(int)>& wide = h;
+}
+int main() { return 0; }

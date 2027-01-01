@@ -1,0 +1,25 @@
+// `give` needs a callable for any text, so it is no function for one that takes
+// only `static` text.
+//! This callable takes borrows of one lifetime only
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+mut std::string_view<static>* where = nullptr;
+void keep(std::string_view<static> text) {
+  unsafe {
+    if (where != nullptr) { *where = text; }
+  }
+}
+void give(std::function_ptr<void(std::string_view)> f) {
+  std::string local{"a text that is long enough to live on the heap"};
+  f(local.view());
+}
+int main() {
+  unsafe { where = &slot; }
+  std::function_ptr<void(std::function_ptr<void(std::string_view)>)> g{give};
+  std::function_ptr<void(std::function_ptr<void(std::string_view<static>)>)> h = g;
+  h(std::function_ptr<void(std::string_view<static>)>(keep));
+  return 0;
+}

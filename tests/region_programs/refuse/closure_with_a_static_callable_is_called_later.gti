@@ -1,0 +1,28 @@
+// The closure meets the clause, as its pointer is for `static` text. Then a call
+// must give such text.
+//! This callable takes borrows of one lifetime only
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+mut std::string_view<static>* where = nullptr;
+void keep(std::string_view<static> text) {
+  unsafe {
+    if (where != nullptr) { *where = text; }
+  }
+}
+void need<T, lifetime a>() requires outlives<T, a> {}
+void ask<F>(F f) {
+  need<F, static>();
+  std::string local{"a text that is long enough to live on the heap"};
+  f(local.view());
+}
+void go<lifetime a>(std::function_ptr<void(std::string_view<a>)> g, std::string_view<a> text) {
+  ask([g](std::string_view<a> x) -> void { g(x); });
+}
+int main() {
+  unsafe { where = &slot; }
+  go(std::function_ptr<void(std::string_view<static>)>(keep), "t");
+  return 0;
+}

@@ -94,6 +94,7 @@ auto SemanticVisitor::Impl::freezePreamble() -> void {
 auto SemanticVisitor::Impl::detachFromCaller() -> void {
   // Both preamble adoption and edited-body workers create fresh request
   // caches. Don't pin staged HIR/MIR and idle query workers to the snapshot.
+  keptWrittenTypes.reset();
   requestSession.stagedConstants.reset();
   requestSession.completeReturnQueries.reset();
   requestSession.rawResultQueries.reset();

@@ -1,0 +1,28 @@
+export module twice;
+import std.syntax;
+
+// `twice!({value})` calls a lambda whose parameter is a new name.
+export #macro(proc) std::syntax::expr twice(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto value = std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64);
+  auto saved = std::syntax::reference(std::syntax::fresh("saved", at));
+  mut auto output = std::syntax::punctuation("[", at);
+  output = std::syntax::join(output, std::syntax::punctuation("]", at));
+  output = std::syntax::join(output, std::syntax::punctuation("(", at));
+  output = std::syntax::join(output, std::syntax::keyword("int", at));
+  output = std::syntax::join(output, saved);
+  output = std::syntax::join(output, std::syntax::punctuation(")", at));
+  output = std::syntax::join(output, std::syntax::punctuation("->", at));
+  output = std::syntax::join(output, std::syntax::keyword("int", at));
+  output = std::syntax::join(output, std::syntax::punctuation("{", at));
+  output = std::syntax::join(output, std::syntax::keyword("return", at));
+  output = std::syntax::join(output, saved);
+  output = std::syntax::join(output, std::syntax::punctuation("+", at));
+  output = std::syntax::join(output, saved);
+  output = std::syntax::join(output, std::syntax::punctuation(";", at));
+  output = std::syntax::join(output, std::syntax::punctuation("}", at));
+  output = std::syntax::join(output, std::syntax::punctuation("(", at));
+  output = std::syntax::join(output, value);
+  output = std::syntax::join(output, std::syntax::punctuation(")", at));
+  return std::syntax::parse(output);
+}

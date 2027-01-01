@@ -1,0 +1,39 @@
+// The destructor hands its callable to a function that keeps it. The text that
+// the callable holds has ended when the kept copy is used.
+//! main: the end of its value
+import std.memory;
+import std.optional;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+void keep<std::move_constructible F>(F operation, std::shared_ptr<std::ref_cell<std::optional<F>>> out) {
+  mut auto slot = out->borrow_mut();
+  *slot = std::optional<F>(std::move(operation));
+}
+class Guard<std::move_constructible F> {
+  F operation;
+  std::shared_ptr<std::ref_cell<std::optional<F>>> out;
+public:
+  Guard(F operation, std::shared_ptr<std::ref_cell<std::optional<F>>> out)
+      : operation(std::move(operation)), out(std::move(out)) {}
+  ~Guard() {
+    F copy = this.operation;
+    keep<F>(std::move(copy), this.out.clone());
+  }
+};
+class Show {
+  std::string_view text;
+public:
+  Show(std::string_view text) : text(text) {}
+  bool operator()() { return this.text.size() == 0; }
+};
+int main() {
+  auto out = std::make_shared<std::ref_cell<std::optional<Show>>>(std::optional<Show>());
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    Guard<Show> guard{Show(local.view()), out.clone()};
+  }
+  auto last = out->borrow();
+  return (*last).has_value() ? 0 : 1;
+}

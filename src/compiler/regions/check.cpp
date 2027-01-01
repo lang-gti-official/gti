@@ -139,11 +139,14 @@ public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
                RegionSchemeProvider &schemes, bool digests,
                const NativeConstantCoverage *constantCoverage = nullptr,
-               bool programFollows = false, bool staged = false)
+               RegionProgram judged = RegionProgram::Whole, bool staged = false)
       : hir(hir), program(program), schemes(schemes), digests(digests),
-        constantCoverage(constantCoverage), programFollows(programFollows),
-        closedCalls(hir, program, staged), types(program, schemes, digests),
-        writtenTypes(schemes.declarations(), hir, program.target()) {
+        constantCoverage(constantCoverage), judged(judged),
+        closedCalls(hir, program, staged, judged == RegionProgram::Part),
+        types(program, schemes, digests),
+        writtenTypes(
+            WrittenTypes::find({schemes.declarations(), hir, program.target()},
+                               schemes.keptWrittenTypes())) {
     types.staged = staged;
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
@@ -238,6 +241,9 @@ public:
         if (const auto found = globalRows.find(key); found != globalRows.end())
           report.row.globals = found->second;
       }
+    if (judged == RegionProgram::Part)
+      result.openQuestions = openQuestions();
+    explainGlobals();
     for (const Key &key : listed) {
       blameCallable(reports.at(key));
       result.bodies.push_back(std::move(reports.at(key)));
@@ -261,7 +267,7 @@ private:
   RegionSchemeProvider &schemes;
   const bool digests;
   const NativeConstantCoverage *constantCoverage;
-  const bool programFollows;
+  const RegionProgram judged;
   const ClosedCalls closedCalls;
   TypeTable types;
   InferredTable inferred;
@@ -633,6 +639,28 @@ private:
   }
   std::set<Key> acceptedTwice;
 
+  // How often files that are not here could change an answer. They can have
+  // code that a call runs without naming it, an override that asks its callers
+  // for something, and a class behind an owner of its base.
+  std::size_t openQuestions() {
+    std::size_t open = types.answeredByDerived();
+    for (const auto &[key, report] : reports)
+      open += report.leftToProgram;
+    for (const MirBodyAddress &address : enumerateMirBodyAddresses(program))
+      if (const MirBody *body = findMirBody(program, address))
+        for (const MirBlock &block : body->blocks)
+          for (const MirInstruction &one : block.instructions) {
+            if (one.tombstone || one.dispatch == CallDispatch::Static ||
+                !one.functionTarget)
+              continue;
+            const SignatureShape *const shape =
+                methodShape({MirBodyKind::Function, *one.functionTarget});
+            if (!shape || shape->mayBeDoubted())
+              ++open;
+          }
+    return open;
+  }
+
   // Whoever calls the method that this one overrides is asked for its needs.
   bool askedOfBases(const Key &key, const InferredRelations &needs) {
     if (needs.empty() || !dispatched(key))
@@ -773,7 +801,7 @@ private:
   // The precomputed edit depends on the complete set of missing relations.
   // A surviving error alone cannot justify edits for the discarded ones.
   std::set<Key> uncertainEdits;
-  const WrittenTypes writtenTypes;
+  const std::shared_ptr<const WrittenTypes> writtenTypes;
   std::map<Key, std::optional<std::string>> writtenBodies;
   std::map<Key, BodyWrites> writes;
   // Bodies that lack a part of their source.
@@ -1066,6 +1094,78 @@ private:
   // known.
   static constexpr std::string_view globalGuard =
       "a borrow of a mutable global";
+
+  // Says for the reader where an answer about globals comes from. No verdict
+  // depends on it.
+  void explainGlobals() {
+    std::optional<std::map<Key, Key>> sources;
+    std::optional<CallbackSearch> search;
+    for (auto &[key, report] : reports) {
+      if (report.verdict == RegionVerdict::Unsupported &&
+          report.unsupported.contains(std::string(globalGuard))) {
+        if (!sources)
+          sources =
+              unknownEffectSources(hir, program, localGlobals, &closedCalls);
+        if (const auto found = sources->find(key);
+            found != sources->end() && found->second != key)
+          report.unknownEffects = {.address = {.kind = found->second.first,
+                                               .owner = found->second.second},
+                                   .name = describe(found->second)};
+      }
+      if (report.verdict != RegionVerdict::Rejected)
+        continue;
+      for (RegionCheckError &error : report.errors) {
+        if (error.access != RegionCheckError::Access::Callee ||
+            error.global.empty())
+          continue;
+        if (!search)
+          search.emplace(hir, program, localGlobals, closedCalls);
+        for (const CallbackSearch::Call &call :
+             search->find(key, error.instruction, error.global,
+                          error.exclusiveBorrow, 3)) {
+          const MirInstruction *const made =
+              instructionOf(call.caller, call.instruction);
+          const auto *const function =
+              made && made->functionTarget
+                  ? hir.findFunctionInstance(*made->functionTarget)
+                  : nullptr;
+          if (!function || !function->source)
+            continue;
+          error.callsBack.push_back(
+              {.function = std::string(function->source->name().lexeme),
+               .place = sourceOf(call.caller, call.instruction, true),
+               .callback =
+                   call.callback ? describe(*call.callback) : std::string(),
+               .global = globalName(error.global)});
+        }
+      }
+    }
+  }
+
+  std::string globalName(std::string_view identity) {
+    const auto named = [&](const auto &rows) -> std::string {
+      for (const auto &row : rows)
+        if (row.source)
+          if (const auto &storage = types.globalStorage(row.symbol, hir);
+              storage && storage->identity == identity)
+            return std::string(row.source->name().lexeme);
+      return {};
+    };
+    std::string name = named(hir.threadLocalStorage());
+    return name.empty() ? named(hir.programInitializationPlan().steps) : name;
+  }
+
+  const MirInstruction *instructionOf(const Key &key,
+                                      MirInstructionId id) const {
+    const MirBody *const body =
+        findMirBody(program, {.kind = key.first, .owner = key.second});
+    if (body)
+      for (const MirBlock &block : body->blocks)
+        for (const MirInstruction &one : block.instructions)
+          if (one.id == id)
+            return &one;
+    return nullptr;
+  }
 
   // Only for the reader of the finished report. Until then the body counts as
   // one that cannot be judged, and it is accepted at no time.
@@ -1589,6 +1689,10 @@ private:
     report.loans = problem.loans.size();
     report.accesses = problem.accesses.size();
     report.unsupported = generated.unsupported;
+    report.unsupportedAt.clear();
+    for (const auto &[reason, instruction] : generated.unsupportedAt)
+      if (auto place = sourceOf(key, instruction, true))
+        report.unsupportedAt.emplace(reason, std::move(*place));
     report.oneLifetimeCallable =
         sourceOf(key, generated.oneLifetimeCallable, true);
     if (key.first == MirBodyKind::Function ||
@@ -1654,7 +1758,8 @@ private:
 
     for (const Conflict &conflict : solution.conflicts) {
       const FlowOrigin &access = generated.accesses[conflict.access];
-      if (programFollows && access.what == codeChosenElsewhere) {
+      if (judged != RegionProgram::Whole &&
+          access.what == codeChosenElsewhere) {
         ++report.leftToProgram;
         continue;
       }
@@ -1701,6 +1806,10 @@ private:
           kind != AccessKind::EndBody && access.what != "a destructor")
         error.source = sourceOf(key, access.instruction, true);
       error.kind = kindOf(generated, conflict);
+      if (const auto global =
+              generated.canonicalGlobalLoans.find(conflict.loan);
+          global != generated.canonicalGlobalLoans.end())
+        error.global = global->second.place.storage;
       error.borrow = sourceOf(key, generated.loans[conflict.loan], true);
       if (!error.borrow)
         error.borrow = declarationOf(key);
@@ -3198,16 +3307,16 @@ private:
       for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())
         addJudged({MirBodyKind::ThreadLocalInitializer, storage.symbol},
                   judged);
-      result = instance ? writtenTypes.reason(instance->source,
-                                              owner(instance->owner),
-                                              instance->body, judged)
+      result = instance ? writtenTypes->reason(instance->source,
+                                               owner(instance->owner),
+                                               instance->body, judged)
                         : "a body without its source";
     };
     const auto initializers = [&](const ClassDecl *type, bool fields,
                                   const HirBody &body) {
       WrittenTypes::Judged judged;
       addJudged(key, judged);
-      result = writtenTypes.initializerReason(type, fields, body, judged);
+      result = writtenTypes->initializerReason(type, fields, body, judged);
     };
     if (key.first == MirBodyKind::Function)
       search(hir.findFunctionInstance(key.second));
@@ -3414,10 +3523,10 @@ private:
 
 RegionCheckReport checkRegions(const HirProgram &hir, const MirProgram &mir,
                                RegionSchemeProvider &schemes, bool digests,
-                               bool programFollows) {
+                               RegionProgram judged) {
   const auto start = Clock::now();
   RegionCheckReport report =
-      ProgramCheck(hir, mir, schemes, digests, nullptr, programFollows).run();
+      ProgramCheck(hir, mir, schemes, digests, nullptr, judged).run();
   report.hasMir = true;
   report.microseconds = since(start);
   return report;
@@ -3427,8 +3536,9 @@ RegionCheckReport regions::checkStaged(const HirProgram &hir,
                                        const MirProgram &mir,
                                        RegionSchemeProvider &schemes) {
   const auto start = Clock::now();
-  RegionCheckReport report =
-      ProgramCheck(hir, mir, schemes, false, nullptr, false, true).run();
+  RegionCheckReport report = ProgramCheck(hir, mir, schemes, false, nullptr,
+                                          RegionProgram::Whole, true)
+                                 .run();
   report.hasMir = true;
   report.microseconds = since(start);
   return report;
@@ -3436,10 +3546,10 @@ RegionCheckReport regions::checkStaged(const HirProgram &hir,
 
 RegionCheckReport checkRegionsWithConstantCoverage(
     const HirProgram &hir, const MirProgram &mir, RegionSchemeProvider &schemes,
-    const NativeConstantCoverage *coverage, bool programFollows) {
+    const NativeConstantCoverage *coverage, RegionProgram judged) {
   const auto start = Clock::now();
   RegionCheckReport report =
-      ProgramCheck(hir, mir, schemes, false, coverage, programFollows).run();
+      ProgramCheck(hir, mir, schemes, false, coverage, judged).run();
   report.hasMir = true;
   report.microseconds = since(start);
   return report;

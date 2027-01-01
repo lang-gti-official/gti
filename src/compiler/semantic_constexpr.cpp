@@ -1789,6 +1789,9 @@ public:
   std::vector<const Stmt *> declarations() override {
     return impl.regionDeclarations();
   }
+  std::shared_ptr<const regions::WrittenTypes> *keptWrittenTypes() override {
+    return &impl.keptWrittenTypes;
+  }
 
 private:
   Impl &impl;

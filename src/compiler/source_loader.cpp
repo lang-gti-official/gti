@@ -337,9 +337,10 @@ SourceGraph SourceLoader::load(
   std::vector<SourceUnitId> preludes;
   const std::filesystem::path canonicalEntry = canonicalPath(entryPath);
   for (const std::filesystem::path &preludePath : preludePaths) {
-    const SourceUnitId prelude =
-        loadFile(canonicalPath(preludePath), false, true, nullptr, std::nullopt,
-                 SourceUnitRole::Prelude);
+    const auto path = canonicalPath(preludePath);
+    const SourceUnitId prelude = loadFile(
+        path, false, true, nullptr, standardModuleNameForExistingPath(path),
+        SourceUnitRole::Prelude);
     preludes.push_back(prelude);
     graph.addPreludeRoot(prelude);
   }

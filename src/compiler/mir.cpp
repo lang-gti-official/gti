@@ -918,7 +918,8 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place) {
       (place.type.kind != SemanticType::Class &&
        place.type.kind != SemanticType::Lambda &&
        place.type.kind != SemanticType::StringView) ||
-      !place.traits.containsBorrowedState ||
+      (!place.traits.containsBorrowedState &&
+       place.type.kind != SemanticType::StringView) ||
       place.access != AccessMode::Mutable) {
     return {};
   }
@@ -931,8 +932,13 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place) {
   const auto *retained = loan != nullptr && loan->storedDependency != 0
                              ? body.findLoan(loan->storedDependency)
                              : nullptr;
+  // A text call can publish an exact Stored dependency even when its earlier
+  // aggregate trait says ownerless (for example, an array-element subview).
+  // The concrete producer, group, source and drop proof below still apply.
+  const bool textCall = place.type.kind == SemanticType::StringView &&
+                        producer && producer->kind == MirInstructionKind::Call;
   if (!materialization || producer->info.type != place.type ||
-      !producer->info.traits.containsBorrowedState ||
+      (!producer->info.traits.containsBorrowedState && !textCall) ||
       producer->info.category != ValueCategory::Value || loan == nullptr ||
       loan->kind != MirLoanKind::Stored || loan->entry || loan->escapes ||
       (!loan->carriers.empty() && loan->access != AccessMode::ReadOnly) ||
@@ -3227,6 +3233,10 @@ struct MirPlaceObservationSink {
         if (!canRead(place))
           borrowStops[point.block].push_back({place, point});
   }
+
+  // Answers from where each exclusive loan starts and ends, for a body whose
+  // loans do not fit together as the full walk requires.
+  void borrowingFromEnds();
 
   void ownership(Point point, const MirOwnershipFlowState &state,
                  bool entry = false) {
@@ -11286,6 +11296,120 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
 
 // Every place of persistent storage that the body names. A reference to it is
 // made in some body, whose borrow counts as an access of that kind.
+void MirPlaceObservationSink::borrowingFromEnds() {
+  borrowStops.clear();
+  std::ranges::fill(borrowReadable, std::nullopt);
+  const auto concerns = [&](MirPlaceId source, MirPlaceId root) {
+    const auto *place = body.findPlace(source);
+    if (!place || !place->key)
+      return true;
+    const auto relation =
+        placeRelation(*place->key, *body.findPlace(root)->key);
+    return relation.compatibleDomain &&
+           relation.relation != PlaceRelation::Disjoint;
+  };
+  // What each loan lends: its own sources and those of the loans it comes from.
+  std::vector<std::set<MirPlaceId>> lends(body.loans.size());
+  for (std::size_t index = 0; index < body.loans.size(); ++index) {
+    std::set<MirLoanId> seen;
+    std::vector<MirLoanId> pending{body.loans[index].id};
+    while (!pending.empty()) {
+      const auto *loan = body.findLoan(pending.back());
+      pending.pop_back();
+      if (!loan || !seen.insert(loan->id).second)
+        continue;
+      pending.push_back(loan->parent);
+      pending.push_back(loan->storedDependency);
+      for (const auto &dependency : loan->additionalDependencies)
+        pending.push_back(dependency.parent);
+      if (!loan->excludesOtherAccess())
+        continue;
+      for (const auto root : roots)
+        if (concerns(loan->source, root) ||
+            std::ranges::any_of(loan->additionalDependencies,
+                                [&](const auto &dependency) {
+                                  return concerns(dependency.source, root);
+                                }))
+          lends[index].insert(root);
+    }
+  }
+  const auto starts = [](const MirInstruction &instruction,
+                         const MirLoan &loan) {
+    return instruction.kind != MirInstructionKind::EndBorrow &&
+           (instruction.loan == loan.id ||
+            (loan.producedBy != 0 && instruction.hirValue == loan.producedBy));
+  };
+  using Active = std::vector<bool>;
+  std::map<MirBlockId, Active> entries;
+  auto &first = entries[body.entry];
+  for (const auto &loan : body.loans)
+    first.push_back(
+        loan.entry || std::ranges::none_of(body.blocks, [&](const auto &block) {
+          return std::ranges::any_of(
+              block.instructions, [&](const auto &instruction) {
+                return !instruction.tombstone && starts(instruction, loan);
+              });
+        }));
+  const auto apply = [&](Active &active, const MirInstruction &instruction) {
+    if (instruction.tombstone)
+      return false;
+    const auto before = active;
+    for (std::size_t index = 0; index < body.loans.size(); ++index) {
+      const auto &loan = body.loans[index];
+      if (starts(instruction, loan))
+        active[index] = true;
+      else if (instruction.kind == MirInstructionKind::EndBorrow &&
+               instruction.loan == loan.id)
+        active[index] = false;
+    }
+    return active != before;
+  };
+  std::vector<MirBlockId> pending{body.entry};
+  while (!pending.empty()) {
+    const auto *block = body.findBlock(pending.back());
+    pending.pop_back();
+    if (!block)
+      continue;
+    auto active = entries.at(block->id);
+    for (const auto &instruction : block->instructions)
+      apply(active, instruction);
+    for (const auto next : successors(block->terminator)) {
+      auto [found, inserted] = entries.try_emplace(next, active);
+      bool grew = inserted;
+      if (!inserted)
+        for (std::size_t index = 0; index < active.size(); ++index)
+          if (active[index] && !found->second[index])
+            found->second[index] = grew = true;
+      if (grew)
+        pending.push_back(next);
+    }
+  }
+  for (const auto &[id, entry] : entries) {
+    const auto *block = body.findBlock(id);
+    if (!block)
+      continue;
+    auto active = entry;
+    const auto observe = [&](Point point, bool cut) {
+      borrowing(
+          point,
+          [&](MirPlaceId place) {
+            for (std::size_t index = 0; index < active.size(); ++index)
+              if (active[index] && lends[index].contains(place))
+                return false;
+            return true;
+          },
+          cut);
+    };
+    observe({id, 0, false, true}, true);
+    for (const auto &instruction : block->instructions) {
+      observe({id, instruction.id, false}, false);
+      const bool changed = apply(active, instruction);
+      observe({id, instruction.id, true}, changed);
+    }
+    observe({id, 0, false}, false);
+  }
+}
+
 void collectPersistentAccesses(
     const MirBody &body, std::vector<MirPersistentStorageAccess> &accesses) {
   const MirLoanState inactive(body.loans.size(), MirLoanFlowState::Inactive);
@@ -11412,6 +11536,14 @@ verifyMirLoanFlow(const MirBody &body, std::size_t owner,
   auto result = verifyMirLoanState(
       body, owner, carried, hidden, direct, query, persistent, observations,
       callerStoreRejections, program, native, unions);
+  // The native judgment has accepted the body, whether or not the loans that
+  // lowering noted for the walk fit together. The walk then only answers what
+  // a debugger can read.
+  if (native) {
+    if (!callerStoreRejections.valid() || !result.valid())
+      observations->borrowingFromEnds();
+    return {};
+  }
   if (!callerStoreRejections.valid()) {
     append(callerStoreRejections, std::move(result));
     return callerStoreRejections;
@@ -17993,6 +18125,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       const bool borrowed =
           captureDependency ||
           (place && mirUnloanedView(body, *place, materialization));
+      const bool dependentText =
+          referent.kind == SemanticType::StringView && captureDependency;
       const bool callableConstruction =
           producer && producer->kind == MirInstructionKind::Compute &&
           ((referent.kind == SemanticType::Lambda &&
@@ -18071,7 +18205,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           source->sourceValue != input.hirValue ||
           source->info.type != referent ||
           source->info.category != ValueCategory::Value ||
-          source->info.traits.containsBorrowedState != borrowed ||
+          (source->info.traits.containsBorrowedState || dependentText) !=
+              borrowed ||
           loan->storedDependency !=
               (captureDependency ? captureDependency.loan->id : 0) ||
           !sameCallInputTraits(place->traits, source->info.traits) ||
@@ -18079,7 +18214,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           producer->hirValue != input.hirValue ||
           producer->info.type != referent ||
           producer->info.category != ValueCategory::Value ||
-          producer->info.traits.containsBorrowedState != borrowed ||
+          (producer->info.traits.containsBorrowedState || dependentText) !=
+              borrowed ||
           !sameCallInputTraits(producer->info.traits, source->info.traits) ||
           (!ordinaryConstruction && !generatedDefault && !ordinaryCall &&
            !mir_detail::taskTake(*producer) && !scalarComputation &&
@@ -19001,6 +19137,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                             : findMirTemporaryCarrierDependency(body, *source);
       const bool receiver =
           carrier && loan.storedDependency == carrier.loan->id;
+      const bool dependentText =
+          source && source->type.kind == SemanticType::StringView && carrier;
       // A branch-only temporary is promoted into the one hidden slot that
       // carries its conditional drop through the CFG merge; a borrow staged
       // inside the branch names that exact materialization.
@@ -19028,7 +19166,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
            source->type.kind != SemanticType::Lambda &&
            source->type.kind != SemanticType::StringView) ||
           source->access != AccessMode::Mutable ||
-          source->traits.containsBorrowedState !=
+          (source->traits.containsBorrowedState || dependentText) !=
               (receiver || mirUnloanedView(body, *source, materialization)) ||
           (!receiver && loan.storedDependency != 0)) {
         return failure(body, owner,

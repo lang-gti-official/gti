@@ -1,0 +1,43 @@
+// The argument for a value parameter is no type, in each way to write it.
+import std.vector;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Sink<U> {
+  mut U* slot = nullptr;
+public:
+  Sink() {}
+  int put(U value) { return 0; }
+};
+int one = 1;
+constexpr uint64_t three = 3;
+Sink<U> made<U, uint64_t N>() { return Sink<U>(); }
+Sink<U> more<T, U, uint64_t N, uint64_t M>() { return Sink<U>(); }
+Sink<T> relay<T, uint64_t K>() { return made<T, K>(); }
+class Maker {
+public:
+  Maker() {}
+  Sink<U> made<U, uint64_t N>() { return Sink<U>(); }
+  static Sink<U> fixed<U, uint64_t N>() { return Sink<U>(); }
+};
+// The default of a type is known beside a value parameter, too.
+std::vector<U> empty<std::vector_element U = View<static>, uint64_t N = 3>() {
+  mut std::vector<U> made{};
+  return made;
+}
+int main() {
+  Maker maker{};
+  auto first = made<View<static>, 3>();
+  auto second = made<View<static>, three>();
+  auto third = made<View<static>, 1 + 2>();
+  auto fourth = more<int, View<static>, 3, 4>();
+  auto fifth = relay<View<static>, 3>();
+  auto sixth = maker.made<View<static>, 3>();
+  auto seventh = Maker::fixed<View<static>, 3>();
+  return first.put(View<_>(one)) + second.put(View<_>(one)) +
+         third.put(View<_>(one)) + fourth.put(View<_>(one)) +
+         fifth.put(View<_>(one)) + sixth.put(View<_>(one)) +
+         seventh.put(View<_>(one)) + int(empty().size()) +
+         int(empty<View<static>, 3>().size());
+}

@@ -462,7 +462,9 @@ retained limit error; failed required constants are not runtime effect roots.
 
 `GTI-S2105` reports deterministic concrete-instance discovery exhaustion (64
 new-instance levels or the configured `generic-instances` budget, which defaults
-to 32,768 per HIR request). Only count exhaustion suggests a budget override. It anchors
+to 32,768 per HIR request), or a type argument that names more than 32,768
+types. Only count exhaustion suggests a budget override. Where type arguments
+grow, a note names the growing declaration and outlines its arguments. It anchors
 the requesting source, relates the declaration and explains that runtime
 branches do not bound generic instantiation. There is no safe automatic edit.
 An invalid HIR result with no earlier error always produces a located

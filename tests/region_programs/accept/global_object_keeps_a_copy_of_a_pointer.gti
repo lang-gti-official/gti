@@ -1,0 +1,35 @@
+// The copy is a value of its own. A pointer that takes text for `a` can be used as
+// one for `static` text, so the copy only asks more of who calls it. Rust refuses
+// this only because `F` is unknown inside `store`.
+//! native
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+class Base {
+  mut int* tag = nullptr;
+public:
+  Base() {}
+  virtual void use() {}
+};
+class Runs<F> : public Base {
+  F f;
+public:
+  Runs(F f) : Base(), f(std::move(f)) {}
+};
+mut std::shared_ptr<Base> kept{};
+void store<F>(mut F& f) {
+  kept = std::upcast_shared<Base, Runs<F>>(std::make_shared<Runs<F>>(f));
+}
+void look(std::string_view text) {}
+void go<lifetime a>(std::function_ptr<void(std::string_view<a>)> g, std::string_view<a> text) {
+  mut std::function_ptr<void(std::string_view<a>)> h = g;
+  store(h);
+}
+int main() {
+  std::function_ptr<void(std::string_view)> any{look};
+  std::string local{"text"};
+  go(any, local.view());
+  return 0;
+}

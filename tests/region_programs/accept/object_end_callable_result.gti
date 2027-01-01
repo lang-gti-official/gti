@@ -1,0 +1,28 @@
+// The valid twin of the refused program with the same name.
+import std.functional;
+import std.memory;
+import std.optional;
+import std.ref_cell;
+import std.utility;
+import std.string;
+import std.string_view;
+class Slot<lifetime z> { public: mut std::string_view<z> v; Slot(std::string_view<z> v) : v(v) {} };
+class Ref<T, lifetime z> { T&<z> r; public: Ref(T&<z> r) : r(r) {} };
+class K<lifetime a, lifetime z> {
+  std::optional<std::function_ptr<Ref<std::string_view<a>, z>()>> w{};
+  std::shared_ptr<std::ref_cell<Slot<z>>> out;
+public:
+  mut std::string_view<a> t;
+  K(std::shared_ptr<std::ref_cell<Slot<z>>> out, std::string_view<a> t) : out(std::move(out)), t(t) {}
+  ~K() { mut auto g = this.out->borrow_mut(); (*g).v = this.t; }
+};
+int main() {
+  auto out = std::make_shared<std::ref_cell<Slot<_>>>(Slot("first text"));
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    mut K<_, _> k{out.clone(), "start"};
+    k.t = "a literal";
+  }
+  auto last = out->borrow();
+  return (*last).v.size() > 0 ? 0 : 1;
+}

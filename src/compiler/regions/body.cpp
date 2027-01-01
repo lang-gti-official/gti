@@ -293,6 +293,7 @@ private:
   std::unordered_set<SymbolId> initializedFields;
 
   void unsupported(std::string reason) {
+    output.unsupportedAt.emplace(reason, current);
     ++output.unsupported[std::move(reason)];
     reported = true;
   }
@@ -862,7 +863,7 @@ private:
         if (flow.kind == SlotKind::Value || flow.chosen)
           continue;
         spread(flow.from, flow.to);
-        if (flow.kind == SlotKind::FixedCallable)
+        if (isFixed(flow.kind))
           spread(flow.to, flow.from);
       }
       for (const CallableGroup &group : groups)
@@ -2965,6 +2966,7 @@ private:
     if (replaces) {
       access(at, target, AccessKind::Write, "an assignment");
       if (types.destroys(target.typed.type)) {
+        meetCreationNeeds(target.typed, at);
         destroyPart(target, at);
         if (target.place.projections.empty()) {
           // The old value is destroyed first, and its borrows end there.
@@ -3556,9 +3558,12 @@ private:
                  ? number
                  : positions[number - 1];
     };
-    for (const auto &[longer, shorter] : shape->declared)
-      if (region(longer) != boundRegion && region(shorter) != boundRegion)
-        output.problem.known.emplace_back(region(longer), region(shorter));
+    // No call says what a destructor declares. It has what the end of an object
+    // shows (`assumeCreationNeeds`), and nothing else.
+    if (address.kind != MirBodyKind::Destructor)
+      for (const auto &[longer, shorter] : shape->declared)
+        if (region(longer) != boundRegion && region(shorter) != boundRegion)
+          output.problem.known.emplace_back(region(longer), region(shorter));
 
     const auto inputSlots = [&](const Typed &declared) {
       if (declared.regions.empty())
@@ -4605,10 +4610,9 @@ private:
         for (const auto slot : signature.invocationSlots)
           for (std::size_t i = before; i < callableFlows.size(); ++i) {
             auto &tie = callableFlows[i];
-            if (tie.kind == SlotKind::FixedCallable &&
-                tie.to == receiver.regions[slot] && tie.to != boundRegion &&
-                tie.to != staticRegion && tie.from != boundRegion &&
-                tie.from != staticRegion)
+            if (isFixed(tie.kind) && tie.to == receiver.regions[slot] &&
+                tie.to != boundRegion && tie.to != staticRegion &&
+                tie.from != boundRegion && tie.from != staticRegion)
               tie.invocation = callee;
           }
       }
@@ -4931,7 +4935,20 @@ private:
   // The same where an object ends, is replaced, or is seen as its base, and for
   // what a call gives or gets: its callables and borrows can have been replaced
   // in the meantime. What only moves gets to one of these.
+  // It also has to be what its class says then: an assignment can have given it
+  // a borrow that ends sooner than those that it was made with.
   void meetCreationNeeds(const Typed &value, Point at) {
+    for (const auto &[longer, shorter] : types.ownedBounds(value.type)) {
+      const Region from = value.regions[longer - 1];
+      const Region to =
+          shorter == staticRegion ? staticRegion : value.regions[shorter - 1];
+      if (from == to || from == staticRegion)
+        continue;
+      if (isCallable(from) || isCallable(to))
+        joinCallables(at, from, to, SlotKind::Value, objectBound);
+      else
+        flow(at, from, to, objectBound);
+    }
     constexpr std::string_view what =
         "what a virtual method or destructor asks of its object";
     eachCreationNeed(
@@ -4955,6 +4972,19 @@ private:
                                    .need = true});
         });
   }
+
+  // The same for what an operation ends behind a pointer or in a storage. Only
+  // the owner's class can show it to a destructor that does this.
+  void meetElementNeeds(const Typed &holder, Point at) {
+    const Typed storage =
+        holder.type.kind == Kind::Reference ? types.referent(holder) : holder;
+    if (storage.type.arguments.size() != 1)
+      return unsupported("the end of an element without its type");
+    meetCreationNeeds(types.argument(storage, 0), at);
+  }
+
+  static constexpr std::string_view objectBound =
+      "what the class of an object says of its lifetimes";
 
   // Whoever calls the body meets the needs of the types in its signature, so
   // the body can count on them. `regions` are those of the numbers in `values`.
@@ -4989,6 +5019,19 @@ private:
         output.problem.known.emplace_back(region(longer), region(shorter));
     for (const Region number : any)
       regions[number - 1] = boundRegion;
+    for (const Typed &value : values)
+      for (const auto &[longer, shorter] : types.ownedBounds(value.type)) {
+        const auto given = [&](Region slot) {
+          const Region number =
+              slot == staticRegion ? staticRegion : value.regions[slot - 1];
+          return number == boundRegion ? boundRegion : region(number);
+        };
+        const Region from = given(longer);
+        const Region to = given(shorter);
+        if (from != to && from != staticRegion && from != boundRegion &&
+            to != boundRegion)
+          output.problem.known.emplace_back(from, to);
+      }
   }
   void assumeCreationNeeds(const SignatureShape &shape) {
     std::vector<Typed> values = shape.parameters;
@@ -5135,6 +5178,7 @@ private:
     showNeeds(*signature, {});
     if (signature->receiver) {
       // The task's object lives in the thread that calls it and ends there.
+      meetCreationNeeds(task, at);
       const MirOperand &operand = instruction.operands[index];
       const Typed receiver = renamed(*signature->receiver, positions);
       if (operand.kind != MirOperandKind::Value)
@@ -5438,6 +5482,8 @@ private:
       }
     if (borrowsNothing(values, instruction))
       return;
+    if (effects(kind).dropsValue)
+      meetElementNeeds(values.front(), at);
     if (shape.incomplete) {
       unsupported("the intrinsic " + std::string(name(kind)) + ": " +
                   *shape.incomplete);

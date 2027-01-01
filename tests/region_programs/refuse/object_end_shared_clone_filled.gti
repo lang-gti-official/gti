@@ -1,0 +1,43 @@
+// The cell fixes the lifetime that its creation had, here `static`, so a shorter
+// text does not fit in, whoever holds the cell.
+//! main: a destructor
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Slot<lifetime z> {
+public:
+  mut std::string_view<z> text;
+  Slot(std::string_view<z> text) : text(text) {}
+};
+class Ref<T, lifetime z> {
+  T&<z> target;
+public:
+  Ref(T&<z> target) : target(target) {}
+};
+// `seen` can only exist while `a` outlives `z`, so the destructor may count on it.
+class Keeper<lifetime a, lifetime z> {
+  std::vector<Ref<std::string_view<a>, z>> seen;
+  std::shared_ptr<std::ref_cell<Slot<z>>> out;
+public:
+  mut std::string_view<a> text;
+  Keeper(std::shared_ptr<std::ref_cell<Slot<z>>> out, std::string_view<a> text)
+      : seen(std::vector<Ref<std::string_view<a>, z>>()), out(std::move(out)), text(text) {}
+  ~Keeper() { mut auto slot = this.out->borrow_mut(); (*slot).text = this.text; }
+};
+std::shared_ptr<std::ref_cell<Keeper<static, z>>> make<lifetime z>(std::shared_ptr<std::ref_cell<Slot<z>>> out) {
+  return std::make_shared<std::ref_cell<Keeper<static, z>>>(Keeper<static, z>(std::move(out), "start"));
+}
+int main() {
+  auto out = std::make_shared<std::ref_cell<Slot<_>>>(Slot("first"));
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    auto first = make(out.clone());
+    auto second = first.clone();
+    { mut auto held = second->borrow_mut(); (*held).text = local.view(); }
+  }
+  auto last = out->borrow();
+  return (*last).text.size() > 0 ? 0 : 1;
+}

@@ -1207,8 +1207,8 @@ void DebugInfo::point(llvm::IRBuilder<> &ir, MirDebugPoint point,
     const auto field = fragmentField(placeId);
     const auto layout = impl->session.layouts().get(declaration.type);
     const auto leaf = impl->session.layouts().get(place.type);
-    const auto offset = layout.fieldOffsets.at(
-        impl->session.layouts().fieldIndex(declaration.type, field));
+    const auto offset =
+        impl->session.layouts().fieldSubobject(declaration.type, field).offset;
     if (!leaf.size || offset > layout.size || leaf.size > layout.size - offset)
       throw std::logic_error(
           "LLVM debug fragment exceeds its exact object layout");

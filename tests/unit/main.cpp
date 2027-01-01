@@ -4,6 +4,7 @@
 
 #include "../../src/driver/procedural_worker.h"
 #include "../macro_store_namespace.h"
+#include "../stable_hash.h"
 #include "unit_test.h"
 
 #include <poll.h>
@@ -21,6 +22,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -65,10 +67,30 @@ std::string displayFile(const std::string &file) {
 
 void usage(std::ostream &out) {
   out << "usage: gti_unit_tests [--list] [--test NAME]... [--timeout SECONDS]\n"
-         "                      [--jobs N | --no-fork] [--test NAME -- "
-         "ARGS...]\n"
+         "                      [--shard I/N] [--jobs N | --no-fork]\n"
+         "                      [--test NAME -- ARGS...]\n"
          "Runs every unit case, or the named ones, each in a child process.\n"
-         "A case returns 0 to pass and 77 to skip.\n";
+         "A case returns 0 to pass and 77 to skip.\n"
+         "--shard takes part I of N, by a stable hash of the name. --list "
+         "shows it.\n";
+}
+
+// Part `index` of `count`, as gti-test counts them: from 1.
+struct Shard {
+  std::size_t index = 1, count = 1;
+};
+
+std::optional<Shard> parseShard(std::string_view text) {
+  Shard shard;
+  const char *const end = text.data() + text.size();
+  const auto index = std::from_chars(text.data(), end, shard.index);
+  if (index.ec != std::errc{} || index.ptr == end || *index.ptr != '/')
+    return std::nullopt;
+  const auto count = std::from_chars(index.ptr + 1, end, shard.count);
+  if (count.ec != std::errc{} || count.ptr != end || shard.index == 0 ||
+      shard.index > shard.count)
+    return std::nullopt;
+  return shard;
 }
 
 double timeScale() {
@@ -247,6 +269,7 @@ int main(int argc, char **argv) {
   bool list = false;
   bool fork = true;
   std::size_t jobs = 1;
+  Shard shard;
   double timeoutSeconds = 60;
   std::vector<std::string> selected;
   std::vector<std::string> caseArguments;
@@ -265,6 +288,13 @@ int main(int argc, char **argv) {
         usage(std::cerr);
         return 2;
       }
+    } else if (argument == "--shard" && index + 1 < argc) {
+      const auto parsed = parseShard(argv[++index]);
+      if (!parsed) {
+        std::cerr << "gti_unit_tests: --shard I/N needs 1 <= I <= N\n";
+        return 2;
+      }
+      shard = *parsed;
     } else if (argument == "--test" && index + 1 < argc) {
       selected.emplace_back(argv[++index]);
     } else if (argument == "--timeout" && index + 1 < argc) {
@@ -301,10 +331,20 @@ int main(int argc, char **argv) {
       cases.push_back(entry);
     }
   }
+  std::erase_if(cases, [&](const Case *entry) {
+    return gti_test::stableHash(entry->name) % shard.count != shard.index - 1;
+  });
   if (list) {
     for (const Case *entry : cases)
       std::cout << entry->name << ' ' << displayFile(entry->file) << '\n';
     return 0;
+  }
+
+  // Nothing to run is no pass.
+  if (cases.empty()) {
+    std::cerr << "gti_unit_tests: no case in shard " << shard.index << '/'
+              << shard.count << '\n';
+    return 2;
   }
 
   // argv[0] stays the executable so that cases can re-execute it.

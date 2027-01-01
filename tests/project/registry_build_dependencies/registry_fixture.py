@@ -28,6 +28,9 @@ class Registry(BaseHTTPRequestHandler):
         if parts[:5] == ["api", "v1", "packages", "test", "generic"]:
             name = parts[5]
             if len(parts) == 6:
+                if getattr(self.server, "deny_catalog", False):
+                    self.reply(401)
+                    return
                 versions = [{"version": version} for package, version in files
                             if package == name]
                 self.reply(200, json.dumps(versions).encode())
@@ -240,6 +243,19 @@ def main():
                    GTI_PACKAGE_CACHE=str(ROOT / "cache"),
                    GTI_TEST_REGISTRY_TOKEN="fixture-secret")
         publish(env, "0.1.0", "!")
+
+        # Gitea can require login for catalogues while allowing public files.
+        registry.deny_catalog = True
+        public = ROOT / "anonymous"
+        public.mkdir()
+        (public / "gti.toml").write_text('manifest-version = 1\n[package]\nname="anonymous"\nversion="1.0.0"\n')
+        anonymous = dict(env, GTI_TEST_REGISTRY_TOKEN="", GTI_PACKAGE_CACHE=str(ROOT / "anon-cache"))
+        run(anonymous, public, "add", "codegen@0.1.0")
+        run(anonymous, public, "fetch", "--locked", "--offline")
+        assert 'version = "0.1.0"' in (public / "gti.lock").read_text()
+        run(env, public, "fetch", "codegen", expect="official:codegen")
+        run(anonymous, public, "add", "other@1", expect="official:other")
+        registry.deny_catalog = False
 
         app = ROOT / "app"
         app.mkdir()

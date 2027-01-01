@@ -99,7 +99,7 @@ owners = [
   "source_unit_services",
   "block_comment_pipeline",
   "borrow_origin_syntax",
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
   "nested_type_syntax",
   "pack_fold_syntax",
   "thread_local_syntax",
@@ -113,7 +113,7 @@ consumers = [
   "module_editor_recovery",
   "tree_sitter_queries",
   "constructor_formatting",
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
 ]
 
 [[area]]
@@ -127,7 +127,7 @@ paths = [
 ]
 owners = [
   "constructor_formatting",
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
   "block_comment_pipeline",
   "pack_fold_syntax",
   "nested_type_syntax",
@@ -235,7 +235,7 @@ owners = [
   "include_suggestions",
   "macro_expansion_queries",
   "module_queries",
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
   "documentation_index",
 ]
 consumers = [
@@ -322,7 +322,7 @@ paths = [
 owners = [
   "procedural_execution_example",
   "procedural_html_semantics",
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
 ]
 consumers = [
   "procedural_html_lsp",
@@ -605,7 +605,7 @@ consumers = [
 area = "llvm-admission-evidence"
 risk = "system"
 paths = ["scripts/llvm_admission_evidence.py"]
-owners = ["gti_test_ui", "gti_unit_tests"]
+owners = ["gti_test_ui", "^gti_unit_tests_[0-9]+$"]
 consumers = ["llvm_coverage_evidence", "llvm_coverage_exhaustiveness"]
 
 [[area]]
@@ -634,7 +634,7 @@ owners = [
   "runtime_abi_inventory",
   "runtime_object_layout_runtime",
   "layout_query_native_boundary",
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
   "native_record_pipeline",
   "native_record_c_oracle",
   "compact_owner_layout",
@@ -705,7 +705,7 @@ paths = [
 ]
 owners = [
   "runtime_abi_inventory",
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
   "c_abi_header_boundary",
 ]
 consumers = [
@@ -755,7 +755,7 @@ owners = [
   "scoped_thread_runtime",
   "scoped_thread_join_boundary",
   "scoped_thread_c_header",
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
   "managed_thread_end_to_end",
   "managed_thread_tsan",
   "scoped_parallel_threads",
@@ -826,7 +826,7 @@ paths = [
   "tests/llvm_owner_provider_integration_test.py",
 ]
 owners = [
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
   "allocation_abort_runtime",
   "^gti_test_ui(_[0-9]+)?$",
   "existing_value_allocation_failure_runtime",
@@ -853,7 +853,7 @@ paths = [
   "runtime/include/gti/runtime_failure.h",
 ]
 owners = [
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
   "runtime_failure_subprocess",
   "runtime_failure_header_coexistence",
   "panic_adoption_runtime",
@@ -875,7 +875,7 @@ paths = [
   "runtime/include/gti/embedding.h",
 ]
 owners = [
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
   "embedding_foundation",
   "embedding_header_c17_oracle",
   "embedding_header_cpp20_oracle",
@@ -927,7 +927,7 @@ paths = [
   "runtime/include/gti/tcp.h",
 ]
 owners = [
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
   "environment_runtime_boundary",
   "environment_c_header",
   "environment_runtime",
@@ -943,7 +943,7 @@ owners = [
 consumers = [
   "practical_examples",
   "^gti_test_ui(_[0-9]+)?$",
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
 ]
 
 # ---------------------------------------------------------------------------
@@ -1138,7 +1138,7 @@ owners = [
   "unique_class_allocation_runtime",
 ]
 consumers = [
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
   "llvm_memory_execution",
 ]
 
@@ -1158,7 +1158,7 @@ owners = [
   "source_location_runtime",
 ]
 consumers = [
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
 ]
 
 [[area]]
@@ -1238,7 +1238,7 @@ owners = [
   "persistent_declaration_process",
   "compiled_scalar_library",
   "compiled_interface_types",
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
 ]
 consumers = [
   "gti_test_ui",
@@ -1247,7 +1247,7 @@ consumers = [
   "compiled_libraries_project",
   "compiled_primitive_cost",
   "compiled_scalar_library_cost",
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
 ]
 risk = "system"
 
@@ -1285,7 +1285,7 @@ paths = [
   "include/gti/background_release.h",
   "src/compiler/background_release.cpp",
 ]
-owners = ["gti_unit_tests", "compiler_library_boundary"]
+owners = ["^gti_unit_tests_[0-9]+$", "compiler_library_boundary"]
 consumers = ["cli_workflow", "project_cli_workflow"]
 
 [[area]]
@@ -1308,7 +1308,7 @@ paths = [
   "include/gti/driver/dependencies.h",
 ]
 owners = [
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
   "package_registry_cli",
   "package_registry_auth_model",
   "package_registry_auth_cli",
@@ -1324,7 +1324,7 @@ paths = [
   "include/gti/driver/test_report.h",
 ]
 owners = [
-  "gti_unit_tests",
+  "^gti_unit_tests_[0-9]+$",
   "test_report",
 ]
 consumers = []
@@ -1634,13 +1634,19 @@ paths = [
   "src/compiler/regions/solver.cpp",
   "src/compiler/regions/solution_verifier.cpp",
 ]
-owners = ["gti_unit_tests"]
+owners = ["^gti_unit_tests_[0-9]+$"]
 consumers = ["gti_test_ui"]
+
+[[area]]
+area = "borrow-mode-questions"
+paths = ["tests/borrow_mode_questions_test.py"]
+owners = ["borrow_mode_questions"]
+consumers = []
 
 [[area]]
 area = "unit-test-cases"
 paths = ["tests/unit/*.cpp", "tests/unit/*.h"]
-owners = ["gti_unit_tests"]
+owners = ["^gti_unit_tests_[0-9]+$"]
 consumers = []
 
 [[area]]

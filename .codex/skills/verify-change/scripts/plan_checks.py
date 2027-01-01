@@ -235,7 +235,7 @@ def ctest_regex(entries: Iterable[str]) -> str:
 
 
 def ctest_command(entries: Iterable[str], build: str = "build") -> str:
-    return f"ctest --test-dir {build} --output-on-failure -R '{ctest_regex(entries)}'"
+    return f"ctest --test-dir {build} --output-on-failure --no-tests=error -R '{ctest_regex(entries)}'"
 
 
 # ---------------------------------------------------------------------------

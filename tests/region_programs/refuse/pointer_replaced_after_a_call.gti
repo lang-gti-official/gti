@@ -1,0 +1,31 @@
+// The loop calls `h` with text for `a` after it has replaced it.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+mut std::string_view<static>* where = nullptr;
+void keep(std::string_view<static> text) {
+  unsafe {
+    if (where != nullptr) { *where = text; }
+  }
+}
+void look(std::string_view text) {}
+void run<lifetime a>(std::function_ptr<void(std::string_view<static>)> k, std::string_view<a> text) {
+  mut std::function_ptr<void(std::string_view<a>)> h{look};
+  mut int i = 0;
+  while (i < 2) {
+    h(text);
+    h = k;
+    i = i + 1;
+  }
+}
+int main() {
+  unsafe { where = &slot; }
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    run(std::function_ptr<void(std::string_view<static>)>(keep), local.view());
+  }
+  return 0;
+}

@@ -87,6 +87,55 @@ RegionVariance signatureVariance(const RegionScheme &scheme,
   return RegionVariance::Covariant;
 }
 
+// Whether a class uses what the callables of such a pattern give in no other
+// way.
+bool givesOnly(const RegionScheme &scheme, const RegionType &pattern) {
+  return !pattern.arguments.empty() &&
+         std::ranges::any_of(
+             scheme.typeParameters, [&](const SchemeTypeParameter &parameter) {
+               const SemanticType &given = pattern.arguments.front().erased;
+               return isParameter(given) &&
+                      parameter.id == given.genericParameterId &&
+                      parameter.variance == RegionVariance::Covariant;
+             });
+}
+
+// Whether a member uses another signature than that of the pattern, as in
+// `std::function_ref`, which gives the object that it calls to the function as
+// well. Such a class gets no direction, like `dyn Fn` in Rust. That is a choice
+// and no safety boundary: this looks only at the members themselves, and one
+// that hides the other signature in a class of its own has a direction.
+bool hasOtherSignature(const RegionType &member, const RegionType &pattern) {
+  if (member.erased.kind == Kind::FunctionSignature)
+    return member.erased != pattern.erased;
+  return std::ranges::any_of(member.arguments, [&](const RegionType &argument) {
+    return hasOtherSignature(argument, pattern);
+  });
+}
+
+// Lifetimes from outside have to be the same there.
+SlotKind withoutDirection(SlotKind kind) {
+  return kind == SlotKind::Value ? kind
+         : isFixed(kind)         ? SlotKind::FixedCallable
+                                 : SlotKind::Callable;
+}
+
+// What a slot of a parameter or of the result is in the signature.
+SlotKind inSignature(SlotKind kind, RegionVariance variance, bool taken) {
+  const bool value = kind == SlotKind::Value;
+  const bool longer =
+      value ? variance == RegionVariance::Covariant : isCovariant(kind);
+  const bool shorter =
+      value ? variance == RegionVariance::Contravariant : isContravariant(kind);
+  if (taken ? shorter : longer)
+    return value ? SlotKind::CovariantCallable
+                 : SlotKind::FixedCovariantCallable;
+  if (taken ? longer : shorter)
+    return value ? SlotKind::ContravariantCallable
+                 : SlotKind::FixedContravariantCallable;
+  return value ? SlotKind::Callable : SlotKind::FixedCallable;
+}
+
 // Semantic variance analysis follows fields, bases, payloads and storage
 // capabilities. Use its positive signature fact; !held alone also includes
 // unused parameters and opaque polymorphic dependencies.
@@ -282,6 +331,7 @@ TypeLayout TypeTable::makeLayout(const SemanticType &type) {
     ++result.count;
     result.variance.push_back(variance);
     result.kinds.push_back(SlotKind::Value);
+    result.whole.push_back(SlotKind::Value);
     result.carriers.push_back(0);
   };
   const auto nested = [&](const SemanticType &child, RegionVariance outer) {
@@ -295,6 +345,9 @@ TypeLayout TypeTable::makeLayout(const SemanticType &type) {
                                      outer != RegionVariance::Covariant
                                  ? SlotKind::FixedCallable
                                  : kind);
+    for (const SlotKind kind : inner.whole)
+      result.whole.push_back(
+          outer == RegionVariance::Covariant ? kind : withoutDirection(kind));
     for (const std::size_t carrier : inner.carriers)
       result.carriers.push_back(outer == RegionVariance::Covariant ? carrier
                                                                    : 0);
@@ -321,11 +374,16 @@ TypeLayout TypeTable::makeLayout(const SemanticType &type) {
   case Kind::NativeFunction:
     break;
   case Kind::FunctionSignature:
-    for (const SemanticType &argument : type.arguments)
-      nested(argument, RegionVariance::Invariant);
-    for (SlotKind &kind : result.kinds)
-      kind = kind == SlotKind::Value ? SlotKind::Callable
-                                     : SlotKind::FixedCallable;
+    for (std::size_t i = 0; i < type.arguments.size(); ++i) {
+      nested(type.arguments[i], RegionVariance::Invariant);
+      const TypeLayout inner = layout(type.arguments[i]);
+      for (std::size_t slot = 0; slot < inner.count; ++slot)
+        result.kinds[result.offsets.back() + slot] =
+            inSignature(inner.carriers[slot] != 0 ? SlotKind::FixedCallable
+                                                  : inner.kinds[slot],
+                        inner.variance[slot], i != 0);
+    }
+    result.whole = result.kinds;
     break;
   case Kind::StringView:
   case Kind::CString:
@@ -401,6 +459,27 @@ TypeLayout TypeTable::makeLayout(const SemanticType &type) {
         nested(type.arguments[i], variance);
         report = outer;
       }
+      // A class can use a signature for more than calls, and so can one that
+      // derives from it.
+      if (type.arguments[i].kind == Kind::FunctionSignature &&
+          variance == RegionVariance::Covariant) {
+        const std::size_t start = result.offsets.back();
+        const std::vector<std::size_t> places =
+            layout(type.arguments[i]).offsets;
+        const std::size_t taken =
+            places.size() > 1 ? start + places[1] : result.count;
+        const RegionType &pattern = open[std::min(i, open.size() - 1)];
+        const bool all = this->open(type) ||
+                         std::ranges::any_of(
+                             scheme->members, [&](const SchemeMember &member) {
+                               return hasOtherSignature(member.type, pattern);
+                             });
+        const bool given = !givesOnly(*scheme, pattern);
+        for (std::size_t slot = start; slot < result.count; ++slot)
+          if (all || (given && slot < taken))
+            result.kinds[slot] = result.whole[slot] =
+                withoutDirection(result.kinds[slot]);
+      }
       if (!open.empty() && !this->open(type))
         if (const SemanticType &pattern =
                 open[std::min(i, open.size() - 1)].erased;
@@ -417,6 +496,7 @@ TypeLayout TypeTable::makeLayout(const SemanticType &type) {
                   : slotVariance == RegionVariance::Contravariant
                       ? SlotKind::ContravariantCallable
                       : SlotKind::FixedCallable;
+              result.whole[slot] = SlotKind::Callable;
               result.carriers[slot] =
                   result.kinds[slot] == SlotKind::FixedCallable
                       ? carriers.size()
@@ -916,8 +996,7 @@ void TypeTable::checkSignatures(const RegionType &shown,
 std::optional<Typed> TypeTable::written(const SignatureShape &body,
                                         const RegionType &type,
                                         const SemanticType *local) {
-  // Away from every number that a body writes.
-  Region next = Region{1} << 30;
+  Region next = unwrittenRegion;
   const RegionSource fresh = [&] { return ++next; };
   RegionSubstitution substitution = body.substitution;
   // The signature of a lambda need not name a type parameter that its body
@@ -1256,8 +1335,7 @@ void TypeTable::eachCreationNeeds(
   for (const auto &[body, needs] : known->second)
     visit(needs);
 }
-const std::vector<TypeTable::NamedObject> &
-TypeTable::namedObjects(const SemanticType &type) {
+bool TypeTable::demands(HirClassInstanceId id) {
   if (!demanding) {
     demanding.emplace();
     for (const MirDestructorInstance &destructor :
@@ -1267,6 +1345,10 @@ TypeTable::namedObjects(const SemanticType &type) {
       if (method.owner && dispatches(MirBodyKind::Function, method.id))
         demanding->insert(*method.owner);
   }
+  return demanding->contains(id);
+}
+const std::vector<TypeTable::NamedObject> &
+TypeTable::namedObjects(const SemanticType &type) {
   return remember(named, namedFailures, type, [&] {
     Typed value{.type = type};
     for (std::size_t i = slots(type); i > 0; --i)
@@ -1309,7 +1391,7 @@ void TypeTable::findNamed(const Typed &value, NamedSearch &search) {
       if (found->compilerCapability ==
           CompilerCapabilityTypeKind::FunctionPointer)
         return;
-      if (demanding->contains(found->id))
+      if (demands(found->id))
         search.found.push_back({found->id, value.regions});
     }
   }
@@ -1323,6 +1405,110 @@ void TypeTable::findNamed(const Typed &value, NamedSearch &search) {
   ++around;
   for (const auto &[member, child] : members(value))
     findNamed(child, search);
+  --search.around[id];
+}
+
+const TypeTable::OwnedObjects &
+TypeTable::ownedObjects(const SemanticType &type) {
+  return remember(owned, ownedFailures, type, [&] {
+    Typed value{.type = type};
+    for (std::size_t i = slots(type); i > 0; --i)
+      value.regions.push_back(static_cast<Region>(value.regions.size() + 1));
+    NamedSearch search;
+    findOwned(value, search, false);
+    OwnedObjects result;
+    for (const NamedObject &object : search.found) {
+      result.classes.insert(object.id);
+      for (const auto &bound :
+           bounds({.type = program.findClassInstance(object.id)->type,
+                   .regions = object.regions}))
+        if (bound.first != bound.second && bound.first != staticRegion &&
+            std::ranges::find(result.bounds, bound) == result.bounds.end())
+          result.bounds.push_back(bound);
+    }
+    return result;
+  });
+}
+
+// MIR lists the destructors of a cleanup without asking this table. One that
+// the walk of `findOwned` misses would count on what nobody showed.
+void TypeTable::checkOwned(const MirDropType &dropped) {
+  const OwnedObjects &known = ownedObjects(dropped.type);
+  const auto check = [&](HirClassInstanceId id) {
+    const MirClassInstance *instance = program.findClassInstance(id);
+    if (instance && slots(instance->type) != 0 && !known.classes.contains(id))
+      fail("a destructor of a class that its owner does not show");
+  };
+  for (const HirDestructorInstanceId id : mirDropDestructorTargets(dropped))
+    if (const auto *destructor = program.findDestructorInstance(id))
+      check(destructor->owner);
+  const auto owners = [&](const auto &self, const MirDropType &step) -> void {
+    if (step.polymorphicCleanup && step.uniquePointeeClass &&
+        demands(*step.uniquePointeeClass))
+      check(*step.uniquePointeeClass);
+    for (const MirDropType &part : step.aggregate)
+      self(self, part);
+  };
+  owners(owners, dropped);
+}
+
+// A class without a destructor and virtual methods counts for nothing itself:
+// no body of it runs that no call names.
+void TypeTable::findOwned(const Typed &value, NamedSearch &search,
+                          bool destroyed) {
+  const auto inside = [&] {
+    for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
+      findOwned(argument(value, i), search, destroyed);
+  };
+  switch (value.type.kind) {
+  case Kind::RawPointer:
+    // Nothing is destroyed through a read-only pointer.
+    if (destroyed && value.type.pointerAccess == AccessMode::Mutable)
+      inside();
+    return;
+  case Kind::Array:
+  case Kind::TypePack:
+  case Kind::UniqueOwner:
+  case Kind::SharedPointer:
+    return inside();
+  case Kind::Lambda:
+    for (std::size_t i = 0; i < captures(value.type); ++i)
+      findOwned(capture(value, i), search, destroyed);
+    return;
+  case Kind::Class:
+  case Kind::Enum:
+    break;
+  default:
+    return;
+  }
+  if (const RegionScheme *scheme = declaration(value.type))
+    destroyed |= scheme->destructor.written;
+  // The same part counts for more inside a class with a destructor.
+  if (!(destroyed ? search.seenDestroyed : search.seen)[value.type]
+           .insert(value.regions)
+           .second)
+    return;
+  if (value.type.kind == Kind::Class) {
+    const auto found = program.findClassByType(value.type);
+    if (found != program.classInstances().end()) {
+      if (found->compilerCapability ==
+          CompilerCapabilityTypeKind::FunctionPointer)
+        return;
+      if (demands(found->id))
+        search.found.push_back({found->id, value.regions});
+      // Storage can keep objects that no member shows.
+      if (found->compilerCapability != CompilerCapabilityTypeKind::None)
+        inside();
+    }
+  }
+  const std::size_t id = declarationOf(value.type);
+  std::size_t &around = search.around[id];
+  constexpr std::size_t mostObjects = 1 << 16;
+  if (around >= depthLimit || ++search.objects > mostObjects)
+    return fail("a type whose parts nest too deeply to find what it owns");
+  ++around;
+  for (const auto &[member, child] : members(value))
+    findOwned(child, search, destroyed);
   --search.around[id];
 }
 
@@ -1829,7 +2015,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       const Region identity = shape.receiver->regions[slot];
       if (identity == staticRegion || identity == boundRegion ||
           !perCall.contains(identity) || positionOf[identity] != staticRegion ||
-          kinds[slot] != SlotKind::FixedCallable)
+          !isFixed(kinds[slot]))
         continue;
       for (const Typed &parameter : shape.parameters) {
         const auto &formal = layout(parameter.type).kinds;
@@ -2070,6 +2256,20 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     for (Region &region : type.regions)
       if (region != boundRegion && region < positionOf.size())
         region = positionOf[region];
+    // What a signature binds is `boundRegion` by now. Its old number could be
+    // that of another lifetime here, which would then seem to be bound.
+    RegionBinder::Description &bound = contentsOf(type.binder);
+    const auto away = [&](SchemeRegion &region) {
+      if (region != staticRegion && region < positionOf.size())
+        region += unwrittenRegion / 2;
+    };
+    for (SchemeRegion &region : bound.regions)
+      away(region);
+    for (SchemeOutlives &bounds : bound.bounds) {
+      if (auto *const longer = std::get_if<SchemeRegion>(&bounds.longer))
+        away(*longer);
+      away(bounds.shorter);
+    }
     for (RegionType &argument : type.arguments)
       renumber(argument);
   };
@@ -2747,6 +2947,7 @@ bool TypeTable::fixes(std::size_t carrier) {
       found = found || kinds[region - 1] != SlotKind::Value;
   });
   report = outer;
+  belowAnswers += result.below && !found;
   if (trackClasses && (result.incomplete || !result.queries.empty()))
     lookups.emplace(carrier, std::move(result));
   fixing.emplace(carrier, found);
@@ -2837,6 +3038,7 @@ void TypeTable::findFixed(const Typed &value, bool base,
 void TypeTable::findFixedBelow(const Typed &value, std::vector<Typed> &met,
                                Lookup &result,
                                const std::function<void(Region)> &mark) {
+  result.below = true;
   // open() established this exact instance. Record even a negative lookup.
   auto *implementations =
       trackClasses ? &result.queries[program.findClassByType(value.type)->id]
@@ -3202,6 +3404,7 @@ void TypeTable::checkDestruction(const MirDropType &dropped) {
     found->second = cleanupRuns(dropped);
   if (found->second && !destroys(dropped.type))
     fail("a type whose destructor the lifetimes do not know of");
+  checkOwned(dropped);
 }
 
 std::string numbering(const SignatureShape &signature) {

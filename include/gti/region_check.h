@@ -102,6 +102,19 @@ struct RegionCheckError {
   // variable can lend for.
   enum class Persistent { No, Global, ThreadLocal };
   Persistent persistent = Persistent::No;
+  // The mutable global that is borrowed, by its identity.
+  std::string global;
+  // Set if the conflict is only there because C functions can run a callback
+  // that C was given earlier: those calls, each with the callback if the
+  // program shows which one reaches the global.
+  struct CallsBack {
+    std::string function;
+    std::optional<SourceSpan> place;
+    std::string callback;
+    // The global's name, if the source has one.
+    std::string global;
+  };
+  std::vector<CallsBack> callsBack;
 };
 
 inline constexpr std::size_t staticSlotPosition =
@@ -197,6 +210,15 @@ struct RegionBodyReport {
   std::optional<LifetimeSuggestion> suggestion;
   // Why the body could not be checked, with how often.
   std::map<std::string, std::size_t> unsupported;
+  // Where each of them first is, if the source shows it.
+  std::map<std::string, SourceSpan> unsupportedAt;
+  // For a borrow of a mutable global that cannot be judged: the nearest body
+  // that the calls lead to and whose effects on globals are not known.
+  struct UnknownEffects {
+    MirBodyAddress address;
+    std::string name;
+  };
+  std::optional<UnknownEffects> unknownEffects;
   // Where `callableForOneLifetime` is a reason.
   std::optional<SourceSpan> oneLifetimeCallable;
   // Conflicts with code that only the program that uses this library knows.
@@ -275,6 +297,9 @@ struct RegionCheckReport {
   std::vector<std::string> uninstantiated;
   // False when the program was rejected before it had MIR.
   bool hasMir = false;
+  // With `RegionProgram::Part`: how often a body was judged without code that
+  // the rest of the program can have. The judgment is final if this is zero.
+  std::size_t openQuestions = 0;
   // All of the check, its shared tables included.
   double microseconds = 0;
   std::map<std::pair<MirBodyKind, std::size_t>, RegionClassQueries>
@@ -287,17 +312,23 @@ struct RegionCheckObservation {
   std::string mir;
 };
 
-[[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
-                                             const MirProgram &mir,
-                                             RegionSchemeProvider &schemes,
-                                             bool digests = false,
-                                             bool programFollows = false);
+// What is judged. A program is judged with all bodies of its libraries, and
+// knows the code that a callback, a virtual call or a destructor runs.
+enum class RegionProgram {
+  Whole,
+  // A library that GTI programs use. A conflict with nothing but code that the
+  // program chooses is left to it, and counted in `leftToProgram`.
+  Library,
+  // Some files of the program are not lowered, as in an editor. The same, and
+  // `openQuestions` also counts what else those files could change.
+  Part
+};
 
-// With `programFollows`, this is a library that GTI programs use. A program is
-// judged with all bodies of its libraries, and knows the code that a callback,
-// a virtual call or a destructor runs. A conflict with nothing but such code is
-// then left to it, and counted in `leftToProgram`.
-//
+[[nodiscard]] RegionCheckReport
+checkRegions(const HirProgram &hir, const MirProgram &mir,
+             RegionSchemeProvider &schemes, bool digests = false,
+             RegionProgram judged = RegionProgram::Whole);
+
 // A declaration location shared by the diagnostic and comparison paths.
 [[nodiscard]] std::optional<SourceSpan>
 regionDeclaration(const HirProgram &hir, MirBodyAddress address);
@@ -446,7 +477,8 @@ formatLinkedBodies(const FrontendResult &built,
 
 // Part of the keys of a build that this check judges. Raise it with
 // every change of a verdict or of a row.
-inline constexpr std::string_view regionRulesVersion = "49-resolved-defaults";
+inline constexpr std::string_view regionRulesVersion =
+    "57-written-result-lifetimes";
 
 // With a report asked for, says that a build stopped before this target.
 void printUnreachedTarget(const BorrowCheckOptions &options,

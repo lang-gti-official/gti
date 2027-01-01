@@ -171,3 +171,53 @@ GTI_UNIT_TEST(region_scheme_lambda_pack_binders) {
                                   "int main() { return 0; }", {}, {}, {});
   return result;
 }
+
+// A substituted closure holds the elements of its pack as one grouped
+// argument, which binds like the same elements in a flat list.
+GTI_UNIT_TEST(region_scheme_lambda_pack_grouped) {
+  const auto pattern =
+      closureType({spread(), borrowedInt(2)}, {borrowedInt(5)});
+  const auto grouped = [](std::vector<RegionType> lanes) {
+    std::vector<SemanticType> types;
+    for (const auto &lane : lanes)
+      types.push_back(lane.erased);
+    return RegionType{.erased = SemanticType::concreteTypePack(9, types),
+                      .arguments = std::move(lanes)};
+  };
+  for (unsigned width : {0u, 1u, 3u}) {
+    std::vector<RegionType> lanes;
+    for (unsigned i = 0; i < width; ++i)
+      lanes.push_back(borrowedInt(40 + i));
+    RegionSubstitution sub;
+    RegionBindingRemainder rest;
+    if (!bindRegionType(
+            pattern,
+            closureType({grouped(lanes), borrowedInt(10)}, {borrowedInt(11)}),
+            sub, rest) ||
+        sub.types.at(9) != grouped(lanes) || sub.regions.at(2) != 10 ||
+        sub.regions.at(5) != 11) {
+      std::cerr << "a grouped pack differs from a flat one at arity " << width
+                << '\n';
+      return 1;
+    }
+  }
+  const auto fails = [&](RegionType pack) {
+    RegionSubstitution sub;
+    RegionBindingRemainder rest;
+    return !bindRegionType(
+        pattern,
+        closureType({std::move(pack), borrowedInt(10)}, {borrowedInt(11)}), sub,
+        rest);
+  };
+  auto symbolic = spread();
+  symbolic.regions.push_back(55);
+  if (!fails(symbolic)) {
+    std::cerr << "a symbolic pack with a lifetime of its own was bound\n";
+    return 1;
+  }
+  if (!fails(grouped({spread()}))) {
+    std::cerr << "a grouped pack that holds a symbolic one was bound\n";
+    return 1;
+  }
+  return 0;
+}

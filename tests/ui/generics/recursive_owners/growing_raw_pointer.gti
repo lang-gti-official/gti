@@ -1,0 +1,5 @@
+// The same for a raw pointer that needs itself with a larger argument: the compiler stops at its limit.
+class Two<T> { public: T a; T b; Two(T a, T b) : a(a), b(b) {} };
+class Node<T> { public: T item; mut const Node<Two<T>>* next = nullptr; Node(T item) : item(item) {} };  //~ ERROR GTI-S2105
+
+int main() { Node<int> n = Node<int>(3); return n.item - 3; }

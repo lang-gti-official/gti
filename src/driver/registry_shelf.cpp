@@ -143,6 +143,11 @@ void requireStatus(const Reply &reply, std::uint32_t expected) {
     throw RegistryError(
         "GTI-B1713",
         "Shelf authentication or package permission was rejected.");
+  if (reply.status == 424)
+    throw RegistryError("GTI-B1716",
+                        "Shelf could not resolve dependencies for this "
+                        "release’s readers. Check package visibility and "
+                        "version requirements, including build dependencies.");
   if (reply.status == 409)
     throw RegistryError("GTI-B1719", "Shelf package version or visibility "
                                      "conflicts with an existing release.");

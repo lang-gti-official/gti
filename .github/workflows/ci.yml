@@ -51,9 +51,9 @@ jobs:
           GTI_QUEUE_MACOS: ${{ vars.GTI_QUEUE_MACOS || 'true' }}
           GTI_FAST_ROWS: >-
             [{"os": "ubuntu-24.04", "platform": "linux", "rotate": 0,
-              "gate": "gti_test_ui(_[0-9]+)?|gti_test_examples|gti_unit_tests"},
+              "gate": "gti_test_ui(_[0-9]+)?|gti_test_examples|gti_unit_tests_[0-9]+"},
              {"os": "macos-26", "platform": "darwin", "rotate": 0,
-              "gate": "gti_test_ui(_[0-9]+)?|gti_test_examples|gti_unit_tests"}]
+              "gate": "gti_test_ui(_[0-9]+)?|gti_test_examples|gti_unit_tests_[0-9]+"}]
         run: >-
           python3 scripts/validation_checks.py fast-matrix --event "${GITHUB_EVENT_NAME}"
           --rows "${GTI_FAST_ROWS}" --queue-macos "${GTI_QUEUE_MACOS}" --output "${GITHUB_OUTPUT}"
@@ -286,7 +286,7 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/gti-test" &&
           ctest --test-dir build --output-on-failure --no-tests=error
           --parallel "${GTI_TEST_JOBS}" --output-junit "${RUNNER_TEMP}/gti-test/ctest.xml"
-          -R "^(gti_test_ui|gti_test_examples|gti_unit_tests)$"
+          -R "^(gti_test_ui|gti_test_examples|gti_unit_tests_[0-9]+)$"
       - name: Hold new and modified gti-test cases to half their limit
         # The runner's over-budget rule: a case this pull request adds or
         # changes is flagged when its warm CPU time exceeds half its kind's

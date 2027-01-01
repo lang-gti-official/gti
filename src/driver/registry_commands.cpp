@@ -776,6 +776,33 @@ PreparedPackage preparePackage(const ProjectManifest &manifest,
 }
 } // namespace
 
+namespace {
+struct PublicationTree {
+  std::filesystem::path root = temporaryArtifactPath("publish-check", ".dir");
+  PublicationTree() {
+    std::error_code error;
+    if (!std::filesystem::create_directory(root, error))
+      throw RegistryError("GTI-B1722",
+                          "Cannot create temporary package directory.");
+  }
+  ~PublicationTree() {
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+  }
+  void extract(const std::vector<PackageArchiveEntry> &entries) const {
+    for (const auto &entry : entries) {
+      const auto target = root / entry.path;
+      std::error_code error;
+      std::filesystem::create_directories(target.parent_path(), error);
+      if (error)
+        throw RegistryError("GTI-B1722",
+                            "Cannot extract package for verification.");
+      write(target, entry.contents);
+    }
+  }
+};
+} // namespace
+
 RegistryCommandResult
 publishRegistryPackage(const std::filesystem::path &start,
                        std::string_view registry, std::string_view publicName,
@@ -835,7 +862,48 @@ publishRegistryPackage(const std::filesystem::path &start,
                 (publicVisibility ? " (public)" : " (private)") + ", " +
                 std::to_string(archive.size()) + " bytes, " +
                 metadata.checksum + "\n";
-      for (const auto &entry : decodePackageArchive(archive)) {
+      const auto entries = decodePackageArchive(archive);
+      PublicationTree tree;
+      tree.extract(entries);
+      // The lock is a local resolution input, never part of the release.
+      if (!metadata.dependencies.empty()) {
+        const auto lock = path.parent_path() / "gti.lock";
+        std::error_code error;
+        if (std::filesystem::exists(lock, error))
+          write(tree.root / "gti.lock", read(lock));
+      }
+      auto checked = detail::checkPublicationSources(tree.root);
+      if (!checked.succeeded()) {
+        // Preserve the checked bytes while pointing the editor at the
+        // author's files, not a staging directory that is about to vanish.
+        std::error_code pathError;
+        const auto staged = std::filesystem::canonical(tree.root, pathError);
+        const auto remap = [&](SourceSpan &span) {
+          auto relative =
+              std::filesystem::path(span.source)
+                  .lexically_relative(pathError ? tree.root : staged);
+          if (relative.empty() || *relative.begin() == "..")
+            return;
+          auto local = (path.parent_path() / relative).string();
+          if (const auto *bytes = checked.sources.find(span.source);
+              bytes && !checked.sources.find(local))
+            checked.sources.set(local, *bytes);
+          span.source = std::move(local);
+        };
+        for (auto &diagnostic : checked.diagnostics) {
+          remap(diagnostic.primary);
+          for (auto &note : diagnostic.related)
+            remap(note.span);
+          for (auto &fix : diagnostic.fixes)
+            remap(fix.span);
+          if (diagnostic.code == "GTI-I0012")
+            diagnostic.hints.push_back(
+                "Check the Git-tracked archive. Shelf publication does not run "
+                "build scripts to generate imports.");
+        }
+        return checked;
+      }
+      for (const auto &entry : entries) {
         preview += "  ";
         for (unsigned char c : entry.path)
           preview += c < 32 || c == 127 ? '?' : static_cast<char>(c);
@@ -1016,25 +1084,9 @@ RegistryCommandResult inspectLocalPackage(const std::filesystem::path &archive,
             "\n" + entry.path + (entry.executable ? " (executable)" : "");
       return result;
     }
-    const auto root = temporaryArtifactPath("package-verify", ".dir");
-    if (!std::filesystem::create_directory(root, error) || error)
-      throw RegistryError("GTI-B1722",
-                          "Cannot create temporary verification directory.");
-    struct Cleanup {
-      std::filesystem::path path;
-      ~Cleanup() {
-        std::error_code ignored;
-        std::filesystem::remove_all(path, ignored);
-      }
-    } cleanup{root};
-    for (const auto &entry : entries) {
-      const auto target = root / entry.path;
-      std::filesystem::create_directories(target.parent_path(), error);
-      if (error)
-        throw RegistryError("GTI-B1722",
-                            "Cannot extract package for verification.");
-      write(target, entry.contents);
-    }
+    PublicationTree tree;
+    tree.extract(entries);
+    const auto &root = tree.root;
     auto loaded = loadProjectManifest(root / manifest->path);
     if (!loaded.succeeded())
       throw RegistryError("GTI-B1714",

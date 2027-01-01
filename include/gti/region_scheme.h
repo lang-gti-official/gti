@@ -17,6 +17,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -27,6 +28,10 @@
 #include <vector>
 
 namespace lang {
+
+namespace regions {
+class WrittenTypes;
+}
 
 class Expr;
 class HirConstantInstances;
@@ -476,6 +481,13 @@ public:
   // Every type alias, class, enum, function, concept and conformance of the
   // program, in no particular order.
   [[nodiscard]] virtual std::vector<const Stmt *> declarations() = 0;
+
+  // Where a check leaves what it read from them for the next check of the same
+  // analysis. Null if there is none.
+  [[nodiscard]] virtual std::shared_ptr<const regions::WrittenTypes> *
+  keptWrittenTypes() {
+    return nullptr;
+  }
 };
 
 } // namespace lang

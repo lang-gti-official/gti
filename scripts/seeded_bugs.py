@@ -4,7 +4,7 @@
     seeded_bugs.py sample --build build -n 180 --seed 1 --output sample.json
     seeded_bugs.py run --build build -n 180 --seed 1 --slice 0/6 \\
         --build-command 'cmake --build build --target gti ...' \\
-        --test-command 'ctest --test-dir build --stop-on-failure -L feedback-fast' \\
+        --test-command 'ctest --test-dir build --no-tests=error --stop-on-failure -L feedback-fast' \\
         --output slice-0.json
     seeded_bugs.py merge slice-*.json --output seeded-bugs.json
     seeded_bugs.py --self-test

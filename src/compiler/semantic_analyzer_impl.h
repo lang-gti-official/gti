@@ -347,6 +347,9 @@ public:
   // for.
   class RegionSchemes;
   std::shared_ptr<RegionSchemes> regionSchemes;
+  // What the lifetime check of the last constant read from the declarations.
+  // Each worker is an analyzer of its own and has its own, like the schemes.
+  std::shared_ptr<const regions::WrittenTypes> keptWrittenTypes;
   [[nodiscard]] RegionSchemes &regionSchemeBuilder();
   const RegionScheme &regionScheme(const SchemeOwner &owner);
   std::optional<RegionStorageDeclaration> storageDeclaration(SymbolId) const;
@@ -3097,6 +3100,39 @@ private:
   [[nodiscard]] static std::size_t
   semanticTypeComplexity(const SemanticType &type);
 
+  // The answers of one walk over the parts of a type. A type whose fields
+  // repeat an argument, as `Two<T>` with two fields `T` does, would otherwise
+  // be walked twice at each nesting level. An answer that leaned on a type
+  // still being walked holds only below that type and is not kept.
+  template <class Answer, class Key = SemanticType> struct TypeWalk {
+    static constexpr auto nothing = std::numeric_limits<std::size_t>::max();
+    std::vector<std::pair<Key, Answer>> answers;
+    // The outermost active type that the current part leaned on.
+    std::size_t reached = nothing;
+
+    void leansOn(std::size_t active) { reached = std::min(reached, active); }
+
+    template <class Compute>
+    Answer answer(const Key &key, std::size_t depth, const Compute &compute) {
+      for (const auto &[known, result] : answers)
+        if (known == key)
+          return result;
+      const std::size_t around = std::exchange(reached, nothing);
+      Answer result = compute();
+      if (reached >= depth) {
+        answers.emplace_back(key, result);
+        reached = nothing;
+      }
+      leansOn(around);
+      return result;
+    }
+  };
+  static thread_local TypeWalk<SemanticTypeTraits> *traitsWalk;
+
+  // The active type that `type` repeats or grows from.
+  [[nodiscard]] std::optional<std::size_t>
+  nominalRecurrence(const SemanticType &type,
+                    std::span<const SemanticType> active) const;
   [[nodiscard]] bool
   nonDecreasingNominalRecurrence(const SemanticType &type,
                                  std::span<const SemanticType> active) const;
@@ -3104,6 +3140,13 @@ private:
   [[nodiscard]] bool
   growingNominalRecurrence(const SemanticType &type,
                            std::span<const SemanticType> active) const;
+
+  // The error for a walk over `active` that ran into an instantiation limit at
+  // `type`. It names the type that keeps growing.
+  [[nodiscard]] Diagnostic
+  instantiationLimitError(std::string_view depthLimit, const SourceSpan &site,
+                          const SemanticType &type,
+                          std::span<const SemanticType> active) const;
 
   [[nodiscard]] SemanticTypeTraits
   lambdaTraitsForCaptures(std::span<const SemanticType> captureTypes) const;
@@ -3135,15 +3178,28 @@ private:
     ThreadTransferBoundary boundary;
     ConcurrencyCapabilities capabilities;
   };
-  static thread_local std::vector<CapabilityAssumption> *capabilityAssumptions;
+  struct CapabilityQuery {
+    std::vector<CapabilityAssumption> assumptions;
+    TypeWalk<ConcurrencyCapabilities,
+             std::pair<SemanticType, ThreadTransferBoundary>>
+        walk;
+  };
+  static thread_local CapabilityQuery *capabilityQuery;
   [[nodiscard]] ConcurrencyCapabilities
   assumedTypeCapabilities(const SemanticType &type,
                           std::vector<SemanticType> &visiting,
                           ThreadTransferBoundary boundary) const;
+  [[nodiscard]] ConcurrencyCapabilities
+  structuralTypeCapabilities(const SemanticType &type,
+                             std::vector<SemanticType> &visiting,
+                             ThreadTransferBoundary boundary) const;
 
   [[nodiscard]] SemanticTypeTraits
   typeTraits(const SemanticType &type,
              std::vector<SemanticType> &visiting) const;
+  [[nodiscard]] SemanticTypeTraits
+  structuralTypeTraits(const SemanticType &type,
+                       std::vector<SemanticType> &visiting) const;
 
   [[nodiscard]] std::optional<ShareCapabilityDenial>
   // `constantText` accepts the fields sharesAsConstantText accepts.
@@ -6375,6 +6431,9 @@ private:
   [[nodiscard]] SemanticType
   blockScopeType(const RegisteredConformance &conformance,
                  const SemanticType &type) const;
+  [[nodiscard]] bool
+  blockDeclaresAssociatedType(std::string_view name,
+                              const std::vector<std::string> &fromScope) const;
   [[nodiscard]] std::optional<SemanticType> blockAssociatedType(
       std::string_view name, const std::vector<std::string> &fromScope,
       const std::vector<SemanticType> &familyArguments = {}) const;
@@ -6521,10 +6580,13 @@ private:
   void collectClassMembers(const StmtList &statements,
                            std::vector<std::string> scope);
 
+  // `clear` collects the classes that do not contain the target. Where the walk
+  // is `exhausted`, `visitingEnums` keeps the types that led there.
   [[nodiscard]] bool
   byValueTypeReachesClass(const SemanticType &type, const SemanticType &target,
                           std::vector<SemanticType> &visiting,
                           std::vector<SemanticType> &visitingEnums,
+                          std::vector<SemanticType> &clear,
                           bool &exhausted) const;
 
   void validateOrdinaryClassLayouts();
@@ -6974,9 +7036,13 @@ private:
 
   [[nodiscard]] bool hasOpenProgramCleanupShape(const SemanticType &type) const;
 
+  struct CleanupWalk {
+    std::vector<SemanticType> visiting;
+    std::vector<SemanticType> recorded;
+    bool stopped = false;
+  };
   void recordProgramCleanupEffects(const SemanticType &type,
-                                   const SourceSpan &span,
-                                   std::vector<SemanticType> &visiting,
+                                   const SourceSpan &span, CleanupWalk &walk,
                                    bool includeDirectDestructor = true);
 
   void recordProgramCleanupEffects(const SemanticType &type,
@@ -7245,7 +7311,8 @@ private:
   [[nodiscard]] bool
   metaHasStableDeclarations(const SemanticType &subject) const;
   [[nodiscard]] bool mayNameLifetime(const SemanticType &type,
-                                     std::vector<SemanticType> &visiting) const;
+                                     std::vector<SemanticType> &visiting,
+                                     TypeWalk<bool> &walk) const;
   [[nodiscard]] std::string
   objectTypeIdentity(const SemanticType &subject) const;
   [[nodiscard]] std::optional<ConstantValue>
@@ -8215,6 +8282,7 @@ private:
   void recordSourceDebugStatement(const Stmt &statement);
   void recordSourceDebugExpression(const Expr &expression);
   void recordSourceDebugLocal(const VariableDecl &declaration);
+  [[nodiscard]] SourceUnitId sourceDebugUnit(const SourceSpan &extent) const;
   void beginScope();
   void endScope();
 
@@ -9172,7 +9240,7 @@ private:
     const SemanticModel *instanceBaseModel = nullptr;
     // The detached canonical model of the open InstanceAnalysisScope, for
     // every kind of concrete reanalysis. instanceBaseModel publishes the
-    // same model to function and constructor bodies only.
+    // same model once the instance's own context is prepared.
     const SemanticModel *reanalysisBase = nullptr;
     // The instance whose reanalysis is running, owned by its scope.
     const InstanceAnalysisKey *reanalysisKey = nullptr;

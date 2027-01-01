@@ -1,6 +1,5 @@
 // A type argument behind a member is a type, whatever the member's name is.
 //! conflicts with a borrow
-import std;
 struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}

@@ -398,12 +398,25 @@ bool bindRegionType(const RegionType &open, const RegionType &actual,
         std::span(actual.arguments)
             .subspan(next, actual.arguments.size() - after.size() - next);
     next += taken.size();
-    if (!(taken.size() == 1 && taken.front().packExpansion
-              ? bindRegionType(argument, taken.front(), substitution, remainder)
-              : bindParameter(argument.erased.genericParameterId,
-                              packOf(argument.erased.genericParameterId,
-                                     {taken.begin(), taken.end()}),
-                              substitution, remainder)))
+    if (taken.size() == 1 && taken.front().packExpansion) {
+      // A symbolic pack stands for itself. It has no lifetime of its own.
+      if (!taken.front().regions.empty() ||
+          !bindRegionType(argument, taken.front(), substitution, remainder))
+        return false;
+      continue;
+    }
+    // A substituted closure holds the elements of its pack as one argument.
+    const bool grouped = taken.size() == 1 && isPack(taken.front());
+    const auto lanes = grouped ? std::span(taken.front().arguments) : taken;
+    if (grouped && (!taken.front().regions.empty() ||
+                    std::ranges::any_of(lanes, [](const RegionType &lane) {
+                      return lane.packExpansion || isPack(lane);
+                    })))
+      return false;
+    if (!bindParameter(argument.erased.genericParameterId,
+                       packOf(argument.erased.genericParameterId,
+                              {lanes.begin(), lanes.end()}),
+                       substitution, remainder))
       return false;
   }
   return next == actual.arguments.size();
@@ -1760,15 +1773,21 @@ auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
     const bool open = frame.openResults &&
                       type.kind == SemanticType::FunctionSignature &&
                       type.arguments.front().kind != SemanticType::Reference;
+    std::vector<SchemeRegion> opened;
     inner.elide = [&] {
+      // Two lifetimes of the result can differ in what the source writes.
+      if (open)
+        return opened.emplace_back(own());
       if (!supplied)
-        supplied =
-            open ? own() : signatureResultRegion(parameters, result, frame);
+        supplied = signatureResultRegion(parameters, result, frame);
       return *supplied;
     };
     result.arguments.push_back(
         skeleton(type.arguments.front(), inner,
                  pattern.child(0, type.arguments.front())));
+    for (const SchemeRegion region : opened)
+      if (std::ranges::count(result.arguments.front().regions, region) != 0)
+        supplied = region;
     startAtEachCall(result, parameterRegions, supplied, frame);
     for (RegionType &parameter : parameters)
       result.arguments.push_back(std::move(parameter));
@@ -1834,6 +1853,28 @@ void SemanticVisitor::Impl::RegionSchemes::bindErased(
   }
 }
 
+// Takes the elements of a closure's packs out where `type` has them in place,
+// also in the closures that it captures.
+static void spreadPacks(RegionType &region, const SemanticType &type) {
+  if (region.erased.kind == SemanticType::Lambda) {
+    std::vector<RegionType> arguments;
+    for (RegionType &argument : region.arguments) {
+      const std::size_t index = arguments.size();
+      if (argument.erased.concretePack && (index >= type.arguments.size() ||
+                                           !type.arguments[index].concretePack))
+        std::ranges::move(argument.arguments, std::back_inserter(arguments));
+      else
+        arguments.push_back(std::move(argument));
+    }
+    region.arguments = std::move(arguments);
+  }
+  // Another shape is refused where the two are compared.
+  for (std::size_t index = 0;
+       index < std::min(region.arguments.size(), type.arguments.size());
+       ++index)
+    spreadPacks(region.arguments[index], type.arguments[index]);
+}
+
 // The type of a lambda or function name, whose calls its declaration's scheme
 // describes.
 auto SemanticVisitor::Impl::RegionSchemes::callableSkeleton(
@@ -1890,19 +1931,8 @@ auto SemanticVisitor::Impl::RegionSchemes::callableSkeleton(
   });
   bindErased(self, type, substitution, frame);
   RegionType result = apply(self, substitution);
-  if (lambda) {
-    // Take the elements of a pack out where `type` has them in place.
-    std::vector<RegionType> arguments;
-    for (RegionType &argument : result.arguments) {
-      const std::size_t index = arguments.size();
-      if (argument.erased.concretePack && (index >= type.arguments.size() ||
-                                           !type.arguments[index].concretePack))
-        std::ranges::move(argument.arguments, std::back_inserter(arguments));
-      else
-        arguments.push_back(std::move(argument));
-    }
-    result.arguments = std::move(arguments);
-  }
+  if (lambda)
+    spreadPacks(result, type);
   if (!adoptErased(result, type))
     throw Incomplete{"a callable's type was read differently"};
   return result;
@@ -4294,8 +4324,15 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
           if (type)
             result.type = describe(*type, frame);
           if (arguments != nullptr)
+            // One for a value parameter comes after those for types, and is
+            // told apart as where the call was resolved.
             for (const TypeRef &argument : *arguments)
-              result.arguments.push_back(describe(argument, frame));
+              if (argument.genericArgumentSyntax !=
+                      GenericArgumentSyntax::Value &&
+                  (argument.genericArgumentSyntax !=
+                       GenericArgumentSyntax::UnresolvedIdentifier ||
+                   !impl.genericValueArgument(argument)))
+                result.arguments.push_back(describe(argument, frame));
           if (lifetimes != nullptr)
             for (const TypeRef &lifetime : *lifetimes)
               result.lifetimes.push_back(named(lifetime, frame));

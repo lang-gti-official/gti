@@ -1,0 +1,30 @@
+// The other way: what gives a borrow for `a` does not give one for `static`.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.memory;
+import std.string_view;
+class Call<R, Args...> {
+public:
+  std::function_ptr<R(std::erased_object&, Args...)> invoke;
+  Call(std::function_ptr<R(std::erased_object&, Args...)> invoke) : invoke(invoke) {}
+};
+class View<R(Args...)> {
+  std::erased_object& object;
+  Call<R, Args...> call;
+
+public:
+  View<F>(F& target)
+      : object(std::erase_ref(target)),
+        call(Call<R, Args...>(std::function_ptr<R(std::erased_object&, Args...)>([](std::erased_object& object, Args... args) -> R {
+          unsafe {
+            F& callable = std::restore_ref<F>(object);
+            return callable(args...);
+          }
+        }))) {}
+  R operator()(Args... args) { return this.call.invoke(this.object, args...); }
+};
+void take<lifetime a>(View<std::string_view<a>()>& view, std::string_view<a> text) {
+  View<std::string_view<static>()> longer = view;
+}
+int main() { return 0; }

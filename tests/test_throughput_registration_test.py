@@ -36,13 +36,13 @@ def verify_corpus_walk(tests, repository):
 
 def verify_gti_test_tiers(tests):
     # The PR gate and per-commit full validation run gti_test_ui,
-    # gti_test_examples and gti_unit_tests; the daily slow tier runs
+    # gti_test_examples and gti_unit_tests_<i>; the daily slow tier runs
     # tests/slow and the --isolate run (.github/workflows/ci.yml, slow.yml).
     labels = {test["name"]: next((item["value"] for item in test.get("properties", [])
                                   if item["name"] == "LABELS"), [])
               for test in tests}
     for name, slow in (("gti_test_ui", False), ("gti_test_examples", False),
-                       ("gti_unit_tests", False), ("gti_test_slow", True),
+                       ("gti_unit_tests_slow", True), ("gti_test_slow", True),
                        ("gti_test_isolate", True)):
         if name not in labels:
             raise AssertionError(f"{name} is not registered")
@@ -63,6 +63,20 @@ def verify_gti_test_tiers(tests):
         name = f"gti_test_ui_{index}"
         command = commands.get(name, [])
         if f"{index}/{count}" not in command or "--shard" not in command:
+            raise AssertionError(f"{name} must run `--shard {index}/{count}`")
+        if "slow" in labels[name]:
+            raise AssertionError(f"{name} must not be in the slow tier")
+    # tests/unit runs as gti_unit_tests_1..N, all per commit. The plain name
+    # must match nothing: a pattern for it would pass with a part of the cases.
+    # The case unit_case_shards checks that the shards are all cases, once.
+    shards = [name for name in commands if re.match(r"^gti_unit_tests_[0-9]+$", name)]
+    count = len(shards)
+    if count == 0 or "gti_unit_tests" in commands:
+        raise AssertionError("tests/unit must run as gti_unit_tests_<i> shards only")
+    for index in range(1, count + 1):
+        name = f"gti_unit_tests_{index}"
+        command = commands.get(name, [])
+        if "--shard" not in command or f"{index}/{count}" not in command or "--test" in command:
             raise AssertionError(f"{name} must run `--shard {index}/{count}`")
         if "slow" in labels[name]:
             raise AssertionError(f"{name} must not be in the slow tier")
