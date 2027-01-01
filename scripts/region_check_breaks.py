@@ -669,7 +669,9 @@ brk('an editor judges imports after it was cancelled', FRONTEND,
 brk('an editor does not hear that it was cancelled', FRONTEND,
     'bool wasCancelled(const FrontendOptions &options) {\n  return options.cancellation &&', 'bool wasCancelled(const FrontendOptions &options) {\n  return !BROKEN && options.cancellation &&')
 brk('an editor proves a part of a program', FRONTEND,
-    '      leavesOutBodies(options, result.sourceGraph) ||\n', '      (!BROKEN && leavesOutBodies(options, result.sourceGraph)) ||\n')
+    '  if (report.openQuestions != 0)\n    return;\n', '  if (!BROKEN && report.openQuestions != 0)\n    return;\n')
+brk('an editor proves a module without its program', FRONTEND,
+    '      (part && !result.mir.hostedStartupPlan()) ||\n', '      (!BROKEN && part && !result.mir.hostedStartupPlan()) ||\n')
 brk('an editor asks nothing about who imports a module', FRONTEND,
     '  if (options.lowerEntryUnitOnly && !options.requireEntryPoint)\n    return true;', '  if (!BROKEN && options.lowerEntryUnitOnly && !options.requireEntryPoint)\n    return true;')
 brk('an editor does not say that a build decides', FRONTEND,

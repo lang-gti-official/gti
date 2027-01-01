@@ -4821,6 +4821,7 @@ void Frontend::retainNativeRegionProof(
   result.nativeRegionProof_.reset();
   // An earlier accepted observation cannot certify a failed final pass.
   auto observation = std::exchange(result.regionObservation, {});
+  const bool part = leavesOutBodies(options, result.sourceGraph);
   // Observers can access the live provider, so this transaction cannot
   // establish unchanged pairing when either callback is configured. Keep
   // their diagnostic behavior, but do not issue execution authority.
@@ -4830,8 +4831,8 @@ void Frontend::retainNativeRegionProof(
         result.hirValid && result.failureMetadataValid && result.mirValid) ||
       result.cancelled || result.hadSuppressedDiagnostics ||
       !result.inspectionGap.empty() ||
-      // Nothing is built from a part of the program.
-      leavesOutBodies(options, result.sourceGraph) ||
+      // Without `main`, a program that is not here decides what is built.
+      (part && !result.mir.hostedStartupPlan()) ||
       hasErrorDiagnostics(result.diagnostics) ||
       (options.cancellation &&
        options.cancellation->load(std::memory_order_relaxed)))
@@ -4852,9 +4853,13 @@ void Frontend::retainNativeRegionProof(
     result.mirValid = false;
     return;
   }
-  auto report = checkRegionsWithConstantCoverage(result.hir, result.mir,
-                                                 semantic, constantCoverage,
-                                                 judgedProgram(options));
+  auto report = checkRegionsWithConstantCoverage(
+      result.hir, result.mir, semantic, constantCoverage,
+      part ? RegionProgram::Part : judgedProgram(options));
+  // All that `main` reaches is here. But code that is not can still decide
+  // what a call through a base or a pointer runs.
+  if (report.openQuestions != 0)
+    return;
   settleRegionBodies(result.hir, result.mir, semantic, report);
   auto errors = regionCheckDiagnostics(report, result.hir, result.mir,
                                        result.sources, entryPath.string(),

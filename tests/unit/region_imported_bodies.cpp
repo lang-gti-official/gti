@@ -22,6 +22,8 @@ struct Answer {
   std::size_t left = 0;
   std::size_t functions = 0;
   bool cancelled = false;
+  // Whether code can be made of it.
+  bool proven = false;
 };
 
 struct Setup {
@@ -78,7 +80,8 @@ Answer analyze(const std::string &imported, const std::string &open,
                 .passes = work.importedBodyPasses,
                 .left = result.leftToBuild,
                 .functions = work.hirFunctionInstances,
-                .cancelled = result.cancelled};
+                .cancelled = result.cancelled,
+                .proven = result.canGenerateCode()};
   for (const Diagnostic &found : result.diagnostics)
     if (found.severity == DiagnosticSeverity::Error &&
         found.primary.source == file.string())
@@ -92,7 +95,8 @@ std::string shown(const Answer &answer) {
   for (const auto &error : answer.errors)
     text += ", " + error;
   return text + ", " + std::to_string(answer.passes) + " passes, " +
-         std::to_string(answer.left) + " left";
+         std::to_string(answer.left) + " left" +
+         (answer.proven ? ", proven" : "");
 }
 
 struct Row {
@@ -372,5 +376,35 @@ GTI_UNIT_TEST(region_imported_bodies_that_cannot_be_judged) {
     std::cerr << "cancelled in phase " << int(phase) << " (seen " << stop.seen
               << "): " << shown(answer) << '\n';
   }
+  return failures;
+}
+
+// All that `main` reaches is lowered from the imports too. So the editor's
+// analysis proves the program, unless code that it does not see can decide
+// what a call runs. The bodies that answered the question are not in the
+// program that is proven.
+GTI_UNIT_TEST(region_imported_bodies_and_the_proof) {
+  int failures = 0;
+  const auto expect = [&](const char *name, const Answer &answer, bool proven) {
+    if (answer.valid && answer.errors.empty() && answer.proven == proven)
+      return;
+    ++failures;
+    std::cerr << name << ": " << shown(answer) << '\n';
+  };
+  const std::string up =
+      "export class Up : public Step { public: Up() : Step() {} "
+      "void go() override { int n = 5; } };\n";
+  expect("an import that decides nothing",
+         analyze(step + up + "export int one() { return state; }\n",
+                 opened + "int main() { return one() - 1; }\n"),
+         true);
+  expect("a call that an import can answer", analyze(step + up, runStep),
+         false);
+  expect("the same with all bodies",
+         analyze(step + up, runStep, {.editor = false}), true);
+  expect("a module that others import",
+         analyze(keeper + "export int one() { return state; }\n", "",
+                 {.openImport = true}),
+         false);
   return failures;
 }
