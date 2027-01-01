@@ -4972,6 +4972,16 @@ private:
         });
   }
 
+  // The same for what an operation ends behind a pointer or in a storage. Only
+  // the owner's class can show it to a destructor that does this.
+  void meetElementNeeds(const Typed &holder, Point at) {
+    const Typed storage =
+        holder.type.kind == Kind::Reference ? types.referent(holder) : holder;
+    if (storage.type.arguments.size() != 1)
+      return unsupported("the end of an element without its type");
+    meetCreationNeeds(types.argument(storage, 0), at);
+  }
+
   static constexpr std::string_view objectBound =
       "what the class of an object says of its lifetimes";
 
@@ -5167,6 +5177,7 @@ private:
     showNeeds(*signature, {});
     if (signature->receiver) {
       // The task's object lives in the thread that calls it and ends there.
+      meetCreationNeeds(task, at);
       const MirOperand &operand = instruction.operands[index];
       const Typed receiver = renamed(*signature->receiver, positions);
       if (operand.kind != MirOperandKind::Value)
@@ -5470,6 +5481,8 @@ private:
       }
     if (borrowsNothing(values, instruction))
       return;
+    if (effects(kind).dropsValue)
+      meetElementNeeds(values.front(), at);
     if (shape.incomplete) {
       unsupported("the intrinsic " + std::string(name(kind)) + ": " +
                   *shape.incomplete);

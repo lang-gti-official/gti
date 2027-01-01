@@ -5,6 +5,7 @@
 #include "../../src/compiler/regions/override.h"
 #include "../../src/compiler/regions/types.h"
 #include "gti/frontend.h"
+#include "gti/mir_effects.h"
 #include "unit_test.h"
 
 #include <algorithm>
@@ -7389,6 +7390,88 @@ int read() {
 }
 }
 )");
+}
+
+// Whatever can run a destructor asks what the class of the object says. An
+// operation that is new here needs a place in regions/body.cpp that asks, and a
+// program `object_end_*` that only that place refuses.
+GTI_UNIT_TEST(region_check_every_end_of_a_value_is_known) {
+  const std::set<std::string_view> instructions{
+      name(MirInstructionKind::Drop),                // `end`
+      name(MirInstructionKind::CleanupBeforeAssign), // `end`
+      name(MirInstructionKind::Call),              // the callee's body, and the
+                                                   // call for its signature
+      name(MirInstructionKind::CallBody),          // the same, without inputs
+      name(MirInstructionKind::Lifecycle),         // moves the duty to end it
+      name(MirInstructionKind::EnsureThreadLocal), // globals hold only `static`
+      name(MirInstructionKind::DrainThreadLocals),
+      name(MirInstructionKind::BeginThreadLocals),
+  };
+  // `Generator::intrinsic` asks for each of these by this very effect.
+  const std::set<std::string_view> intrinsics{
+      name(IntrinsicKind::ObjectDestroy),
+      name(IntrinsicKind::OptionalStorageReset),
+      name(IntrinsicKind::PolymorphicStorageReset),
+      name(IntrinsicKind::ConstantDestroyChars),
+  };
+  int failures = 0;
+  const auto compare = [&](std::string_view what, bool drops, bool known) {
+    if (drops == known)
+      return;
+    std::cerr << what
+              << (drops ? " ends a value, and nothing says who asks\n"
+                        : " ends no value any more\n");
+    ++failures;
+  };
+  for (std::size_t i = 0; i < std::size_t(MirInstructionKind::Count); ++i) {
+    const auto kind = static_cast<MirInstructionKind>(i);
+    compare(name(kind), effects(kind).dropsValue,
+            instructions.contains(name(kind)));
+  }
+  for (std::size_t i = 0; i < intrinsicKindCount; ++i) {
+    const auto kind = static_cast<IntrinsicKind>(i);
+    compare(name(kind), effects(kind).dropsValue,
+            intrinsics.contains(name(kind)));
+  }
+  return failures;
+}
+
+// The inline storage of an erased value does not name the class in it, so
+// nobody could ask that class what its destructor counts on. No class with a
+// borrow gets there. Without this rule the construction would have to prove it.
+GTI_UNIT_TEST(region_check_inline_storage_takes_no_borrow) {
+  const auto refused = [](const std::string &field, const std::string &value) {
+    const auto root = std::filesystem::path(__FILE__)
+                          .parent_path()
+                          .parent_path()
+                          .parent_path() /
+                      "stdlib";
+    const std::unordered_map<std::string, std::string> overlay{
+        {std::filesystem::weakly_canonical(root / "std/array.gti").string(),
+         "export module array;\nimport std.polymorphic;\n"
+         "import std.string_view;\nnamespace std {\n"
+         "class Shape { public: Shape() {} virtual int area() { return 0; } "
+         "};\n"
+         "class Named<lifetime a> : public Shape {\n  " +
+             field + " name;\npublic:\n  Named(" + field +
+             " name) : Shape(), name(name) {}\n};\n"
+             "void keep() {\n"
+             "  mut gti_internal::polymorphic_storage<Shape, 64, 8> slot =\n"
+             "      gti_internal::polymorphic_storage<Shape, 64, 8>();\n"
+             "  gti_internal::polymorphic_storage_construct(slot, Named<_>(" +
+             value + "));\n}\n}\n"}};
+    const auto result =
+        Frontend({}).analyze(std::filesystem::current_path() / "regions.gti",
+                             "import std.array;\nint main() { return 0; }\n",
+                             {root / "prelude.gti"}, overlay, {root});
+    return std::ranges::any_of(
+        result.diagnostics, [](const Diagnostic &diagnostic) {
+          return diagnostic.code == "GTI-S2019" &&
+                 diagnostic.message.contains("no checked borrowed state");
+        });
+  };
+  return int(!refused("std::string_view<a>", "\"text\"")) +
+         int(refused("int", "1"));
 }
 
 // The two views exchange what they borrow.

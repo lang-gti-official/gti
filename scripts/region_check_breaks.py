@@ -80,8 +80,19 @@ brk('a destructor counts on nothing', BODY,
     '        if (from != to && from != staticRegion && from != boundRegion &&\n            to != boundRegion)',
     '        if (!BROKEN && from != to && from != staticRegion &&\n            from != boundRegion && to != boundRegion)')
 brk('a part shows nothing of what its class says', TYPES,
-    '  for (const auto &[member, child] : members(value))\n    findOwned(child, search);',
-    '  for (const auto &[member, child] : members(value))\n    if (!BROKEN)\n      findOwned(child, search);')
+    '  for (const auto &[member, child] : members(value))\n    findOwned(child, search, destroyed);',
+    '  for (const auto &[member, child] : members(value))\n    if (!BROKEN)\n      findOwned(child, search, destroyed);')
+brk('what a destructor owns through a raw pointer shows nothing', TYPES,
+    '    if (destroyed && value.type.pointerAccess == AccessMode::Mutable)\n',
+    '    if (!BROKEN && destroyed &&\n        value.type.pointerAccess == AccessMode::Mutable)\n')
+brk('a part counts for the same under a destructor and elsewhere', TYPES,
+    '  if (!(destroyed ? search.seenDestroyed : search.seen)[value.type]\n',
+    '  if (!(destroyed && !BROKEN ? search.seenDestroyed : search.seen)[value.type]\n')
+brk('an operation that ends an element asks for nothing', BODY,
+    '    if (effects(kind).dropsValue)\n', '    if (!BROKEN && effects(kind).dropsValue)\n')
+brk('the end of a task asks for nothing', BODY,
+    '      meetCreationNeeds(task, at);\n', '      if (!BROKEN)\n        meetCreationNeeds(task, at);\n',
+    unnoticed='no task owns a borrow: GTI-S2046 refuses the capture. If that rule goes, this has to be caught')
 brk('a class without an instance shows no base', BODY,
     '    // The program can lack an instance of a class that a call only names.\n',
     '    if (BROKEN && program.findClassByType(object.type) ==\n'

@@ -1398,7 +1398,7 @@ TypeTable::ownedObjects(const SemanticType &type) {
     for (std::size_t i = slots(type); i > 0; --i)
       value.regions.push_back(static_cast<Region>(value.regions.size() + 1));
     NamedSearch search;
-    findOwned(value, search);
+    findOwned(value, search, false);
     OwnedObjects result;
     for (const NamedObject &object : search.found) {
       result.classes.insert(object.id);
@@ -1436,15 +1436,19 @@ void TypeTable::checkOwned(const MirDropType &dropped) {
 }
 
 // A class without a destructor and virtual methods counts for nothing itself:
-// no body of it runs that no call names. What a destructor ends through a raw
-// pointer is not here: its body asks for it, and whoever ends its object shows
-// that (`eachCreationNeed`).
-void TypeTable::findOwned(const Typed &value, NamedSearch &search) {
+// no body of it runs that no call names.
+void TypeTable::findOwned(const Typed &value, NamedSearch &search,
+                          bool destroyed) {
   const auto inside = [&] {
     for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
-      findOwned(argument(value, i), search);
+      findOwned(argument(value, i), search, destroyed);
   };
   switch (value.type.kind) {
+  case Kind::RawPointer:
+    // Nothing is destroyed through a read-only pointer.
+    if (destroyed && value.type.pointerAccess == AccessMode::Mutable)
+      inside();
+    return;
   case Kind::Array:
   case Kind::TypePack:
   case Kind::UniqueOwner:
@@ -1452,7 +1456,7 @@ void TypeTable::findOwned(const Typed &value, NamedSearch &search) {
     return inside();
   case Kind::Lambda:
     for (std::size_t i = 0; i < captures(value.type); ++i)
-      findOwned(capture(value, i), search);
+      findOwned(capture(value, i), search, destroyed);
     return;
   case Kind::Class:
   case Kind::Enum:
@@ -1460,7 +1464,12 @@ void TypeTable::findOwned(const Typed &value, NamedSearch &search) {
   default:
     return;
   }
-  if (!search.seen[value.type].insert(value.regions).second)
+  if (const RegionScheme *scheme = declaration(value.type))
+    destroyed |= scheme->destructor.written;
+  // The same part counts for more inside a class with a destructor.
+  if (!(destroyed ? search.seenDestroyed : search.seen)[value.type]
+           .insert(value.regions)
+           .second)
     return;
   if (value.type.kind == Kind::Class) {
     const auto found = program.findClassByType(value.type);
@@ -1482,7 +1491,7 @@ void TypeTable::findOwned(const Typed &value, NamedSearch &search) {
     return fail("a type whose parts nest too deeply to find what it owns");
   ++around;
   for (const auto &[member, child] : members(value))
-    findOwned(child, search);
+    findOwned(child, search, destroyed);
   --search.around[id];
 }
 

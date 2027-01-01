@@ -561,6 +561,7 @@ private:
   struct NamedSearch {
     std::vector<NamedObject> found;
     ByType<std::set<std::vector<Region>>> seen;
+    ByType<std::set<std::vector<Region>>> seenDestroyed;
     std::size_t objects = 0;
     // The declarations of the classes around the part that is looked at.
     std::map<std::size_t, std::size_t> around;
@@ -575,7 +576,8 @@ private:
   void checkOwned(const MirDropType &dropped);
   ByType<OwnedObjects> owned;
   ByType<std::set<std::string>> ownedFailures;
-  void findOwned(const Typed &value, NamedSearch &search);
+  // `destroyed` is whether a destructor can end what a pointer leads to.
+  void findOwned(const Typed &value, NamedSearch &search, bool destroyed);
   ByType<std::vector<bool>> observations;
   ByType<std::vector<std::vector<Projection>>> writers;
   std::map<std::pair<std::vector<HirDestructorInstanceId>, bool>, bool>
