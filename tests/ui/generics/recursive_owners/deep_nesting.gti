@@ -1,0 +1,40 @@
+// Deeply nested types are finite. Each level must cost as much as the last, not twice as much.
+//@ run-pass
+import std.memory;
+class Box<T> { public: T a; Box(T a) : a(a) {} };
+class Two<T> { public: T a; T b; Two(T a, T b) : a(a), b(b) {} };
+class Both<A, B> { public: A a; B b; Both(A a, B b) : a(a), b(b) {} };
+class List<T> { public: T item; mut std::unique_ptr<List<T>> next; List(T item) : item(item), next(nullptr) {} };
+
+int boxes(
+    Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<Box<int>>>>>>>>>>>>>>>>>>>>>>& x) { return 0; }
+int pairs(
+    Two<Two<Two<Two<Two<Two<Two<Two<Two<Two<Two<Two<Two<Two<int>>>>>>>>>>>>>>& x) { return 0; }
+int lists(
+    Two<Two<Two<Two<Two<Two<Two<Two<Two<Two<Two<Two<Two<Two<List<int>>>>>>>>>>>>>>>& x) { return 0; }
+
+// Names 8,191 types.
+using T0 = int;
+using T1 = Both<T0, T0>;
+using T2 = Both<T1, T1>;
+using T3 = Both<T2, T2>;
+using T4 = Both<T3, T3>;
+using T5 = Both<T4, T4>;
+using T6 = Both<T5, T5>;
+using T7 = Both<T6, T6>;
+using T8 = Both<T7, T7>;
+using T9 = Both<T8, T8>;
+using T10 = Both<T9, T9>;
+using T11 = Both<T10, T10>;
+using T12 = Both<T11, T11>;
+int wide(T12& x) { return 0; }
+
+int main() {
+  auto one = Two<int>(1, 1);
+  auto two = Two<Two<int>>(one, one);
+  auto three = Two<Two<Two<int>>>(two, two);
+  auto four = Two<Two<Two<Two<int>>>>(three, three);
+  mut List<Two<Two<Two<Two<int>>>>> list = List<Two<Two<Two<Two<int>>>>>(four);
+  list.next = std::make_unique<List<Two<Two<Two<Two<int>>>>>>(four);
+  return list.item.a.b.a.b - list.next->item.b.a.b.a;
+}

@@ -493,7 +493,9 @@ constraint meaning in an alias and in an ordinary declaration.
 Concrete generic discovery has deterministic compilation-resource bounds: 64
 new-instance levels in a request chain and, by default, 32,768 distinct generic class, function,
 constructor and destructor instances per HIR request (including generic-owner
-members and empty packs, not ordinary declaration roots). Exact recursion reuses
+members and empty packs, not ordinary declaration roots). A type argument of an
+instance may name at most 32,768 types, counting repeats, because a type such as
+`Node<Both<T, T>>` doubles at each step. Exact recursion reuses
 one instance. Type- or value-changing recursion must terminate within those
 bounds through a selected compile-time branch or exact specialization; a
 runtime `if` does not prevent instantiation of the other branch. Exceeding a

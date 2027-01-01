@@ -1124,8 +1124,9 @@ auto SemanticVisitor::Impl::hasOpenProgramCleanupShape(
 }
 
 auto SemanticVisitor::Impl::recordProgramCleanupEffects(
-    const SemanticType &type, const SourceSpan &span,
-    std::vector<SemanticType> &visiting, bool includeDirectDestructor) -> void {
+    const SemanticType &type, const SourceSpan &span, CleanupWalk &walk,
+    bool includeDirectDestructor) -> void {
+  std::vector<SemanticType> &visiting = walk.visiting;
   if (std::find(requestSession.invalidOrdinaryLayouts.begin(),
                 requestSession.invalidOrdinaryLayouts.end(),
                 type) != requestSession.invalidOrdinaryLayouts.end())
@@ -1133,10 +1134,14 @@ auto SemanticVisitor::Impl::recordProgramCleanupEffects(
   if (!currentProgramEffectOwner.valid() || !requiresActiveCleanupFor(type)) {
     return;
   }
-  if (visiting.size() >= 64) {
-    diagnostics.push_back(
-        makeDiagnostic(DiagnosticId::GenericInstantiationLimit, span,
-                       {"cleanup-lifecycle-depth", "64"}));
+  // One report of a limit is enough, and the walk ends with it.
+  if (walk.stopped)
+    return;
+  if (visiting.size() >= GenericInstantiationLimits::maximumDepth ||
+      exceedsTypeSize(type)) {
+    diagnostics.push_back(instantiationLimitError("cleanup-lifecycle-depth",
+                                                  span, type, visiting));
+    walk.stopped = true;
     return;
   }
   if (hasOpenProgramCleanupShape(type)) {
@@ -1144,9 +1149,12 @@ auto SemanticVisitor::Impl::recordProgramCleanupEffects(
                             "cleanup has an open generic lifecycle effect set");
     return;
   }
-  if (std::find(visiting.begin(), visiting.end(), type) != visiting.end()) {
+  // The effects of a type are the same wherever it occurs below.
+  if (std::find(walk.recorded.begin(), walk.recorded.end(), type) !=
+      walk.recorded.end()) {
     return;
   }
+  walk.recorded.push_back(type);
   visiting.push_back(type);
   const auto finish = [&] { visiting.pop_back(); };
   switch (type.kind) {
@@ -1155,7 +1163,7 @@ auto SemanticVisitor::Impl::recordProgramCleanupEffects(
   case SemanticType::Array:
     for (const SemanticType &argument : type.arguments) {
       if (argument != SemanticType::Void) {
-        recordProgramCleanupEffects(argument, span, visiting);
+        recordProgramCleanupEffects(argument, span, walk);
       }
     }
     finish();
@@ -1168,7 +1176,7 @@ auto SemanticVisitor::Impl::recordProgramCleanupEffects(
       return;
     }
     for (const SemanticType &capture : type.lambdaCaptureTypes()) {
-      recordProgramCleanupEffects(capture, span, visiting);
+      recordProgramCleanupEffects(capture, span, walk);
     }
     finish();
     return;
@@ -1182,7 +1190,7 @@ auto SemanticVisitor::Impl::recordProgramCleanupEffects(
     }
     for (const auto &variant : enumeration->enumerators)
       for (const auto &payload : variant.payloadTypes)
-        recordProgramCleanupEffects(payload, span, visiting);
+        recordProgramCleanupEffects(payload, span, walk);
     finish();
     return;
   }
@@ -1215,14 +1223,13 @@ auto SemanticVisitor::Impl::recordProgramCleanupEffects(
     const auto member = owner.members.find(field.declaration->name().lexeme);
     if (member != owner.members.end()) {
       recordProgramCleanupEffects(
-          substituteType(member->second.symbol.type, substitution), span,
-          visiting);
+          substituteType(member->second.symbol.type, substitution), span, walk);
     }
   }
   for (const ClassBaseTypeInfo &base : owner.bases) {
     if (!base.interface) {
       recordProgramCleanupEffects(substituteType(base.type, substitution), span,
-                                  visiting);
+                                  walk);
     }
   }
   finish();
@@ -1236,8 +1243,8 @@ auto SemanticVisitor::Impl::recordProgramCleanupEffects(
   const auto owner = currentProgramEffectOwner;
   const auto edgeStart = programEffects[owner].edges.size();
   const auto unknownStart = programEffects[owner].unknown.size();
-  std::vector<SemanticType> visiting;
-  recordProgramCleanupEffects(type, span, visiting, includeDirectDestructor);
+  CleanupWalk walk;
+  recordProgramCleanupEffects(type, span, walk, includeDirectDestructor);
   auto &summary = programEffects[owner];
   for (std::size_t index = edgeStart; index < summary.edges.size(); ++index)
     summary.edges[index].cleanup = true;
@@ -16043,7 +16050,10 @@ auto SemanticVisitor::Impl::baseTypeOf(
       }
       return type.arguments.empty() ? *parameter : SemanticType::Unknown;
     }
-    if (type.name.segments.size() == 1) {
+    // Reading the arguments here and again below would double the work at each
+    // nesting level, so a name that the block does not declare skips them.
+    if (type.name.segments.size() == 1 &&
+        blockDeclaresAssociatedType(type.name.last().lexeme, fromScope)) {
       std::vector<SemanticType> arguments;
       for (const auto &argument : type.arguments)
         arguments.push_back(typeOf(argument, fromScope));

@@ -1,0 +1,13 @@
+// The same for a method that needs itself with a larger argument: the compiler stops at its limit.
+class Two<T> { public: T a; T b; Two(T a, T b) : a(a), b(b) {} };
+class Node<T> {
+public:
+  int n = 0;
+  Node() {}
+  int deep(int k) {
+    if (k == 0) return 0;
+    return Node<Two<T>>().deep(k - 1);  //~ ERROR GTI-S2105
+  }
+};
+
+int main() { Node<int> n{}; return n.deep(3); }

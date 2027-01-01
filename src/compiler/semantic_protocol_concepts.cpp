@@ -1297,6 +1297,15 @@ auto SemanticVisitor::Impl::blockScopeType(
 // Inside a block's function its own associated types are transparent: an
 // associated name, or a projection of the block's own pattern, is the
 // block's `using` type.
+auto SemanticVisitor::Impl::blockDeclaresAssociatedType(
+    std::string_view name, const std::vector<std::string> &fromScope) const
+    -> bool {
+  const RegisteredConformance *conformance = enclosingConformance(fromScope);
+  return conformance != nullptr &&
+         memberIndex(concepts[conformance->conceptId - 1].associatedTypes, name)
+             .has_value();
+}
+
 auto SemanticVisitor::Impl::blockAssociatedType(
     std::string_view name, const std::vector<std::string> &fromScope,
     const std::vector<SemanticType> &familyArguments) const

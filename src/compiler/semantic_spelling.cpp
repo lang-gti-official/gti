@@ -1,5 +1,9 @@
 #include "semantic_spelling.h"
 
+#include "gti/generic_instantiation_limits.h"
+
+#include <algorithm>
+
 namespace lang::semantic_spelling {
 
 std::string expressionSpelling(const Expr &expression) {
@@ -221,6 +225,56 @@ std::string_view classKindSpelling(ClassKind kind) {
 std::string typeSpelling(const SemanticModel &semantics,
                          const SemanticType &type) {
   return SemanticTypePrinter(semantics).print(type);
+}
+
+namespace {
+
+std::string instanceOutline(const SemanticModel &semantics, std::string name,
+                            std::span<const SemanticType> arguments,
+                            std::size_t levels) {
+  name += '<';
+  for (std::size_t index = 0; index < arguments.size(); ++index) {
+    if (index != 0)
+      name += ", ";
+    name += typeOutline(semantics, arguments[index], levels);
+  }
+  return name + '>';
+}
+
+} // namespace
+
+std::string typeOutline(const SemanticModel &semantics,
+                        const SemanticType &type, std::size_t levels) {
+  if (type.arguments.empty())
+    return typeSpelling(semantics, type);
+  if (levels == 0)
+    return "...";
+  if (type.kind == SemanticType::Class || type.kind == SemanticType::Enum) {
+    SemanticType plain = type;
+    plain.arguments.clear();
+    plain.valueArguments.clear();
+    return instanceOutline(semantics, typeSpelling(semantics, plain),
+                           type.arguments, levels - 1);
+  }
+  std::size_t budget = 8;
+  return typeExceeds(type, budget) ? "..." : typeSpelling(semantics, type);
+}
+
+std::string growingInstance(const SemanticModel &semantics,
+                            std::string_view name,
+                            std::span<const SemanticType> arguments) {
+  constexpr std::size_t deep = 8;
+  const auto nests = [](const auto &self, const SemanticType &type,
+                        std::size_t levels) -> bool {
+    return levels == 0 || std::ranges::any_of(type.arguments, [&](auto &inner) {
+             return self(self, inner, levels - 1);
+           });
+  };
+  if (std::ranges::none_of(arguments, [&](const SemanticType &argument) {
+        return nests(nests, argument, deep);
+      }))
+    return {};
+  return instanceOutline(semantics, std::string(name), arguments, 3);
 }
 
 } // namespace lang::semantic_spelling
