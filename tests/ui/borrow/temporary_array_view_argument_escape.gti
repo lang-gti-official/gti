@@ -1,0 +1,9 @@
+// The descriptor temporary remains ineligible as the source of an escaping reference.
+//@ check-fail
+import std.string_view;
+std::string_view& escape(std::string_view& value) { return value; }
+int main() {
+  std::string_view[2] values = {"hello", "world"};
+  std::string_view& kept = escape(values[0].substr(0, 2)); //~ ERROR GTI-S2017 //~ ERROR GTI-S2017
+  return int(kept.size());
+}

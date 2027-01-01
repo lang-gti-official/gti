@@ -1,0 +1,11 @@
+// Readonly temporary arguments observe live external owners, including exact full-expression owners.
+//@ run-pass
+import std.string;
+import std.string_view;
+int observe(std::string_view& value) { return value == "he" ? 0 : 1; }
+int main() {
+  std::string owner{"hello"};
+  std::string_view[2] values = {owner.view(), "world"};
+  if (observe(values[0].substr(0, 2).substr(0, 2)) != 0) return 1;
+  return observe(std::string("hello").view().substr(0, 2));
+}

@@ -1,0 +1,18 @@
+// Fresh array-element view results retain their exact producer through readonly arguments.
+//@ run-pass
+//@ stdout: he
+//@ stdout: wo
+import std.format;
+import std.string;
+import std.string_view;
+std::string_view relay(std::string_view value) { return value; }
+int pair(std::string_view& first, std::string_view& second) {
+  return first == "he" && second == "wo" ? 0 : 1;
+}
+int main() {
+  std::string_view[2] values = {"hello", "world"};
+  std::println("{}", values[0].substr(0, 2));
+  std::println("{}", relay(values[1]).substr(0, 2));
+  if (pair(values[0].substr(0, 2), values[1].substr(0, 2)) != 0) return 1;
+  return 0;
+}
