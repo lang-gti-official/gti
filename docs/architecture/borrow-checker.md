@@ -103,6 +103,21 @@ that the list does not count, so a new kind of type cannot be forgotten.
 | Through a raw pointer, such as `std::destroy_at` | The body that ends it asks for what the class says, from the lifetimes in the pointer's type. Each caller proves that, and so does the end of an object whose destructor does it. Only after a cast to a type without them does the `unsafe` block answer |
 | A mutable global | Nobody: it is never destroyed |
 
+An operation that releases a shared owner does not ask, and need not. An owner
+is of one of two kinds:
+
+- **It fixes the lifetimes of its contents**, as a cell or a `mut` reference
+  does. What its creation proved then holds for good, because nothing that ends
+  sooner can be stored.
+- **It lets them shorten**, as `std::unique_ptr`, `std::vector` and
+  `std::optional` do. Then only the owner itself can change the contents, and
+  the operation that ends them or the end of the owner asks again.
+
+`RegionSchemes::solveVariance` decides from the fields which kind a class is, for
+each of its lifetimes and type parameters. A type that lets a lifetime shorten and
+can be changed through a shared handle would be a hole, with or without a
+destructor.
+
 ### What the type of a callable says
 
 A slot in a callable's signature is *bound*, new at each call, or names a

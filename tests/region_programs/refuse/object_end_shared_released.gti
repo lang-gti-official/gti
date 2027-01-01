@@ -1,4 +1,5 @@
-// The last owner lets go before its variable ends.
+// The release asks for nothing. The cell fixes the lifetime that its creation
+// proved, so the text cannot be shorter.
 //! main: a destructor
 import std.memory;
 import std.ref_cell;
