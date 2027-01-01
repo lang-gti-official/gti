@@ -1,0 +1,60 @@
+// What the concepts of iterators, readers, elements and formatting say about a closure,
+// in a generic body and, where the answer is yes, in a call. Both lifetime checks
+// have to give the same answers.
+//@ run-pass
+import std.async;
+import std.format;
+import std.functional;
+import std.io;
+import std.iterator;
+import std.memory;
+import std.meta;
+import std.vector;
+import std.resource_vector;
+bool taker(int32_t& v) { return v > 0; }
+using Taker = std::function_ptr<bool(int32_t&)>;
+
+bool in_body_25<T>(T value) { if constexpr (std::meta::reflectable<T>) { return true; } else { return false; } }
+bool in_body_26<T>(T value) { if constexpr (std::input_iterator<T>) { return true; } else { return false; } }
+bool in_body_27<T>(T value) { if constexpr (std::forward_iterator<T>) { return true; } else { return false; } }
+bool in_body_28<T>(T value) { if constexpr (std::output_iterator<T>) { return true; } else { return false; } }
+bool in_body_29<T>(T value) { if constexpr (std::bidirectional_iterator<T>) { return true; } else { return false; } }
+bool in_body_30<T>(T value) { if constexpr (std::random_access_iterator<T>) { return true; } else { return false; } }
+bool in_body_31<T>(T value) { if constexpr (std::bidirectional_cursor<T>) { return true; } else { return false; } }
+bool in_body_32<T>(T value) { if constexpr (std::random_access_cursor<T>) { return true; } else { return false; } }
+bool in_body_33<T>(T value) { if constexpr (std::input_range<T>) { return true; } else { return false; } }
+bool in_body_34<T>(T value) { if constexpr (std::sized_range<T>) { return true; } else { return false; } }
+bool in_body_35<T>(T value) { if constexpr (std::io::reader<T>) { return true; } else { return false; } }
+bool in_body_36<T>(T value) { if constexpr (std::io::writer<T>) { return true; } else { return false; } }
+bool in_body_37<T>(T value) { if constexpr (std::io::buffered_source<T>) { return true; } else { return false; } }
+bool in_body_38<T>(T value) { if constexpr (std::vector_element<T>) { return true; } else { return false; } }
+bool in_body_39<T>(T value) { if constexpr (std::resource_vector_element<T>) { return true; } else { return false; } }
+bool in_body_40<T>(T value) { if constexpr (std::awaitable<T>) { return true; } else { return false; } }
+bool in_body_41<T>(T value) { if constexpr (std::layout_queryable<T>) { return true; } else { return false; } }
+bool in_body_42<T>(T value) { if constexpr (std::storage_element<T>) { return true; } else { return false; } }
+bool in_body_43<T>(T value) { if constexpr (std::formattable<T>) { return true; } else { return false; } }
+bool in_body_44<T>(T value) { if constexpr (std::formatting<T>) { return true; } else { return false; } }
+int main() {
+
+  std::println("std::meta::reflectable<T> {}", in_body_25([](int32_t v) -> int32_t { return v; }));
+  std::println("std::input_iterator<T> {}", in_body_26([](int32_t v) -> int32_t { return v; }));
+  std::println("std::forward_iterator<T> {}", in_body_27([](int32_t v) -> int32_t { return v; }));
+  std::println("std::output_iterator<T> {}", in_body_28([](int32_t v) -> int32_t { return v; }));
+  std::println("std::bidirectional_iterator<T> {}", in_body_29([](int32_t v) -> int32_t { return v; }));
+  std::println("std::random_access_iterator<T> {}", in_body_30([](int32_t v) -> int32_t { return v; }));
+  std::println("std::bidirectional_cursor<T> {}", in_body_31([](int32_t v) -> int32_t { return v; }));
+  std::println("std::random_access_cursor<T> {}", in_body_32([](int32_t v) -> int32_t { return v; }));
+  std::println("std::input_range<T> {}", in_body_33([](int32_t v) -> int32_t { return v; }));
+  std::println("std::sized_range<T> {}", in_body_34([](int32_t v) -> int32_t { return v; }));
+  std::println("std::io::reader<T> {}", in_body_35([](int32_t v) -> int32_t { return v; }));
+  std::println("std::io::writer<T> {}", in_body_36([](int32_t v) -> int32_t { return v; }));
+  std::println("std::io::buffered_source<T> {}", in_body_37([](int32_t v) -> int32_t { return v; }));
+  std::println("std::vector_element<T> {}", in_body_38([](int32_t v) -> int32_t { return v; }));
+  std::println("std::resource_vector_element<T> {}", in_body_39([](int32_t v) -> int32_t { return v; }));
+  std::println("std::awaitable<T> {}", in_body_40([](int32_t v) -> int32_t { return v; }));
+  std::println("std::layout_queryable<T> {}", in_body_41([](int32_t v) -> int32_t { return v; }));
+  std::println("std::storage_element<T> {}", in_body_42([](int32_t v) -> int32_t { return v; }));
+  std::println("std::formattable<T> {}", in_body_43([](int32_t v) -> int32_t { return v; }));
+  std::println("std::formatting<T> {}", in_body_44([](int32_t v) -> int32_t { return v; }));
+  return 0;
+}

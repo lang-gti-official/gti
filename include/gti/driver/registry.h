@@ -54,6 +54,8 @@ public:
   // When known, anchor a package failure to its declaration in the consumer.
   std::optional<RegistryPackageKey> package;
   std::string hint;
+  // Only an anonymous Gitea catalogue refusal can use declared file versions.
+  bool anonymousListingDenied = false;
 };
 
 class Registry {

@@ -1,0 +1,71 @@
+// What the concepts of iterators, readers, elements and formatting say about a struct with a view field,
+// in a generic body and, where the answer is yes, in a call. Both lifetime checks
+// have to give the same answers.
+//@ run-pass
+import std.async;
+import std.format;
+import std.functional;
+import std.io;
+import std.iterator;
+import std.memory;
+import std.meta;
+import std.string;
+import std.vector;
+import std.resource_vector;
+bool taker(int32_t& v) { return v > 0; }
+using Taker = std::function_ptr<bool(int32_t&)>;
+struct Kind<lifetime a> { std::string_view<a> at; };
+bool in_body_25<T>(T& value) { if constexpr (std::meta::reflectable<T>) { return true; } else { return false; } }
+bool in_call_25<T>(T& value) requires std::meta::reflectable<T> { return true; }
+bool in_body_26<T>(T& value) { if constexpr (std::input_iterator<T>) { return true; } else { return false; } }
+bool in_body_27<T>(T& value) { if constexpr (std::forward_iterator<T>) { return true; } else { return false; } }
+bool in_body_28<T>(T& value) { if constexpr (std::output_iterator<T>) { return true; } else { return false; } }
+bool in_body_29<T>(T& value) { if constexpr (std::bidirectional_iterator<T>) { return true; } else { return false; } }
+bool in_body_30<T>(T& value) { if constexpr (std::random_access_iterator<T>) { return true; } else { return false; } }
+bool in_body_31<T>(T& value) { if constexpr (std::bidirectional_cursor<T>) { return true; } else { return false; } }
+bool in_body_32<T>(T& value) { if constexpr (std::random_access_cursor<T>) { return true; } else { return false; } }
+bool in_body_33<T>(T& value) { if constexpr (std::input_range<T>) { return true; } else { return false; } }
+bool in_body_34<T>(T& value) { if constexpr (std::sized_range<T>) { return true; } else { return false; } }
+bool in_body_35<T>(T& value) { if constexpr (std::io::reader<T>) { return true; } else { return false; } }
+bool in_body_36<T>(T& value) { if constexpr (std::io::writer<T>) { return true; } else { return false; } }
+bool in_body_37<T>(T& value) { if constexpr (std::io::buffered_source<T>) { return true; } else { return false; } }
+bool in_body_38<T>(T& value) { if constexpr (std::vector_element<T>) { return true; } else { return false; } }
+bool in_call_38<T>(T& value) requires std::vector_element<T> { return true; }
+bool in_body_39<T>(T& value) { if constexpr (std::resource_vector_element<T>) { return true; } else { return false; } }
+bool in_call_39<T>(T& value) requires std::resource_vector_element<T> { return true; }
+bool in_body_40<T>(T& value) { if constexpr (std::awaitable<T>) { return true; } else { return false; } }
+bool in_body_41<T>(T& value) { if constexpr (std::layout_queryable<T>) { return true; } else { return false; } }
+bool in_call_41<T>(T& value) requires std::layout_queryable<T> { return true; }
+bool in_body_42<T>(T& value) { if constexpr (std::storage_element<T>) { return true; } else { return false; } }
+bool in_call_42<T>(T& value) requires std::storage_element<T> { return true; }
+bool in_body_43<T>(T& value) { if constexpr (std::formattable<T>) { return true; } else { return false; } }
+bool in_body_44<T>(T& value) { if constexpr (std::formatting<T>) { return true; } else { return false; } }
+int main() {
+  std::string text = std::string("x"); Kind value{.at = text.view()};
+  std::println("std::meta::reflectable<T> {}", in_body_25(value));
+  std::println("  requires {}", in_call_25(value));
+  std::println("std::input_iterator<T> {}", in_body_26(value));
+  std::println("std::forward_iterator<T> {}", in_body_27(value));
+  std::println("std::output_iterator<T> {}", in_body_28(value));
+  std::println("std::bidirectional_iterator<T> {}", in_body_29(value));
+  std::println("std::random_access_iterator<T> {}", in_body_30(value));
+  std::println("std::bidirectional_cursor<T> {}", in_body_31(value));
+  std::println("std::random_access_cursor<T> {}", in_body_32(value));
+  std::println("std::input_range<T> {}", in_body_33(value));
+  std::println("std::sized_range<T> {}", in_body_34(value));
+  std::println("std::io::reader<T> {}", in_body_35(value));
+  std::println("std::io::writer<T> {}", in_body_36(value));
+  std::println("std::io::buffered_source<T> {}", in_body_37(value));
+  std::println("std::vector_element<T> {}", in_body_38(value));
+  std::println("  requires {}", in_call_38(value));
+  std::println("std::resource_vector_element<T> {}", in_body_39(value));
+  std::println("  requires {}", in_call_39(value));
+  std::println("std::awaitable<T> {}", in_body_40(value));
+  std::println("std::layout_queryable<T> {}", in_body_41(value));
+  std::println("  requires {}", in_call_41(value));
+  std::println("std::storage_element<T> {}", in_body_42(value));
+  std::println("  requires {}", in_call_42(value));
+  std::println("std::formattable<T> {}", in_body_43(value));
+  std::println("std::formatting<T> {}", in_body_44(value));
+  return 0;
+}

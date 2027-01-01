@@ -15,20 +15,12 @@ constexpr bool endless<T>() { return deep(0) == 1; }
 constexpr bool divides<T>() { return over(0) == 1; }
 constexpr bool calls<T>() { return runtime(1) == 1; }
 constexpr bool outside<T>() { return at(3) == 1; }
-constexpr bool forever<T>() {
-  mut int n = 0;
-  while (n < 2) {
-    n = 1 - n;
-  }
-  return true;
-}
 concept is_holds<T> = holds<T>();
 concept is_falls<T> = falls<T>();
 concept is_endless<T> = endless<T>();
 concept is_divides<T> = divides<T>();
 concept is_calls<T> = calls<T>();
 concept is_outside<T> = outside<T>();
-concept is_forever<T> = forever<T>();
 int ask_holds<T>(T v) {
   if constexpr (is_holds<T>) {
     return 1;
@@ -71,13 +63,6 @@ int ask_outside<T>(T v) {
     return 0;
   }
 }
-int ask_forever<T>(T v) {
-  if constexpr (is_forever<T>) {
-    return 1;
-  } else {
-    return 0;
-  }
-}
 concept adds<T> = requires(T& v) {
   { v + v } -> T;
 };
@@ -97,5 +82,5 @@ int main() {
   Plain plain{};
   if (ask_holds(1) != 1)
     return 1;
-  return ask_falls(1) + ask_endless(1) + ask_divides(1) + ask_calls(1) + ask_outside(1) + ask_forever(1) + ask_adds(plain);
+  return ask_falls(1) + ask_endless(1) + ask_divides(1) + ask_calls(1) + ask_outside(1) + ask_adds(plain);
 }

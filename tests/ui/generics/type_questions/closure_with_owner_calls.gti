@@ -1,0 +1,85 @@
+// What the concepts of callables, ranges and operands say about a closure that owns text,
+// in a generic body and, where the answer is yes, in a call. Both lifetime checks
+// have to give the same answers.
+//@ run-pass
+import std.format;
+import std.functional;
+import std.io;
+import std.iterator;
+import std.string;
+import std.vector;
+bool taker(int32_t& v) { return v > 0; }
+using Taker = std::function_ptr<bool(int32_t&)>;
+
+bool in_body_45<T>(T value) { if constexpr (std::read_callable<T, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_call_45<T>(T value) requires std::read_callable<T, int32_t, int32_t> { return true; }
+bool in_body_46<T>(T value) { if constexpr (std::mut_callable<T, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_call_46<T>(T value) requires std::mut_callable<T, int32_t, int32_t> { return true; }
+bool in_body_47<T>(T value) { if constexpr (std::once_callable<T, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_call_47<T>(T value) requires std::once_callable<T, int32_t, int32_t> { return true; }
+bool in_body_48<T>(T value) { if constexpr (std::read_binary_callable<T, int32_t, int32_t, bool>) { return true; } else { return false; } }
+bool in_body_49<T>(T value) { if constexpr (std::mut_binary_callable<T, int32_t, int32_t, bool>) { return true; } else { return false; } }
+bool in_body_50<T>(T value) { if constexpr (std::once_binary_callable<T, int32_t, int32_t, bool>) { return true; } else { return false; } }
+bool in_body_51<T>(T value) { if constexpr (std::predicate<T, int32_t>) { return true; } else { return false; } }
+bool in_body_52<T>(T value) { if constexpr (std::binary_predicate<T, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_body_53<T>(T value) { if constexpr (std::operation<T, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_call_53<T>(T value) requires std::operation<T, int32_t, int32_t> { return true; }
+bool in_body_54<T>(T value) { if constexpr (std::binary_operation<T, int32_t, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_body_55<T>(T value) { if constexpr (std::comparator<T, int32_t>) { return true; } else { return false; } }
+bool in_body_56<T>(T value) { if constexpr (std::indirect_predicate<T, std::vector<int32_t>::iterator>) { return true; } else { return false; } }
+bool in_body_57<T>(T value) { if constexpr (std::range_predicate<T, std::vector<int32_t>>) { return true; } else { return false; } }
+bool in_body_58<T>(T value) { if constexpr (std::range_operation<T, std::vector<int32_t>, int32_t>) { return true; } else { return false; } }
+bool in_call_58<T>(T value) requires std::range_operation<T, std::vector<int32_t>, int32_t> { return true; }
+bool in_body_59<T>(T value) { if constexpr (std::range_predicate<Taker, T>) { return true; } else { return false; } }
+bool in_body_60<T>(T value) { if constexpr (std::range_of<T, int32_t>) { return true; } else { return false; } }
+bool in_body_61<T>(T value) { if constexpr (std::mutable_range_of<T, int32_t>) { return true; } else { return false; } }
+bool in_body_62<T>(T value) { if constexpr (std::from<T, int32_t>) { return true; } else { return false; } }
+bool in_body_63<T>(T value) { if constexpr (std::from<int32_t, T>) { return true; } else { return false; } }
+bool in_body_64<T>(T value) { if constexpr (std::sentinel_for<T, T>) { return true; } else { return false; } }
+bool in_body_65<T>(T value) { if constexpr (std::sized_sentinel_for<T, T>) { return true; } else { return false; } }
+bool in_body_66<T>(T value) { if constexpr (std::dereferences_to<T, int32_t>) { return true; } else { return false; } }
+bool in_body_67<T>(T value) { if constexpr (std::writes_to<T, int32_t>) { return true; } else { return false; } }
+bool in_body_68<T>(T value) { if constexpr (std::addable<T>) { return true; } else { return false; } }
+bool in_body_69<T>(T value) { if constexpr (std::subtractable<T>) { return true; } else { return false; } }
+bool in_body_70<T>(T value) { if constexpr (std::negatable<T>) { return true; } else { return false; } }
+bool in_body_71<T>(T value) { if constexpr (std::scalable_by<T, int32_t>) { return true; } else { return false; } }
+bool in_body_72<T>(T value) { if constexpr (std::vector_space<T, int32_t>) { return true; } else { return false; } }
+bool in_body_73<T>(T value) { if constexpr (std::enum_underlying<T, int32_t>) { return true; } else { return false; } }
+int main() {
+
+  std::println("std::read_callable<T, int32_t, int32_t> {}", in_body_45([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("  requires {}", in_call_45([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::mut_callable<T, int32_t, int32_t> {}", in_body_46([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("  requires {}", in_call_46([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::once_callable<T, int32_t, int32_t> {}", in_body_47([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("  requires {}", in_call_47([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::read_binary_callable<T, int32_t, int32_t, bool> {}", in_body_48([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::mut_binary_callable<T, int32_t, int32_t, bool> {}", in_body_49([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::once_binary_callable<T, int32_t, int32_t, bool> {}", in_body_50([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::predicate<T, int32_t> {}", in_body_51([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::binary_predicate<T, int32_t, int32_t> {}", in_body_52([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::operation<T, int32_t, int32_t> {}", in_body_53([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("  requires {}", in_call_53([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::binary_operation<T, int32_t, int32_t, int32_t> {}", in_body_54([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::comparator<T, int32_t> {}", in_body_55([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::indirect_predicate<T, std::vector<int32_t>::iterator> {}", in_body_56([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::range_predicate<T, std::vector<int32_t>> {}", in_body_57([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::range_operation<T, std::vector<int32_t>, int32_t> {}", in_body_58([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("  requires {}", in_call_58([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::range_predicate<Taker, T> {}", in_body_59([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::range_of<T, int32_t> {}", in_body_60([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::mutable_range_of<T, int32_t> {}", in_body_61([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::from<T, int32_t> {}", in_body_62([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::from<int32_t, T> {}", in_body_63([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::sentinel_for<T, T> {}", in_body_64([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::sized_sentinel_for<T, T> {}", in_body_65([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::dereferences_to<T, int32_t> {}", in_body_66([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::writes_to<T, int32_t> {}", in_body_67([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::addable<T> {}", in_body_68([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::subtractable<T> {}", in_body_69([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::negatable<T> {}", in_body_70([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::scalable_by<T, int32_t> {}", in_body_71([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::vector_space<T, int32_t> {}", in_body_72([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  std::println("std::enum_underlying<T, int32_t> {}", in_body_73([text = std::string("x")](int32_t v) -> int32_t { return v; }));
+  return 0;
+}

@@ -2,6 +2,8 @@
 #include "gti/driver/registry.h"
 
 namespace lang::driver::detail {
+[[nodiscard]] RegistryCommandResult
+checkPublicationSources(const std::filesystem::path &root);
 [[nodiscard]] std::filesystem::path
 metadataCachePath(const RegistryPackageKey &key, std::string_view version);
 [[nodiscard]] std::optional<std::string>
