@@ -2885,26 +2885,24 @@ elements borrow into another argument, or swapping two such containers. The
 thunk forwards its arguments as one pack, and a store through any of the
 pack's reference lanes counts as a store into the caller's storage.
 
-A signature whose result is `std::string_view` or `c_string` names no origin,
-so an invocation through the pointer or view returns ownerless text and keeps
-no argument's owner borrowed. Owner decision (2026-10-27): invocation pointers
-are ownerless-only for text. Forming one, as `std::function_ptr` construction
-does, from a namespace function whose text result depends on a parameter
-reports `GTI-S2045` where the pointer is formed, related to that parameter. A
-target that returns a literal-backed view or other ownerless text is accepted.
-A lambda never relays a parameter's text, and the view a callable class's
-`std::function_ref` invokes through a captureless thunk follows the same rule:
+A signature whose result is `std::string_view` or `c_string` and writes no
+lifetime follows the elision rule of a function: the result borrows from the
+text arguments. An invocation through the pointer keeps the owner of each of
+them borrowed while the result is used, whatever the target returns. A target
+that returns literal-backed text, or a null `c_string`, can say so with
+`<static>` in its own result and in the pointer's type. The result then keeps no
+argument's owner borrowed:
 
 ```gti
 std::string_view same(std::string_view s) { return s; }
-std::string_view tag(std::string_view s) { return s.empty() ? "empty" : "full"; }
+std::string_view<static> tag(std::string_view s) { return s.empty() ? "empty" : "full"; }
 std::function_ptr<std::string_view(std::string_view)> bad{same};  // GTI-S2045
-std::function_ptr<std::string_view(std::string_view)> good{tag};  // ownerless
+std::function_ptr<std::string_view<static>(std::string_view)> good{tag};
 ```
 
-Carrying the signature's one text parameter as an origin, as reference
-results do, was the alternative not taken; a direct call of `same` still keeps
-its argument's owner borrowed.
+Forming a pointer from a target that returns its parameter's text, like `same`,
+is still refused with `GTI-S2045`, related to that parameter. Rust accepts it. A
+direct call of `same` keeps its argument's owner borrowed.
 
 #### Lambda Reference Results
 

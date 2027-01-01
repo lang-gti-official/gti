@@ -1,4 +1,4 @@
-// Callable text results: a callable's text result through an invocation pointer is ownerless.
+// Callable text results: a text result written `static` can be kept in a global.
 //@ check-pass
 // The types write 'static': without it the callables are refused
 // (#1631, scripts/debug/borrow_reports/gaps/callable_text_results.gti).

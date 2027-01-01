@@ -1,4 +1,4 @@
-// An invocation pointer's text result is ownerless; only ownerless-text targets form one.
+// A function or lambda that returns literal text forms an invocation pointer with a text result.
 //@ run-pass
 //@ stdout: full
 //@ stdout: some
@@ -6,8 +6,6 @@
 //@ stdout: some
 import std.functional;
 import std.string;
-// An invocation pointer's text result is ownerless (owner decision
-// 2026-10-27): a function or lambda returning ownerless text forms one.
 std::string_view tag(std::string_view s) {
   if (s.empty()) { return "empty"; }
   return "full";
