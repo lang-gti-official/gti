@@ -77,6 +77,37 @@ object belongs to the type, like the bounds of a Rust struct.
 These are constraints of the body's `Problem`, so the solver proves them and the
 solution verifier checks them.
 
+### What the type of a callable says
+
+A slot in a callable's signature is *bound*, new at each call, or names a
+lifetime from outside. Where a value is handed over, `joinCallables` decides:
+
+- **Direction.** A callable that takes text for `a` serves where one for a
+  longer lifetime is named, and one that gives text for `a` serves where a
+  shorter one is named. The direction turns at each parameter, so it is that of
+  a result again in the parameter of a parameter (`inSignature`).
+- **Only for a whole value.** The direction holds for a class that only calls
+  through the signature, like `std::function_ptr`, and for what holds such a
+  value: a field, a capture, a read-only reference, a shared owner. Behind a
+  `mut` reference, in a cell, in an owning callable such as `std::function`, and
+  in a class with a virtual method, both lifetimes have to be the same.
+- **Bound slots.** A callable for any lifetime serves where one is named, never
+  the other way. In the signature of a callable that another one takes or gives,
+  the bound slots have to be the same.
+
+A lifetime that a closure names in its own parameters or result is no slot. The
+closure's scheme declares it again (`buildLambda`) without what the function
+around it says about it, so it is a position of the closure's signature, and
+each call has its own (`applySignature`). What the body needs of it, such as to
+outlive what a capture names, is asked of each call. A clause like
+`outlives<F, static>` therefore asks about the captures alone. Rust refuses more
+here, because there the type of the closure has the lifetime.
+
+A body can copy a callable of its type parameter `F` and use the copy as one for
+a longer lifetime. Rust cannot, as it does not know `F`. The copy asks more of
+its callers, never less. Where the callable gives a borrow, its lifetime cannot
+get longer, and a store that needs that is refused.
+
 ## What runs during compilation
 
 A constant is needed while semantic analysis still runs, long before the whole
@@ -198,6 +229,13 @@ A generic body is judged for the arguments of each use, not by itself. One that
 nothing uses is not judged, and neither is what it evaluates at compile time
 for a parameter that is still open. No code is made of either. Rust checks a
 generic body once for all arguments, so it refuses such a body and GTI does not.
+
+Two forms are refused with GTI-S2145 whatever they do, because the checker
+cannot relate their lifetimes yet: a collection literal of a generic class that
+names a lifetime (`collection_init`, a static call that does not show its
+class), and a thread whose task holds a callable. Other static members of
+generic classes do not exist (GTI-S2039). When they do, a program has to show
+that the class of such a call keeps its lifetimes.
 
 ## What is temporary
 

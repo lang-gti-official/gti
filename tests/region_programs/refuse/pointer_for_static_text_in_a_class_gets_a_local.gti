@@ -1,0 +1,26 @@
+// The same for a type argument of a class that holds the pointer.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+mut std::string_view<static>* where = nullptr;
+void keep(std::string_view<static> text) {
+  unsafe {
+    if (where != nullptr) { *where = text; }
+  }
+}
+class Keeper<F> { public: F f; Keeper(F f) : f(f) {} };
+void run<lifetime a>(Keeper<std::function_ptr<void(std::string_view<static>)>> k, std::string_view<a> text) {
+  Keeper<std::function_ptr<void(std::string_view<a>)>> h = k;
+  h.f(text);
+}
+int main() {
+  unsafe { where = &slot; }
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    run(Keeper<std::function_ptr<void(std::string_view<static>)>>(std::function_ptr<void(std::string_view<static>)>(keep)), local.view());
+  }
+  return 0;
+}

@@ -1,0 +1,32 @@
+// The same where the pointer gives a borrow for `a`: that cannot get longer.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.memory;
+import std.string;
+import std.utility;
+class Base {
+  mut int* tag = nullptr;
+public:
+  Base() {}
+  virtual void use() {}
+};
+class Runs<F> : public Base {
+  F f;
+public:
+  Runs(F f) : Base(), f(std::move(f)) {}
+};
+mut std::shared_ptr<Base> kept{};
+void store<F>(mut F& f) {
+  kept = std::upcast_shared<Base, Runs<F>>(std::make_shared<Runs<F>>(f));
+}
+std::string&<z> same<lifetime z>(std::string&<z> x) { return x; }
+void go<lifetime a>(std::function_ptr<std::string&<a>(std::string&<a>)> g, std::string&<a> text) {
+  mut std::function_ptr<std::string&<a>(std::string&<a>)> h = g;
+  store(h);
+}
+int main() {
+  std::string local{"text"};
+  go(std::function_ptr<std::string&(std::string&)>(same), local);
+  return 0;
+}

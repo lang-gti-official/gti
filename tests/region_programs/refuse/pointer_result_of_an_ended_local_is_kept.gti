@@ -1,0 +1,25 @@
+// `want` keeps what its pointer gives. This one gives back its argument.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+mut std::string_view<static>* where = nullptr;
+void keep(std::string_view<static> text) {
+  unsafe {
+    if (where != nullptr) { *where = text; }
+  }
+}
+std::string&<z> same<lifetime z>(std::string&<z> x) { return x; }
+void want<lifetime a>(std::function_ptr<std::string&<static>(std::string&<a>)> h, std::string&<a> text) { keep(h(text).view()); }
+void run<lifetime a>(std::function_ptr<std::string&<a>(std::string&<a>)> g, std::string&<a> text) { want(g, text); }
+int main() {
+  unsafe { where = &slot; }
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    std::function_ptr<std::string&(std::string&)> g{same};
+    run(g, local);
+  }
+  return 0;
+}

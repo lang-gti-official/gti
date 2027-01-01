@@ -1,0 +1,14 @@
+// The lifetime is in the parameter and in the result, so it can get neither longer
+// nor shorter.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+void need<T, lifetime a>() requires outlives<T, a> {}
+void ask<F>(F f) { need<F, static>(); }
+int&<b> same<lifetime b>(int&<b> x) { return x; }
+void go<lifetime a>(std::function_ptr<int&<a>(int&<a>)> g, int&<a> x) { ask(g); }
+int main() {
+  int number = 7;
+  go(std::function_ptr<int&(int&)>(same), number);
+  return 0;
+}

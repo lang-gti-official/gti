@@ -1,0 +1,18 @@
+// A parameter of a parameter turns the direction back, and so on. A result keeps
+// it.
+//! native
+import std.functional;
+import std.string_view;
+void two<lifetime a>(std::function_ptr<void(std::function_ptr<void(std::string_view<static>)>)> g, std::string_view<a> text) {
+  std::function_ptr<void(std::function_ptr<void(std::string_view<a>)>)> h = g;
+}
+void three<lifetime a>(std::function_ptr<void(std::function_ptr<void(std::function_ptr<void(std::string_view<a>)>)>)> g, std::string_view<a> text) {
+  std::function_ptr<void(std::function_ptr<void(std::function_ptr<void(std::string_view<static>)>)>)> h = g;
+}
+void result<lifetime a>(std::function_ptr<std::function_ptr<void(std::string_view<a>)>()> g, std::string_view<a> text) {
+  std::function_ptr<std::function_ptr<void(std::string_view<static>)>()> h = g;
+}
+void result_of_two<lifetime a>(std::function_ptr<std::function_ptr<void(std::function_ptr<void(std::string_view<static>)>)>()> g, std::string_view<a> text) {
+  std::function_ptr<std::function_ptr<void(std::function_ptr<void(std::string_view<a>)>)>()> h = g;
+}
+int main() { return 0; }

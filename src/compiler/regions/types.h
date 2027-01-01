@@ -31,6 +31,10 @@ namespace lang::regions {
 // In the slot of a callable's signature: each call chooses the lifetime (LC-9).
 inline constexpr Region boundRegion = ~Region{0};
 
+// Above it are the numbers for lifetimes in a type written in a body that
+// neither the text nor the body's signature says.
+inline constexpr Region unwrittenRegion = Region{1} << 30;
+
 // A slot in a callable's signature says what a call takes or gives. A value
 // whose slots are bound can be used where lifetimes from outside are named, if
 // the place takes it as a whole (`Callable`). Behind a `mut` reference both
@@ -42,8 +46,26 @@ enum class SlotKind : std::uint8_t {
   // A generic parameter mentioned only through signatures keeps its declared
   // variance when both values name outside lifetimes.
   CovariantCallable,
-  ContravariantCallable
+  ContravariantCallable,
+  // The same in the signature of a callable that another signature takes or
+  // gives. Who gets it can need it for any lifetime, so the slots that are
+  // bound have to be the same.
+  FixedCovariantCallable,
+  FixedContravariantCallable
 };
+[[nodiscard]] constexpr bool isFixed(SlotKind kind) {
+  return kind == SlotKind::FixedCallable ||
+         kind == SlotKind::FixedCovariantCallable ||
+         kind == SlotKind::FixedContravariantCallable;
+}
+[[nodiscard]] constexpr bool isCovariant(SlotKind kind) {
+  return kind == SlotKind::CovariantCallable ||
+         kind == SlotKind::FixedCovariantCallable;
+}
+[[nodiscard]] constexpr bool isContravariant(SlotKind kind) {
+  return kind == SlotKind::ContravariantCallable ||
+         kind == SlotKind::FixedContravariantCallable;
+}
 
 // A concrete type and the region in each of its slots.
 struct Typed {
@@ -78,6 +100,8 @@ struct TypeLayout {
   // For a slot that is only fixed because its class is not known to let a
   // signature change: that class, as a number in `TypeTable::carriers`.
   std::vector<std::size_t> carriers;
+  // What such a slot is if that class lets the signature change after all.
+  std::vector<SlotKind> whole;
   // Where each argument's slots start; for a closure, each capture's own.
   std::vector<std::size_t> offsets;
 };
@@ -292,8 +316,10 @@ public:
                  }) &&
            kinds;
   }
-  // Two slots in callables' signatures. Lifetimes from outside have to be the
-  // same. False if the callable is needed for any lifetime and has one.
+  // Two slots in callables' signatures. What a call takes can be for a shorter
+  // lifetime than the place names, and what it gives for a longer one. Where
+  // that is not known, lifetimes from outside have to be the same. False if the
+  // callable is needed for any lifetime and has one.
   template <class Relate>
   [[nodiscard]] static bool joinCallables(Region from, Region to, SlotKind kind,
                                           const Relate &relate) {
@@ -302,10 +328,10 @@ public:
     if (to == boundRegion)
       return false;
     if (from == boundRegion)
-      return kind != SlotKind::FixedCallable;
-    if (kind != SlotKind::ContravariantCallable)
+      return !isFixed(kind);
+    if (!isContravariant(kind))
       relate(from, to);
-    if (kind != SlotKind::CovariantCallable)
+    if (!isCovariant(kind))
       relate(to, from);
     return true;
   }
@@ -321,7 +347,7 @@ public:
       if (outer.kinds[i] != SlotKind::Value) {
         callable(from.regions[i], to.regions[i],
                  outer.carriers[i] != 0 && !fixes(outer.carriers[i])
-                     ? SlotKind::Callable
+                     ? outer.whole[i]
                      : outer.kinds[i]);
         continue;
       }
