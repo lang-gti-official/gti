@@ -1,0 +1,10 @@
+// The written type argument exchanges the lifetimes of the value.
+//! The result can borrow from 'y'
+//! native
+import std.string;
+import std.string_view;
+import std.utility;
+class Ref<T, lifetime z> { public: T&<z> target; Ref(T&<z> target) : target(target) {} };
+int take<T>(T value) { return 1; }
+int go<lifetime a, lifetime b>(std::string_view<a> x, Ref<std::string_view<a>, b> y) { return take<Ref<std::string_view<b>, a>>(std::move(y)); }
+int main() { std::string s{"x"}; auto v = s.view(); int n = go(v, Ref<std::string_view<_>, _>(v)); return n > 0 ? 0 : 1; }

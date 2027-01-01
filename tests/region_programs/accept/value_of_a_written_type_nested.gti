@@ -1,0 +1,11 @@
+// The list takes its lifetimes from the written type argument.
+// Here it holds.
+//! native
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Ref<T, lifetime z> { public: T&<z> target; Ref(T&<z> target) : target(target) {} };
+int take<T>(T value) { return 1; }
+int go<lifetime a>(std::string_view<a>& t) { mut std::vector<Ref<std::string_view<a>, _>> v{}; v.push_back(Ref<std::string_view<_>, _>(t)); return take<std::vector<Ref<std::string_view<a>, _>>>(std::move(v)); }
+int main() { std::string s{"x"}; auto v = s.view(); int n = go(v); return n > 0 ? 0 : 1; }

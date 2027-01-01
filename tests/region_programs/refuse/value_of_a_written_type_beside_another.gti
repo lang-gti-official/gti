@@ -1,0 +1,11 @@
+// Only the second call has a type with lifetimes.
+//! This call can keep the borrow for the whole program
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+class Ref<T, lifetime z> { public: T&<z> target; Ref(T&<z> target) : target(target) {} };
+int take<T>(T value) { return 1; }
+int go<lifetime a>(std::string_view<a>& t) { return take<std::vector<std::function_ptr<int()>>>(std::vector<std::function_ptr<int()>>()) + take<Ref<std::string_view<a>, static>>(Ref<std::string_view<_>, _>(t)); }
+int main() { std::string s{"x"}; auto v = s.view(); int n = go(v); return n > 0 ? 0 : 1; }

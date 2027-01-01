@@ -1,0 +1,13 @@
+// The construction does not tie the written lifetime. Whoever needs it from the
+// object is asked.
+// Here it holds.
+//! native
+import std.string_view;
+import std.utility;
+import std.vector;
+class Ref<T, lifetime z> { public: T&<z> target; Ref(T&<z> target) : target(target) {} };
+class Keep<std::vector_element T> { mut std::vector<T> kept; public: Keep() : kept(std::vector<T>()) {} void put(T value) mut { this.kept.push_back(std::move(value)); } T& first() { return this.kept[0u64]; } };
+void pinned<T>(Ref<T, static> x) {}
+int go(std::string_view<static>&<static> t) { mut auto m = Keep<Ref<std::string_view<static>, static>>(); m.put(Ref<std::string_view<_>, _>(t)); pinned(m.first()); return 0; }
+std::string_view<static> always = "always there";
+int main() { [[discard]] go(always); return 0; }

@@ -1,0 +1,9 @@
+// A call of a method ties its value to the written type argument.
+//! This call can keep the borrow for the whole program
+//! native
+import std.string;
+import std.string_view;
+class Ref<T, lifetime z> { public: T&<z> target; Ref(T&<z> target) : target(target) {} };
+class Maker<T> { public: Maker() {} int get<U>(U value) { return 3; } int of(T value) { return 2; } };
+int go<lifetime a>(std::string_view<a>& t) { return Maker<int>().get<Ref<std::string_view<a>, static>>(Ref<std::string_view<_>, _>(t)); }
+int main() { std::string s{"x"}; auto v = s.view(); int n = go(v); return n > 0 ? 0 : 1; }
