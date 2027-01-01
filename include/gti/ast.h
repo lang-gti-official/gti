@@ -1044,12 +1044,12 @@ public:
   }
   void setExportKeyword(Token keyword) { exportKeyword_ = std::move(keyword); }
 
-  [[nodiscard]] const std::optional<EnvironmentAttribute> &
-  environmentAttribute() const {
-    return environmentAttribute_;
+  [[nodiscard]] const EnvironmentAttribute *environmentAttribute() const {
+    return environmentAttribute_.get();
   }
   void setEnvironmentAttribute(EnvironmentAttribute attribute) {
-    environmentAttribute_ = std::move(attribute);
+    environmentAttribute_ =
+        std::make_unique<const EnvironmentAttribute>(std::move(attribute));
   }
 
   // The declaration interface may retain expressions (e.g. parameter defaults).
@@ -1065,7 +1065,8 @@ private:
   std::optional<SourceSpan> extent_;
   std::optional<std::string> documentationMarkdown_;
   std::optional<Token> exportKeyword_;
-  std::optional<EnvironmentAttribute> environmentAttribute_;
+  // Most declarations have no restriction. Store metadata only when written.
+  std::unique_ptr<const EnvironmentAttribute> environmentAttribute_;
   std::size_t interfaceLambdaCount_ = 0;
 };
 

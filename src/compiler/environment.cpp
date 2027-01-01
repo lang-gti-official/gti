@@ -89,7 +89,7 @@ private:
                       const Restriction &base) {
     for (const auto &statement : statements) {
       Restriction restriction = base;
-      if (const auto &attribute = statement->environmentAttribute()) {
+      if (const auto *attribute = statement->environmentAttribute()) {
         auto roles = rolesOf(*attribute);
         if (base.origin) {
           restriction.roles.clear();
@@ -311,7 +311,7 @@ private:
              std::string_view scope, bool exported, bool member = false) {
     auto last = std::remove_if(
         statements.begin(), statements.end(), [&](const StmtPtr &statement) {
-          const auto &attribute = statement->environmentAttribute();
+          const auto *attribute = statement->environmentAttribute();
           const auto restriction = attribute ? narrow(base, *attribute) : base;
           const bool available = restriction.allows(selection);
           const bool isExported =
