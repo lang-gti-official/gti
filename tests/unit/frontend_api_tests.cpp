@@ -442,7 +442,7 @@ export namespace device {
 #else
     private:
 #endif
-    uint32_t code;
+    uint32_t code = 0;
   };
 }
 )gti") && write(api, R"gti(
@@ -520,7 +520,7 @@ export namespace device {
     uint64_t number = 0;
     public: slot() = default;
   };
-  class Measurement { private: uint32_t code; };
+  class Measurement { private: uint32_t code = 0; };
 }
 )gti"}});
   expect(changedVisibility.semanticValid &&
