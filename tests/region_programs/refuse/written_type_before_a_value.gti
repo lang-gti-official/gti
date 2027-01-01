@@ -1,6 +1,5 @@
 // The type before the value is still the one that the call writes.
 //! conflicts with a borrow
-import std;
 struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}

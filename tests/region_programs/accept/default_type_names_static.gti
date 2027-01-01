@@ -1,5 +1,5 @@
 // A call may rely on a default type argument that names `static`.
-import std;
+import std.vector;
 struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}

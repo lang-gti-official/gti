@@ -1,5 +1,9 @@
 // What only has the name of such a function is no call of it.
-import std;
+import std.functional;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
 struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}

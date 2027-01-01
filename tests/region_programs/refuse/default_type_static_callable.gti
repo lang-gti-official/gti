@@ -1,6 +1,6 @@
 // A callable for the default type takes no shorter borrow.
 //! a callable for one lifetime
-import std;
+import std.functional;
 struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}

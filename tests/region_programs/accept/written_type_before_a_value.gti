@@ -1,5 +1,5 @@
 // The argument for a value parameter is no type, in each way to write it.
-import std;
+import std.vector;
 struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}
