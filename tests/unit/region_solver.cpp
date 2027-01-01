@@ -974,3 +974,820 @@ GTI_UNIT_TEST(region_solution_batch_identities) {
   }
   return failures;
 }
+
+// Opening an opaque slot transfers its suppliers' loans, even when the
+// supplier itself ends immediately. The result's last use bounds the read.
+GTI_UNIT_TEST(region_opening_protection) {
+  Builder b({8}, {});
+  const Region source = b.variable({2}, {0});
+  const Region x = b.temporary();
+  const Region result = b.variable({3}, {2});
+  const Region local = b.variable({6}, {3});
+  b.borrow(source, 0, 1);
+  b.problem.openings.push_back({2, 0, x, result, {source}});
+  b.flow(2, x, result);
+  b.flow(3, result, local);
+  b.access(4, 1);
+  b.access(7, 1);
+  expect("lost loan of restored value", b.conflicts(), 1);
+  const auto solution = solve(b.problem);
+  if (solution.conflicts.size() != 1 || solution.conflicts[0].access != 0 ||
+      solution.conflicts[0].protections.size() != 1 ||
+      solution.conflicts[0].protections.front().at != 2 ||
+      solution.conflicts[0].protections.front().supplier != source ||
+      solution.conflicts[0].protections.front().opaque != x ||
+      solution.conflicts[0].protections.front().beforeFlow != 0 ||
+      solution.conflicts[0].path != std::vector<FlowIndex>{0, 1})
+    return 1;
+  auto omitted = b.problem;
+  omitted.openings.clear();
+  if (!verifySolution(b.problem, solve(omitted)))
+    return 1;
+  auto &v = b.problem.variables.back();
+  v.uses = {3};
+  expect("dead result", b.conflicts(), 0);
+  v.observed = {local};
+  v.drops = {6};
+  expect("observing destruction", b.conflicts(), 1);
+  return failures;
+}
+
+// No local loan exists. A conditional supplier set must not manufacture an
+// outlives relation between its two signature lifetimes.
+GTI_UNIT_TEST(region_opening_callers) {
+  Builder b({6}, {});
+  const Region left = b.caller(), right = b.caller(), target = b.caller();
+  const Region x = b.temporary(), result = b.variable({4}, {2});
+  b.problem.openings.push_back({2, 0, x, result, {left, right}});
+  b.flow(2, x, result);
+  b.flow(4, result, target);
+  expect("both origins", b.missing(), 2);
+  for (Region origin : {left, right}) {
+    auto omitted = b.problem;
+    omitted.openings.front().suppliers = {origin};
+    if (!verifySolution(b.problem, solve(omitted)))
+      return 1;
+    auto broken = solve(b.problem);
+    if (broken.batches.size() != 1 || !broken.batches.front().callers)
+      return 1;
+    std::erase_if(broken.batches.front().holdings,
+                  [x](const Holding &h) { return h.region == x; });
+    if (!verifySolution(b.problem, broken))
+      return 1;
+    b.problem.known = {{origin, target}};
+    expect("one unknown origin", b.missing(), 1);
+    const auto solution = solve(b.problem);
+    if (solution.missing.size() != 1 || solution.missing[0].longer == origin ||
+        solution.missing[0].protections.size() != 1 ||
+        solution.missing[0].path != std::vector<FlowIndex>{0, 1})
+      return 1;
+    b.problem.known.clear();
+  }
+  b.problem.known = {{left, target}, {right, target}};
+  expect("common lifetime", b.missing(), 0);
+  return failures;
+}
+
+GTI_UNIT_TEST(region_opening_distinct_slots) {
+  Builder b({8}, {});
+  const Region a = b.caller(), c = b.caller();
+  const Region x = b.temporary(), y = b.temporary(), z = b.temporary();
+  const Region r = b.variable({3}, {1}), s = b.variable({5}, {1});
+  const Region t = b.variable({6}, {3});
+  b.problem.openings = {
+      {1, 0, x, r, {a}}, {1, 1, y, s, {c}}, {3, 0, z, t, {r}}};
+  b.flow(1, x, r);
+  b.flow(1, y, s);
+  b.flow(3, z, t);
+  b.flow(5, s, c);
+  b.flow(6, t, a);
+  expect("separate suppliers", b.missing(), 0);
+  b.flow(6, t, c);
+  expect("nested origin", b.missing(), 1);
+  return failures;
+}
+
+// A parent may reach the operation after another loan has already
+// propagated. Neither batching nor flow order can drop it.
+GTI_UNIT_TEST(region_opening_parent) {
+  Builder b({9}, {});
+  const Region outer = b.variable({1}, {0});
+  const Region source = b.variable({3}, {1});
+  const Region x = b.temporary(), result = b.variable({6}, {3});
+  b.problem.openings.push_back({3, 0, x, result, {source}});
+  b.flow(3, x, result);
+  b.flow(1, outer, source);
+  for (unsigned root = 1; root <= 65; ++root) {
+    b.borrow(root == 65 ? outer : source, root == 65 ? 0 : 1, root);
+    b.access(5, root, AccessKind::End);
+  }
+  expect("parent or reborrow lost", b.conflicts(), 65);
+  auto solution = solve(b.problem);
+  if (solution.batches.size() != 2)
+    return 1;
+  for (auto &batch : solution.batches) {
+    auto saved = batch;
+    std::erase_if(batch.holdings,
+                  [&](const Holding &h) { return h.region == x; });
+    if (!verifySolution(b.problem, solution))
+      return 1;
+    batch = std::move(saved);
+  }
+  return failures;
+}
+
+// The two suppliers protect the same read through a join. Both origins are
+// required even if only one is reachable on each incoming edge.
+GTI_UNIT_TEST(region_opening_join) {
+  Builder b({1, 2, 2, 4}, {{0, 1}, {0, 2}, {1, 3}, {2, 3}});
+  const Region source = b.variable({5}, {1, 3});
+  const Region x = b.temporary(), result = b.variable({8}, {5});
+  b.borrow(source, 1, 1);
+  b.borrow(source, 3, 2);
+  b.problem.openings.push_back({5, 0, x, result, {source}});
+  b.flow(5, x, result);
+  b.access(7, 1);
+  b.access(7, 2);
+  expect("both incoming loans", b.conflicts(), 2);
+  return failures;
+}
+
+GTI_UNIT_TEST(region_opening_shape) {
+  Builder b({5}, {});
+  const Region a = b.caller(), x = b.temporary(), result = b.variable({4}, {1});
+  b.problem.openings = {{1, 0, x, result, {a}}};
+  b.flow(1, x, result);
+  b.flow(4, result, a);
+  const auto proof = solve(b.problem);
+  if (verifySolution(b.problem, proof) || !proof.missing.empty())
+    return 1;
+  const auto invalid = [&](auto mutate) {
+    Problem p = b.problem;
+    mutate(p);
+    return verifySolution(p, proof).has_value();
+  };
+  if (!invalid([](Problem &p) { p.openings.front().suppliers.clear(); }) ||
+      !invalid([](Problem &p) { p.openings.front().at = p.pointCount; }) ||
+      !invalid([](Problem &p) { p.openings.front().opaque = 999; }) ||
+      !invalid([](Problem &p) { p.openings.front().suppliers = {999}; }) ||
+      !invalid([&](Problem &p) { p.openings.front().suppliers = {a, a}; }) ||
+      !invalid([&](Problem &p) { p.openings.front().suppliers = {result}; }) ||
+      !invalid([&](Problem &p) { p.openings.front().suppliers = {x}; }) ||
+      !invalid([&](Problem &p) { p.regions[x].writable = true; }) ||
+      !invalid([&](Problem &p) { p.regions[x].universal = true; }) ||
+      !invalid([&](Problem &p) { p.known.push_back({a, x}); }) ||
+      !invalid([&](Problem &p) { p.flows.push_back({1, a, x}); }) ||
+      !invalid([](Problem &p) { p.flows.front().at = 2; }) ||
+      !invalid([](Problem &p) { p.flows.erase(p.flows.begin()); }) ||
+      !invalid([](Problem &p) { p.openings.push_back(p.openings.front()); }))
+    return 1;
+  return 0;
+}
+
+// A result must be defined by the opening itself. A previous value occupying
+// the same storage cannot stand in for the newly restored slot.
+GTI_UNIT_TEST(region_opening_fresh_result) {
+  Builder b({6}, {});
+  const Region a = b.caller(), x = b.temporary(), r = b.variable({4}, {0});
+  b.problem.openings = {{2, 0, x, r, {a}}};
+  b.flow(2, x, r);
+  b.flow(4, r, a);
+  if (!verifySolution(b.problem, solve(b.problem))) {
+    std::cerr << "stale result accepted\n";
+    return 1;
+  }
+  b.problem.variables.front().definitions = {2};
+  auto proof = solve(b.problem);
+  if (verifySolution(b.problem, proof))
+    return 1;
+  b.problem.regions[r].universal = true;
+  if (!verifySolution(b.problem, proof))
+    return 1;
+  b.problem.regions[r].universal = false;
+  b.problem.regions[r].variable = 999;
+  if (!verifySolution(b.problem, proof) || !solve(b.problem).invalidOpening)
+    return 1;
+  b.problem.regions[r].variable = 0;
+  b.problem.regions[a] = {.variable = 999};
+  if (!verifySolution(b.problem, proof) || !solve(b.problem).invalidOpening)
+    return 1;
+  b.problem.regions[a] = {.universal = true};
+  b.problem.variables.front().regions.clear();
+  if (!verifySolution(b.problem, proof))
+    return 1;
+  return 0;
+}
+
+// A direct loan arrives first. A second supplier loan reaches the same node
+// after several steps within the same batch and must propagate again.
+GTI_UNIT_TEST(region_opening_late_parent) {
+  Builder b({8}, {});
+  const Region supplier = b.variable({2}, {0}), parent = b.variable({1}, {0});
+  const Region middle = b.temporary(), x = b.temporary(),
+               out = b.variable({6}, {2});
+  b.borrow(supplier, 0, 1);
+  b.borrow(parent, 0, 2);
+  b.problem.openings = {{2, 0, x, out, {supplier}}};
+  b.flow(2, x, out);
+  b.flow(1, middle, supplier);
+  b.flow(1, parent, middle);
+  b.access(5, 1);
+  b.access(5, 2);
+  expect("late supplier", b.conflicts(), 2);
+  auto proof = solve(b.problem);
+  if (proof.batches.size() != 1 || proof.conflicts.size() != 2)
+    return 1;
+  for (const Conflict &c : proof.conflicts)
+    if (c.protections.size() != 1 ||
+        c.protections.front().beforeFlow != (c.loan == 0 ? 0 : 2) ||
+        c.protections.front().supplier != supplier ||
+        c.protections.front().opaque != x || c.protections.front().at != 2)
+      return 1;
+  return failures;
+}
+namespace {
+using Effect = StorageEffect::Kind;
+StorageInventory inventoryFor(const Problem &p) {
+  StorageInventory inventory{3, {}};
+  inventory.effects.resize(p.pointCount, std::vector<StorageEffect>{});
+  return inventory;
+}
+void checkOrigins(const char *what, const Builder &b,
+                  const StorageInventory &inventory, bool expected) {
+  if (verifySolution(b.problem, solve(b.problem))) {
+    std::cerr << what << ": malformed problem\n";
+    ++failures;
+    return;
+  }
+  expect(what, proveStorage(b.problem, inventory), expected);
+  expect(what, verifyStorage(b.problem, inventory), expected);
+}
+Region openSlot(Builder &b, Point at, unsigned index = 0) {
+  Region x = b.temporary(), r = b.variable({b.problem.pointCount - 1}, {at});
+  b.problem.openings.push_back({at, index, x, r, {b.caller()}});
+  b.flow(at, x, r);
+  return x;
+}
+} // namespace
+
+GTI_UNIT_TEST(region_opening_stores) {
+  Builder b({9}, {});
+  Region x = openSlot(b, 1), y = openSlot(b, 1, 1);
+  auto i = inventoryFor(b.problem);
+  auto &e = i.effects;
+  e[2] = {{Effect::Read, 0, x}, {Effect::Read, 1, y}};
+  e[3] = {{Effect::Store, 0, x}, {Effect::Copy, 2, 0}};
+  e[4] = {{Effect::Store, 0, x}, {Effect::Store, 2, x}};
+  checkOrigins("read and write back without consuming", b, i, true);
+  e[4] = {{Effect::Store, 0, y}};
+  checkOrigins("other slot", b, i, false);
+  e[4] = {{Effect::Copy, 0, 1}, {Effect::Copy, 1, 0}};
+  e[5] = {{Effect::Store, 1, x}, {Effect::Store, 0, y}};
+  checkOrigins("simultaneous swap", b, i, true);
+  e[4] = {{Effect::Copy, 1, 0}, {Effect::Copy, 0, 1}};
+  checkOrigins("reverse swap", b, i, true);
+  e[6] = {{Effect::Kill, 1}};
+  e[7] = {{Effect::Store, 1, x}, {Effect::Static, 1}};
+  checkOrigins("move then same-point overwrite", b, i, false);
+  e[6] = {{Effect::Static, 1}};
+  checkOrigins("static", b, i, true);
+  e[6] = {{Effect::Close, 0, x}};
+  checkOrigins("owner ended", b, i, false);
+  e[6] = {{Effect::Unsupported}};
+  checkOrigins("unknown alias", b, i, false);
+  e[6].reset();
+  checkOrigins("missing effect inventory", b, i, false);
+  return failures;
+}
+
+GTI_UNIT_TEST(region_opening_reaching_sources) {
+  for (bool reverse : {true, false}) {
+    Builder b({2, 1, 1, 2}, {{0, 1}, {0, 2}, {1, 3}, {2, 3}});
+    if (reverse)
+      std::reverse(b.problem.blocks[0].successors.begin(),
+                   b.problem.blocks[0].successors.end());
+    auto x = openSlot(b, 1);
+    auto i = inventoryFor(b.problem);
+    auto &e = i.effects;
+    e[2] = {{Effect::Read, 0, x}};
+    e[4] = {{Effect::Store, 0, x}};
+    checkOrigins("no assignment on failure edge", b, i, false);
+    e[3] = {{Effect::Static, 0}};
+    checkOrigins("static and same", b, i, true);
+    e[3] = {{Effect::Kill, 0}};
+    checkOrigins("other source", b, i, false);
+    e[3] = {{Effect::Close, 0, x}};
+    e[0] = {{Effect::Static, 0}};
+    checkOrigins("revoked on one edge", b, i, false);
+  }
+  return failures;
+}
+
+GTI_UNIT_TEST(region_opening_epochs) {
+  Builder b({1, 4, 1}, {{0, 1}, {1, 1}, {1, 2}});
+  Region x = openSlot(b, 1);
+  auto i = inventoryFor(b.problem);
+  auto &e = i.effects;
+  e[0] = {{Effect::Static, 0}};
+  e[2] = {{Effect::Store, 0, x}};
+  e[3] = {{Effect::Read, 1, x}};
+  e[4] = {{Effect::Copy, 0, 1}};
+  checkOrigins("earlier invocation escaped in local", b, i, false);
+  e[4] = {{Effect::Static, 0}};
+  checkOrigins("strong update before backedge", b, i, true);
+  e[4] = {{Effect::Copy, 0, 1}};
+  e[2] = {{Effect::Read, 0, x}};
+  e[3] = {{Effect::Store, 0, x}, {Effect::Copy, 1, 0}};
+  checkOrigins("read from this invocation", b, i, true);
+  return failures;
+}
+
+// An erased handle can keep a place reachable at the next opening even
+// without any ordinary access that would conflict with its loan.
+GTI_UNIT_TEST(region_opening_hidden_loan) {
+  Builder b({1, 3, 2}, {{0, 1}, {1, 1}, {1, 2}});
+  openSlot(b, 1);
+  Region handle = b.variable({3}, {0});
+  b.borrow(handle, 0, 7);
+  auto result = solve(b.problem);
+  if (verifySolution(b.problem, result))
+    return 1;
+  std::erase_if(result.batches,
+                [](const Batch &batch) { return !batch.callers; });
+  if (!verifySolution(b.problem, result)) {
+    std::cerr << "missing incoming loan passed verification\n";
+    return 1;
+  }
+  return 0;
+}
+
+namespace {
+ReentryInventory covered(const Problem &p) {
+  ReentryInventory facts;
+  facts.requirements.emplace();
+  for (auto &loan : p.loans)
+    facts.loans.push_back(BorrowedPlace{loan.issued, loan.place, {}});
+  return facts;
+}
+void checkEpoch(const char *why, const Builder &b,
+                const ReentryInventory &facts, bool want) {
+  auto s = solve(b.problem);
+  if (auto err = verifySolution(b.problem, s)) {
+    std::cerr << why << ": malformed trial: " << *err << '\n';
+    ++failures;
+    return;
+  }
+  expect(why, proveFreshOpenings(b.problem, s, facts), want);
+  expect(why, verifyFreshOpenings(b.problem, s, facts), want);
+}
+} // namespace
+
+GTI_UNIT_TEST(region_opening_between_iterations) {
+  // The only backedge is through a separate cleanup block.
+  Builder b({1, 4, 2, 1}, {{0, 1}, {1, 2}, {2, 1}, {1, 3}});
+  Region x = openSlot(b, 1);
+  Region result = b.problem.openings.front().result;
+  Region seen = b.variable({2}, {0, 4});
+  b.flow(4, result, seen);
+  auto facts = covered(b.problem);
+  checkEpoch("one-way shortened read", b, facts, true);
+  auto mid = b.temporary();
+  facts.requirements->push_back({seen, mid});
+  facts.requirements->push_back({mid, x});
+  checkEpoch("transitive equality through store demand", b, facts, false);
+  b.problem.variables.back().uses.clear();
+  checkEpoch("dies before backedge", b, facts, true);
+  b.problem.variables.back().uses = {1};
+  checkEpoch("use on entry", b, facts, false);
+  b.problem.variables.back().uses.clear();
+  b.problem.variables.back().drops = {2};
+  checkEpoch("nonobserving cleanup", b, facts, true);
+  b.problem.variables.back().observed = {seen};
+  checkEpoch("observing cleanup", b, facts, false);
+  b.problem.blocks[2].successors.clear();
+  checkEpoch("no edge back", b, facts, true);
+  return failures;
+}
+
+GTI_UNIT_TEST(region_opening_erased_handle) {
+  Builder b({1, 4, 2}, {{0, 1}, {1, 1}, {1, 2}});
+  Region x = openSlot(b, 2);
+  Region handle = b.variable({3}, {0});
+  for (unsigned i = 0; i < 65; ++i)
+    b.borrow(handle, 0, 10 + i);
+  auto facts = covered(b.problem);
+  checkEpoch("no matching place", b, facts, true);
+  facts.loans.back()->exposed = {x};
+  checkEpoch("loan in second batch", b, facts, false);
+  facts.loans.back()->exposed.clear();
+  facts.loans[0]->exposed = {b.problem.openings[0].result};
+  checkEpoch("result identity", b, facts, false);
+  b.problem.variables.back().definitions = {0, 1};
+  checkEpoch("strong update before opening", b, facts, true);
+  b.problem.variables.back().definitions = {0, 2};
+  b.problem.variables.back().uses = {2, 3};
+  checkEpoch("old use at opening despite same point kill", b, facts, false);
+  b.problem.variables.back().uses = {3};
+  checkEpoch("fresh value only", b, facts, true);
+  facts.loans.back().reset();
+  checkEpoch("missing inventory", b, facts, false);
+  facts = covered(b.problem);
+  std::swap(facts.loans.front(), facts.loans.back());
+  checkEpoch("wrong loan", b, facts, false);
+  facts = covered(b.problem);
+  facts.requirements.reset();
+  checkEpoch("missing requirements", b, facts, false);
+  return failures;
+}
+
+GTI_UNIT_TEST(region_opening_sibling_slots) {
+  Builder b({1, 4, 1}, {{0, 1}, {1, 1}, {1, 2}});
+  Region x = openSlot(b, 1), y = openSlot(b, 1, 1);
+  auto first = b.problem.openings[0];
+  Region live = b.variable({3}, {0});
+  auto facts = covered(b.problem);
+  *facts.requirements = {{x, live}, {live, y}};
+  checkEpoch("independent slots", b, facts, true);
+  facts.requirements->push_back({y, x});
+  checkEpoch("transitive cycle through sibling", b, facts, false);
+  *facts.requirements = {{x, first.suppliers.front()}};
+  checkEpoch("protection never establishes equality", b, facts, true);
+  facts.requirements->push_back({first.suppliers.front(), x});
+  checkEpoch("caller always live", b, facts, false);
+  return failures;
+}
+
+GTI_UNIT_TEST(region_opening_batch_shape) {
+  Builder b({2, 3, 1}, {{0, 1}, {1, 1}, {1, 2}});
+  openSlot(b, 2);
+  Region handle = b.variable({3}, {0});
+  b.borrow(handle, 0, 1);
+  auto s = solve(b.problem);
+  if (verifySolution(b.problem, s) || s.batches.size() != 2 ||
+      s.batches[0].callers || !s.batches[1].callers ||
+      s.batches[0].holdings.empty())
+    return 1;
+  auto malformed = [&](auto corrupt) {
+    auto damaged = s;
+    corrupt(damaged.batches[0]);
+    return verifySolution(b.problem, damaged).has_value();
+  };
+  if (!malformed([](Batch &a) {
+        a.sources.push_back(0);
+        a.holdings[0].loans |= 2;
+      }) ||
+      !malformed([](Batch &a) { a.holdings[0].loans |= 2; }) ||
+      !malformed([](Batch &a) { a.sources[0] = 99; }) ||
+      !malformed([](Batch &a) { a.holdings[0].region = 99; }))
+    return 1;
+  return 0;
+}
+
+// A new loan and an old use of the same variable can share an event.
+// The incoming edge has the previous holding, before fresh issuance.
+GTI_UNIT_TEST(region_opening_event_boundary) {
+  Builder b({1, 4, 1}, {{0, 1}, {1, 1}, {1, 2}});
+  Region x = openSlot(b, 2);
+  Region ref = b.variable({2}, {1, 2});
+  b.borrow(ref, 2, 1);
+  auto facts = covered(b.problem);
+  facts.loans[0]->exposed = {x};
+  checkEpoch("new loan at opening", b, facts, true);
+  // The new handle could now reach its use on the next execution.
+  b.problem.variables.back().definitions = {2};
+  checkEpoch("previous execution", b, facts, false);
+  // Neither the activation nor the acquisition requires an ordinary access.
+  b.problem.loans[0].issued = 0;
+  facts.loans[0]->issued = 0;
+  b.problem.variables.back().definitions = {0};
+  b.problem.variables.back().uses.clear();
+  b.problem.variables.back().drops = {2};
+  checkEpoch("unobserved drop", b, facts, true);
+  b.problem.variables.back().observed = {ref};
+  checkEpoch("earlier handle needed by cleanup", b, facts, false);
+  return failures;
+}
+
+// Loan 64 and loan 65 straddle the solver's batch boundary. Incomplete
+// replay must not turn a missing holding into proof of an expired handle.
+GTI_UNIT_TEST(region_opening_incoming_batch) {
+  Builder b({2, 1, 2, 1}, {{0, 1}, {1, 2}, {2, 1}, {2, 3}});
+  Region x = openSlot(b, 2);
+  Region holder = b.variable({4}, {1});
+  Region source = b.variable({1}, {0});
+  Region bridge = b.temporary();
+  b.flow(1, bridge, holder);
+  b.flow(1, source, bridge);
+  for (unsigned i = 0; i < 65; ++i)
+    b.borrow(source, 0, i + 1);
+  auto facts = covered(b.problem);
+  for (LoanIndex i : {63u, 64u}) {
+    facts.loans[i]->exposed = {x};
+    checkEpoch("borrowed through a holder", b, facts, false);
+    facts.loans[i]->exposed.clear();
+  }
+  auto proof = solve(b.problem);
+  if (verifySolution(b.problem, proof))
+    return 1;
+  for (auto &batch : proof.batches) {
+    if (batch.callers)
+      continue;
+    auto saved = batch;
+    std::erase_if(batch.holdings, [&](const Holding &h) {
+      return h.region == holder && h.range.first <= 4 && h.range.last >= 4;
+    });
+    if (!verifySolution(b.problem, proof))
+      return 1;
+    batch = std::move(saved);
+  }
+  return failures;
+}
+
+GTI_UNIT_TEST(region_opening_batch_callers) {
+  Builder b({5}, {});
+  openSlot(b, 1);
+  Region a = b.caller(), c = b.caller();
+  b.flow(3, a, c);
+  auto s = solve(b.problem);
+  if (verifySolution(b.problem, s) || s.batches.size() != 1 ||
+      !s.batches[0].callers)
+    return 1;
+  for (Region bad : {staticRegion, b.problem.openings.front().result,
+                     static_cast<Region>(b.problem.regions.size())}) {
+    auto damaged = s;
+    damaged.batches[0].sources[0] = bad;
+    expect("invalid caller source",
+           verifySolution(b.problem, damaged).has_value(), true);
+  }
+  auto duplicate = s;
+  duplicate.batches.push_back(s.batches[0]);
+  expect("cannot repeat caller",
+         verifySolution(b.problem, duplicate).has_value(), true);
+  return failures;
+}
+
+GTI_UNIT_TEST(region_opening_rigid_static) {
+  Builder empty({1}, {});
+  checkEpoch("requires an actual opening", empty, covered(empty.problem),
+             false);
+  Builder b({1, 3, 1}, {{0, 1}, {1, 1}, {1, 2}});
+  Region x = openSlot(b, 1);
+  auto facts = covered(b.problem);
+  Region intermediate = b.temporary();
+  *facts.requirements = {{x, intermediate}, {intermediate, staticRegion}};
+  checkEpoch("cannot reach static", b, facts, false);
+  return failures;
+}
+
+// A reborrow made while evaluating the operand has no liveness range.
+// Its loan reaches the nested result via protection at the same point.
+GTI_UNIT_TEST(region_opening_operand) {
+  Builder b({7}, {});
+  Region source = b.variable({2}, {0}), arg = b.temporary();
+  Region x = openSlot(b, 2);
+  auto &slot = b.problem.openings.front();
+  slot.suppliers = {arg};
+  slot.evaluated = {arg};
+  b.flow(2, source, arg);
+  b.borrow(source, 0, 10);
+  b.borrow(arg, 2, 11);
+  b.access(3, 10);
+  b.access(3, 11);
+  expect("operand protects parents and own loan", b.conflicts(), 2);
+  b.problem.accesses.clear();
+  const Region from = b.caller(), to = b.caller();
+  b.flow(2, from, arg);
+  b.flow(5, slot.result, to);
+  expect("operand carries caller", b.missing(), 1);
+  auto result = solve(b.problem);
+  if (result.invalidOpening)
+    return 1;
+  for (std::size_t i = 0; i < result.batches.size(); ++i) {
+    auto lost = result;
+    auto &holds = lost.batches[i].holdings;
+    if (!std::erase_if(holds,
+                       [&](const Holding &h) { return h.region == x; }) ||
+        !verifySolution(b.problem, lost))
+      return 1;
+  }
+  return failures;
+}
+
+// Control comes back with no handle. A value evaluated inside the
+// operation has neither a live-in requirement nor a range on the latch.
+GTI_UNIT_TEST(region_opening_local_evaluation) {
+  Builder b({1, 4, 1}, {{0, 1}, {1, 1}, {1, 2}});
+  Region operand = b.temporary();
+  Region owner = b.variable({2}, {1});
+  openSlot(b, 2);
+  auto &slot = b.problem.openings[0];
+  slot.evaluated = slot.suppliers = {operand};
+  b.problem.variables.back().uses = {3};
+  b.flow(2, owner, operand);
+  b.borrow(owner, 1, 4);
+  b.access(4, 4);
+  auto s = solve(b.problem);
+  if (verifySolution(b.problem, s) || !s.conflicts.empty())
+    return 1;
+  bool seen = false;
+  for (auto &batch : s.batches)
+    for (auto &h : batch.holdings)
+      if (h.region == operand) {
+        seen = true;
+        if (h.range.first != 2 || h.range.last != 2)
+          return 1;
+      }
+  if (!seen)
+    return 1;
+  unsigned attempt = 0;
+  auto bad = [&](auto change) {
+    Problem p = b.problem;
+    change(p);
+    ++attempt;
+    bool refused = solve(p).invalidOpening;
+    const auto error = verifySolution(p, s);
+    if (!refused || !error)
+      std::cerr << "case " << attempt << " solver " << refused << " verifier "
+                << error.value_or("accepted") << "\n";
+    return refused && error.has_value();
+  };
+  if (!bad([](auto &p) { p.openings[0].evaluated.clear(); }) ||
+      !bad([&](auto &p) { p.openings[0].evaluated = {owner}; }) ||
+      !bad([&](auto &p) { p.openings[0].evaluated.push_back(operand); }) ||
+      !bad([](auto &p) { p.flows.pop_back(); }) ||
+      !bad([](auto &p) { p.flows.back().at = 1; }) ||
+      !bad([&](auto &p) { p.flows.push_back({4, operand, owner}); }) ||
+      !bad([&](auto &p) { p.flows.push_back({2, operand, operand}); }) ||
+      !bad([](auto &p) { p.variables[0].uses.clear(); }))
+    return 1;
+  return failures;
+}
+
+// Even without a new signature relation, every erased supplier's caller
+// origin must reach its opened slot. Unrelated callers may stay unsolved.
+GTI_UNIT_TEST(region_opening_caller_protection) {
+  Builder b({5}, {});
+  Region opaque = openSlot(b, 2);
+  auto &slot = b.problem.openings.front();
+  Region input = slot.suppliers.front();
+  Region via = b.variable({2}, {1});
+  b.flow(1, input, via);
+  slot.suppliers = {via};
+  b.caller();
+  auto s = solve(b.problem);
+  if (verifySolution(b.problem, s) || !s.missing.empty())
+    return 1;
+  bool reached = false;
+  for (auto &batch : s.batches) {
+    if (!batch.callers)
+      continue;
+    for (auto &holding : batch.holdings)
+      if (holding.region == opaque)
+        for (std::size_t i = 0; i < batch.sources.size(); ++i)
+          if (batch.sources[i] == input && ((holding.loans >> i) & 1))
+            reached = true;
+  }
+  expect("indirect caller origin retained", reached, true);
+  s.batches.clear();
+  expect("omitted caller origin rejected",
+         verifySolution(b.problem, s).has_value(), true);
+  return failures;
+}
+
+// Every evaluated supplier contributes independently, across both local-loan
+// and caller-origin batch boundaries. Removing one origin cannot be hidden by
+// retaining the other 64 suppliers.
+GTI_UNIT_TEST(region_opening_many_operands) {
+  Builder b({6}, {});
+  const Region opaque = openSlot(b, 2);
+  const Region result = b.problem.openings.front().result;
+  b.problem.openings.front().suppliers.clear();
+  std::vector<Region> callers;
+  for (unsigned i = 0; i < 65; ++i) {
+    Region source = b.variable({2}, {0});
+    Region operand = b.temporary(), caller = b.caller();
+    callers.push_back(caller);
+    b.borrow(source, 0, i + 1);
+    b.flow(0, caller, source);
+    b.flow(2, source, operand);
+    b.problem.openings.front().suppliers.push_back(operand);
+    b.problem.openings.front().evaluated.push_back(operand);
+    b.access(4, i + 1, AccessKind::End);
+  }
+  auto proof = solve(b.problem);
+  if (verifySolution(b.problem, proof) || proof.invalidOpening ||
+      proof.conflicts.size() != 65 || !proof.missing.empty())
+    return 1;
+  for (bool callerBatch : {false, true}) {
+    for (unsigned i : {0u, 63u, 64u}) {
+      auto damaged = proof;
+      bool removed = false;
+      for (auto &batch : damaged.batches) {
+        if (batch.callers != callerBatch)
+          continue;
+        auto it = std::find(batch.sources.begin(), batch.sources.end(),
+                            callerBatch ? callers[i] : i);
+        if (it == batch.sources.end())
+          continue;
+        const auto bit = std::uint64_t{1} << (it - batch.sources.begin());
+        for (auto &h : batch.holdings)
+          if (h.region == opaque || h.region == result) {
+            removed |= (h.loans & bit) != 0;
+            h.loans &= ~bit;
+          }
+        std::erase_if(batch.holdings,
+                      [](const Holding &h) { return h.loans == 0; });
+      }
+      if (!removed || !verifySolution(b.problem, damaged))
+        return 1;
+    }
+  }
+  return 0;
+}
+
+// Grounded transient-to-transient chains remain unsupported until both
+// validators model their event-local dependency graph.
+GTI_UNIT_TEST(region_opening_operand_chain) {
+  Builder b({1, 4, 1}, {{0, 1}, {1, 1}, {1, 2}});
+  Region source = b.variable({2}, {1});
+  Region intermediate = b.temporary(), operand = b.temporary();
+  openSlot(b, 2);
+  b.problem.openings.front().evaluated =
+      b.problem.openings.front().suppliers = {operand};
+  b.borrow(source, 1, 1);
+  b.flow(2, source, operand);
+  auto proof = solve(b.problem);
+  if (verifySolution(b.problem, proof) || proof.invalidOpening)
+    return 1;
+  auto reject = [&](const Problem &p) {
+    return solve(p).invalidOpening && verifySolution(p, proof).has_value();
+  };
+  auto chained = b.problem;
+  chained.flows.back().shorter = intermediate;
+  chained.flows.push_back({2, intermediate, operand});
+  if (!reject(chained))
+    return 1;
+  for (Point at : {1u, 3u, 4u}) {
+    auto incoming = b.problem;
+    incoming.flows.back().at = at;
+    if (!reject(incoming))
+      return 1;
+    auto outgoing = b.problem;
+    outgoing.flows.push_back({at, operand, source});
+    if (!reject(outgoing))
+      return 1;
+  }
+  return 0;
+}
+
+GTI_UNIT_TEST(region_opening_storage_cycles) {
+  // Copy propagation around a loop cannot invent a seed.
+  Builder b({1, 3, 1}, {{0, 1}, {1, 1}, {1, 2}});
+  Region x = openSlot(b, 1);
+  auto i = inventoryFor(b.problem);
+  i.effects[2] = {{Effect::Copy, 0, 1}, {Effect::Copy, 1, 0}};
+  i.effects[3] = {{Effect::Store, 0, x}};
+  checkOrigins("copy cycle without provenance", b, i, false);
+  i.effects[0] = {{Effect::Static, 0}, {Effect::Static, 1}};
+  checkOrigins("copy cycle seeded with static", b, i, true);
+  for (bool reverse : {false, true}) {
+    Builder join({2, 1, 1, 2}, {{0, 1}, {0, 2}, {1, 3}, {2, 3}});
+    Region first = openSlot(join, 1), other = openSlot(join, 1, 1);
+    if (reverse)
+      std::reverse(join.problem.blocks[0].successors.begin(),
+                   join.problem.blocks[0].successors.end());
+    auto paths = inventoryFor(join.problem);
+    paths.effects[0] = {{Effect::Static, 0}};
+    paths.effects[4] = {{Effect::Store, 0, first}};
+    checkOrigins("static through both paths", join, paths, true);
+    for (Point edge : {2u, 3u})
+      for (auto effect : {StorageEffect{Effect::Kill, 0},
+                          StorageEffect{Effect::Close, 0, first},
+                          StorageEffect{Effect::Read, 0, other}}) {
+        paths.effects[edge] = {effect};
+        checkOrigins("one path loses the required provenance", join, paths,
+                     false);
+        paths.effects[edge] = std::vector<StorageEffect>{};
+        checkOrigins("restored complete paths", join, paths, true);
+      }
+  }
+  return failures;
+}
+
+// No local loan is necessary for a universally live caller to tie two
+// dynamic invocations together through a cleanup/continue backedge.
+GTI_UNIT_TEST(region_opening_caller_reentry) {
+  Builder b({1, 3, 2, 1}, {{0, 1}, {1, 2}, {2, 1}, {1, 3}});
+  Region x = openSlot(b, 1), caller = b.caller(), middle = b.temporary();
+  auto facts = covered(b.problem);
+  if (!b.problem.loans.empty())
+    return 1;
+  *facts.requirements = {{x, middle}, {middle, caller}};
+  checkEpoch("one-way caller shortening", b, facts, true);
+  facts.requirements->push_back({caller, x});
+  checkEpoch("caller equality crosses cleanup backedge", b, facts, false);
+  *facts.requirements = {{x, middle}, {middle, staticRegion}};
+  checkEpoch("static equality is implicit in static outliving all", b, facts,
+             false);
+  return failures;
+}

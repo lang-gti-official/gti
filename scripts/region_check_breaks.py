@@ -211,7 +211,7 @@ brk('written: two slots of a value that an alias makes one', BODY, 'own = known-
 brk('written: a value can be shorter than written', BODY, 'flow(at, made[i], own[i], "a written lifetime");', 'if (!BROKEN)\n        flow(at, made[i], own[i], "a written lifetime");')
 brk('written: a value can be longer than written', BODY, 'flow(at, own[i], made[i], "a written lifetime");', 'if (!BROKEN)\n        flow(at, own[i], made[i], "a written lifetime");')
 brk('written: a class before a `::`', BODY, 'relateBoth(at, own(*signature.owner), type->regions);', 'if (!BROKEN)\n        relateBoth(at, own(*signature.owner), type->regions);')
-brk('written: a base that supplies a static member', 'src/compiler/semantic_region_schemes.cpp', '          if (!result.inherits)\n', '          if (!result.inherits || BROKEN)\n')
+brk('written: a base that supplies a static member', 'src/compiler/semantic_region_schemes.cpp', '          if (result.inherits)\n', '          if (result.inherits && !BROKEN)\n')
 brk('written: a static call that does not show its class', BODY, '          !namesOwner(instruction))', '          !namesOwner(instruction) && !BROKEN)')
 brk('written: a type argument of a call', BODY, 'equate(at, own(signature.arguments[i].regions), given[i]);', 'if (!BROKEN)\n          equate(at, own(signature.arguments[i].regions), given[i]);')
 brk('written: a lifetime argument of a call', BODY, 'equate(at, own(signature.lifetimes), lifetimes);', 'if (!BROKEN)\n        equate(at, own(signature.lifetimes), lifetimes);')
@@ -417,7 +417,7 @@ brk('a call need not show what its callee needs of a type argument', BODY,
 brk("an object shows its own type arguments to its constructor's caller", TYPES,
     'if (shape.receiver && scheme.owner.kind != SchemeOwner::Kind::Constructor)', 'if (shape.receiver && (BROKEN || scheme.owner.kind != SchemeOwner::Kind::Constructor))')
 brk('what the signature of a variable says about its own lifetimes is lost', 'src/compiler/semantic_region_schemes.cpp',
-    'if (binds || !writesNothing({&type}', 'if ((binds && !BROKEN) || !writesNothing({&type}')
+    'if (binds || !result.bounds.empty() ||\n              !writesNothing({&type}', 'if ((binds && !BROKEN) || !result.bounds.empty() ||\n              !writesNothing({&type}')
 brk('what a written signature says about its own lifetimes is lost', 'src/compiler/semantic_region_schemes.cpp',
     'if (binds || !writesNothing(types', 'if ((binds && !BROKEN) || !writesNothing(types')
 brk("a row says nothing about its signature's numbering", TYPES,
@@ -569,6 +569,36 @@ brk('a raw borrow drops the identity of a callable slot', TYPES,
     '        shape.callableIdentities.emplace_back(source[i], target[i + 1]);',
     '        if (!BROKEN) shape.callableIdentities.emplace_back(source[i], target[i + 1]);')
 
+
+# Occurrence provenance must survive flattening and saved-row identity.
+brk('result provenance missing from saved identity', TYPES,
+    "  part(signature.resultOrigins, 'e');",
+    "  if (!BROKEN) part(signature.resultOrigins, 'e');")
+brk('indirect callable drops result provenance', TYPES,
+    '            i == 0 ? &shape.resultOrigins : nullptr);',
+    '            i == 0 && !BROKEN ? &shape.resultOrigins : nullptr);')
+brk('concrete occurrence provenance discarded', TYPES,
+    '                                   : part.slotOrigin(i));',
+    '                                   : BROKEN ? RegionSlotOrigin::Unknown : part.slotOrigin(i));')
+
+
+brk('written occurrence descriptions discarded', WRITTEN,
+    '    if (written.sourceTypes) {',
+    '    if (written.sourceTypes && !BROKEN) {')
+brk('written occurrence provenance discarded', TYPES,
+    '  flatten(applied.types.front(), result.regions, false, origins);',
+    '  flatten(applied.types.front(), result.regions, false, BROKEN ? nullptr : origins);')
+brk('written occurrence cardinality unchecked', TYPES,
+    '  if (origins && result.regions.size() != slots(result.type)) {',
+    '  if (!BROKEN && origins && result.regions.size() != slots(result.type)) {')
+
+
+brk('written whole-type bound is not proved', BODY,
+    '      flow(at, own[0], own[1], "a written whole-type bound");',
+    '      if (!BROKEN) flow(at, own[0], own[1], "a written whole-type bound");')
+brk('written whole-type bound is reversed', BODY,
+    'const auto own = ownRegions({longer, shorter});',
+    'const auto own = BROKEN ? ownRegions({shorter, longer}) : ownRegions({longer, shorter});')
 
 def broken_sources():
     texts = {}

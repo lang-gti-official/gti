@@ -92,6 +92,11 @@ struct SignatureShape {
   std::optional<Typed> receiver;
   std::vector<Typed> parameters;
   std::optional<Typed> result;
+  // One origin per concrete result occurrence, including repeated lifetime
+  // numbers. Metadata only: this does not prove an opaque result or authorize
+  // opening the outer reference, a bound signature slot or any stored borrow.
+  // Empty/mismatched metadata means unknown, never an empty obligation set.
+  std::vector<RegionSlotOrigin> resultOrigins;
   // The signature's lifetimes in a fixed order: the scheme's own, then the
   // slots of each type argument. Inferred relations name them by position.
   // LC-7: whether nothing written names the lifetime.
@@ -328,8 +333,14 @@ public:
 
   // LC-3: a type written in a body with this signature, for its instance. Its
   // own lifetimes have numbers beyond the signature's.
-  [[nodiscard]] std::optional<Typed> written(const SignatureShape &body,
-                                             const RegionType &type);
+  [[nodiscard]] std::optional<Typed>
+  written(const SignatureShape &body, const RegionType &type,
+          std::vector<RegionSlotOrigin> *origins = nullptr);
+
+  // Mandatory obligations in this body, not known relations.
+  [[nodiscard]] std::optional<std::vector<std::pair<Region, Region>>>
+  writtenBounds(const SignatureShape &body,
+                const std::vector<SchemeOutlives> &bounds);
 
   [[nodiscard]] Typed argument(const Typed &value, std::size_t index);
   [[nodiscard]] Typed referent(const Typed &reference) {
@@ -464,10 +475,12 @@ private:
   // The regions of `type` in slot order. `numbered` keeps those that a
   // signature binds.
   void flatten(const RegionType &type, std::vector<Region> &regions,
-               bool numbered = false) const;
+               bool numbered = false,
+               std::vector<RegionSlotOrigin> *origins = nullptr) const;
   [[nodiscard]] std::optional<Typed>
   concrete(const RegionType &type, const SemanticType &actual,
-           const std::unordered_set<Region> &fresh);
+           const std::unordered_set<Region> &fresh,
+           std::vector<RegionSlotOrigin> *origins = nullptr);
   // Marks what destroying one value observes. A type can own another value of
   // itself; what that one observes is in the marks already if it was met with
   // the same lifetimes, so the marks end as the least set that covers all.

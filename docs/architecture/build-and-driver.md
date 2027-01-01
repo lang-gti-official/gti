@@ -164,6 +164,52 @@ borrow must live. The checker reports a restoration as unsupported if mutable
 access can replace a borrow, or if shared access reaches a lifetime slot
 that is not covariant. This verdict appears in the comparison report only.
 
+The internal solver can represent an operation opening a hidden lifetime slot.
+Its suppliers transfer read protection without becoming an outlives promise
+to that hidden slot. The independent verifier checks exact opening/result
+identity, evaluated operands, caller origins and the protection paths. Separate
+forward and backward storage checks require a write to come from static data
+or the same current opening. Independent re-entry checks account for live
+variables, observing cleanup and borrowed places at loop edges.
+These kernels require a structurally validated problem and complete effect
+inventories. They are not executable authority on their own. Production MIR
+does not yet emit openings: exact supplier/result schemes, complete MIR
+inventories and their admission checks remain prerequisites. Until those are
+connected and verified, restoration keeps the conservative refusal above.
+
+Semantic scheme types retain per-occurrence slot provenance independently of
+their lifetime numbers. A slot can be omitted, promised, or unknown. Aliases
+and explicit nested lifetime arguments preserve that distinction; callable
+binders, receiver/base identity and role-fixed static slots remain promises.
+Conflicting substitution provenance becomes unknown without changing ordinary
+lifetime equations. Exact specialization and computed-type remaps that lack an
+occurrence mapping remain unknown. Missing or mismatched metadata is unknown,
+and omitted provenance alone never authorizes an opaque lifetime or a borrow.
+Whole-type annotations such as `T<a>` retain a placeholder policy until concrete
+slots exist. Partial substitution and pack expansion preserve that policy;
+receiver identity stays promised through generic substitution.
+Concrete declared and indirect-callable signatures retain origins in result-slot
+order, including repeated lifetime numbers. Saved relation identities include
+that occurrence metadata; old or differently ordered metadata cannot reuse
+the same row. Checker record and build compatibility separately advance the
+checker rule version. This transport is not an opaque
+result contract and does not grant permission to restore a borrow.
+Source-use descriptions are also retained before relation-only pruning, keyed
+by the exact expression and substituted in its current body. They describe only
+explicit syntax, never inferred or defaulted type arguments. Incomplete uses
+publish no descriptor. Whole-type annotations inside a body also retain
+mandatory bounds separately from slot equations. Each matching local definition
+or expression instantiates those bounds against the current body's type arguments
+and emits proof obligations, never assumed relations. An omitted operation is
+unsupported unless its complete substitution proves there are no obligations.
+The bound-substitution API checks supplier shapes and binder scope; unknown
+types, missing slots and binders that hide material suppliers cannot prove an
+empty supplier set. Generic slots may publish a static caller requirement under
+the ordinary inference rules, which callers must then prove.
+Requested written-occurrence metadata must match the concrete slot count.
+Consumers must also honor unsupported type queries, not treat metadata as proof
+authority.
+
 Semantic lifetime schemes record both material storage and callable-signature
 occurrences of a type parameter, including specialization patterns and nested
 fields, bases and payloads. The experimental checker uses a positive signature

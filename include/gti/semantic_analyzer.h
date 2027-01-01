@@ -264,7 +264,10 @@ public:
                                             const RegionSource &fresh) override;
   [[nodiscard]] const RegionScheme &
   lambdaScheme(const SemanticType &type) override;
-  [[nodiscard]] RegionTypes
+  [[nodiscard]] RegionBounds
+  substituteRegionBounds(const std::vector<SchemeOutlives> &bounds,
+                         const RegionSubstitution &substitution) override;
+  [[nodiscard]] WrittenLocalRegions
   writtenLocalType(const SchemeOwner &body, const VariableDecl &local,
                    const RegionSource &fresh) override;
   [[nodiscard]] WrittenRegions

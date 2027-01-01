@@ -774,6 +774,45 @@ private:
 
   std::unordered_set<HirBindingId> writtenLocals;
   std::unordered_set<const Expr *> writtenExpressions;
+  std::unordered_set<HirBindingId> boundedLocals;
+  std::unordered_set<const Expr *> boundedExpressions;
+
+  bool writeBounds(const std::vector<SchemeOutlives> &bounds, Point at) {
+    if (bounds.empty())
+      return true;
+    if (!output.signature) {
+      unsupported("written bounds without the body's signature");
+      return false;
+    }
+    const auto applied = types.writtenBounds(*output.signature, bounds);
+    if (!applied)
+      return false;
+    for (const auto &[longer, shorter] : *applied) {
+      const auto own = ownRegions({longer, shorter});
+      flow(at, own[0], own[1], "a written whole-type bound");
+    }
+    return true;
+  }
+
+  bool noBoundObligations(const std::vector<SchemeOutlives> &bounds) {
+    if (!output.signature)
+      return false;
+    const auto applied = types.writtenBounds(*output.signature, bounds);
+    return applied && applied->empty();
+  }
+
+  void writeLocalBounds(std::uint32_t storage, Point at) {
+    if (!source || storages[storage].root != Root::Binding)
+      return;
+    const auto binding = std::ranges::find(
+        source->bindings, storages[storage].id, &HirBinding::id);
+    if (binding == source->bindings.end() || !binding->variable)
+      return;
+    const auto found = writes.localBounds.find(binding->variable);
+    if (found != writes.localBounds.end() && writeBounds(found->second, at))
+      boundedLocals.insert(binding->id);
+  }
+
   std::unordered_map<Region, Region> openRegions;
 
   // Those in the type of a local, for its slots.
@@ -880,14 +919,27 @@ private:
                  const Typed &made) {
     const auto *written =
         instruction.functionTarget ? nullptr : writtenBy(instruction);
-    if (!written || !written->second.type || !written->second.arguments.empty())
+    if (!written || !written->second.arguments.empty())
+      return false;
+    const RegionType *description =
+        written->second.type ? &*written->second.type : nullptr;
+    if (!description && !written->second.bounds.empty()) {
+      const auto explicitUse = writes.sourceTypes.find(written->first);
+      if (explicitUse != writes.sourceTypes.end() && explicitUse->second.type)
+        description = &*explicitUse->second.type;
+    }
+    if (!description)
       return false;
     const std::optional<Typed> type =
-        types.written(*output.signature, *written->second.type);
+        types.written(*output.signature, *description);
     if (!type || !sameShape(type->type, made.type) ||
         type->regions.size() != made.regions.size())
       return false;
-    equate(at, made.regions, type->regions);
+    if (written->second.type)
+      equate(at, made.regions, type->regions);
+    if (!writeBounds(written->second.bounds, at))
+      return false;
+    boundedExpressions.insert(written->first);
     writtenExpressions.insert(written->first);
     return true;
   }
@@ -976,6 +1028,9 @@ private:
       }
       equate(at, own(signature.lifetimes), lifetimes);
     }
+    if (!writeBounds(written->second.bounds, at))
+      return shown;
+    boundedExpressions.insert(written->first);
     writtenExpressions.insert(written->first);
     return shown;
   }
@@ -1004,6 +1059,17 @@ private:
       if (!written.inherits && !writtenExpressions.contains(expression) &&
           !readsConstant(expression))
         return unsupported("a lifetime written where no operation shows it");
+    for (const HirBinding &binding : source->bindings)
+      if (const auto found = writes.localBounds.find(binding.variable);
+          found != writes.localBounds.end() &&
+          !boundedLocals.contains(binding.id) &&
+          !noBoundObligations(found->second))
+        return unsupported(
+            "a written whole-type bound without its local definition");
+    for (const auto &[expression, written] : writes.expressions)
+      if (!written.bounds.empty() && !boundedExpressions.contains(expression) &&
+          !noBoundObligations(written.bounds))
+        return unsupported("a written whole-type bound without its operation");
   }
 
   void use(std::uint32_t storage, Point at) {
@@ -2267,6 +2333,7 @@ private:
   }
 
   void define(std::uint32_t storage, Point at) {
+    writeLocalBounds(storage, at);
     storages[storage].filled = true;
     begun.emplace_back(storage, at);
     if (storages[storage].variable != noVariable)

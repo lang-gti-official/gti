@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <bit>
 #include <cassert>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -69,6 +70,10 @@ public:
   Solution run() {
     indexBlocks();
     findNeeds();
+    if (!problem.openings.empty() && !indexOpenings()) {
+      result.invalidOpening = true;
+      return std::move(result);
+    }
     indexEvents();
     solveLoans();
     solveCallers();
@@ -274,10 +279,101 @@ private:
     return static_cast<Node>(found - begin);
   }
 
+  // Protection is an edge in the loan and caller propagation graph only.
+  // It is never a demanded outlives relation or a proof of one.
+  std::vector<Flow> expanded;
+  std::span<const Flow> transfers = problem.flows;
+
+  bool liveSupplier(Region r, Point at) const {
+    const RegionInfo &info = problem.regions[r];
+    return info.universal || (info.variable < problem.variables.size() &&
+                              rangeAt(needs(r), at) != none);
+  }
+
+  // A transient is fed only at the point of evaluation. The producer
+  // separately binds this region to the actual operand in the instruction.
+  bool operandAt(Region r, Point at) const {
+    auto &info = problem.regions[r];
+    if (info.universal || info.writable || info.variable != noVariable)
+      return false;
+    bool supplied = false;
+    for (auto &f : problem.flows) {
+      if ((f.longer == r || f.shorter == r) && f.at != at)
+        return false;
+      if (f.shorter != r)
+        continue;
+      if (f.longer >= problem.regions.size() || !liveSupplier(f.longer, at))
+        return false;
+      const auto &parent = problem.regions[f.longer];
+      if (!parent.universal) {
+        const auto &uses = problem.variables[parent.variable].uses;
+        if (std::ranges::find(uses, at) == uses.end())
+          return false;
+      }
+      supplied = true;
+    }
+    for (auto &loan : problem.loans)
+      if (loan.region == r) {
+        if (loan.issued != at)
+          return false;
+        supplied = true;
+      }
+    return supplied;
+  }
+
+  bool indexOpenings() {
+    std::unordered_set<Region> opaque;
+    std::unordered_set<std::uint64_t> positions;
+    std::unordered_set<Region> results;
+    expanded = problem.flows;
+    for (const OpenedSlot &slot : problem.openings) {
+      if (slot.at >= problem.pointCount ||
+          slot.opaque >= problem.regions.size() ||
+          slot.result >= problem.regions.size() || slot.suppliers.empty() ||
+          !opaque.insert(slot.opaque).second ||
+          !positions.insert((std::uint64_t{slot.at} << 32) | slot.position)
+               .second ||
+          !results.insert(slot.result).second)
+        return false;
+      const RegionInfo &info = problem.regions[slot.opaque];
+      if (info.variable != noVariable || info.universal || info.writable ||
+          slot.opaque == staticRegion || slot.result == staticRegion ||
+          problem.regions[slot.result].universal ||
+          problem.regions[slot.result].variable >= problem.variables.size())
+        return false;
+      const Variable &owner =
+          problem.variables[problem.regions[slot.result].variable];
+      if (std::ranges::find(owner.regions, slot.result) ==
+              owner.regions.end() ||
+          std::ranges::find(owner.definitions, slot.at) ==
+              owner.definitions.end())
+        return false;
+      std::unordered_set<Region> sources,
+          operands(slot.evaluated.begin(), slot.evaluated.end());
+      if (operands.size() != slot.evaluated.size())
+        return false;
+      for (Region supplier : slot.suppliers) {
+        if (supplier >= problem.regions.size() || supplier == slot.result ||
+            !sources.insert(supplier).second)
+          return false;
+        if (operands.erase(supplier)) {
+          if (!operandAt(supplier, slot.at))
+            return false;
+        } else if (!liveSupplier(supplier, slot.at))
+          return false;
+        expanded.push_back({slot.at, supplier, slot.opaque});
+      }
+      if (!operands.empty())
+        return false;
+    }
+    transfers = expanded;
+    return true;
+  }
+
   void indexEvents() {
     std::vector<std::pair<Region, Point>> events;
-    events.reserve(problem.flows.size() * 2 + problem.loans.size());
-    for (const Flow &flow : problem.flows) {
+    events.reserve(transfers.size() * 2 + problem.loans.size());
+    for (const Flow &flow : transfers) {
       events.emplace_back(flow.longer, flow.at);
       events.emplace_back(flow.shorter, flow.at);
     }
@@ -309,20 +405,20 @@ private:
       rangeRegion.insert(rangeRegion.end(), size, r);
     }
 
-    std::vector<Node> source(problem.flows.size());
-    flowTarget.resize(problem.flows.size());
+    std::vector<Node> source(transfers.size());
+    flowTarget.resize(transfers.size());
     firstFlow.assign(events.size() + 1, 0);
-    for (std::size_t f = 0; f < problem.flows.size(); ++f) {
-      const Flow &flow = problem.flows[f];
+    for (std::size_t f = 0; f < transfers.size(); ++f) {
+      const Flow &flow = transfers[f];
       source[f] = eventAt(flow.longer, flow.at);
       flowTarget[f] = eventAt(flow.shorter, flow.at);
       ++firstFlow[source[f] + 1];
     }
     for (std::size_t e = 0; e < events.size(); ++e)
       firstFlow[e + 1] += firstFlow[e];
-    flowOrder.resize(problem.flows.size());
+    flowOrder.resize(transfers.size());
     std::vector<std::uint32_t> next(firstFlow.begin(), firstFlow.end() - 1);
-    for (std::size_t f = 0; f < problem.flows.size(); ++f)
+    for (std::size_t f = 0; f < transfers.size(); ++f)
       flowOrder[next[source[f]]++] = static_cast<FlowIndex>(f);
     for (const Loan &loan : problem.loans)
       loanNode.push_back(eventAt(loan.region, loan.issued));
@@ -500,7 +596,9 @@ private:
     std::vector<LoanIndex> order;
     for (LoanIndex l = 0; l < problem.loans.size(); ++l) {
       const auto root = onlyRead.find(problem.loans[l].place.root);
-      if ((ends && problem.loans[l].local) ||
+      // A hidden handle across a second restore can matter even when
+      // this place is never written in the body.
+      if (!problem.openings.empty() || (ends && problem.loans[l].local) ||
           (root != onlyRead.end() &&
            (!root->second || problem.loans[l].exclusive)))
         order.push_back(l);
@@ -611,12 +709,13 @@ private:
     for (const std::uint32_t access : accesses)
       if (rangeAt(scope, problem.accesses[access].at) != none) {
         Conflict conflict{.loan = index, .access = access};
-        trace(loanNode[index], conflict.path, conflict.holder, [&](Node node) {
-          const Point at = problem.accesses[access].at;
-          const PointRange range = extent(node);
-          return range.first <= at && at <= range.last &&
-                 rangeAt(needs(regionOf(node)), at) != none;
-        });
+        trace(loanNode[index], conflict.path, conflict.protections,
+              conflict.holder, [&](Node node) {
+                const Point at = problem.accesses[access].at;
+                const PointRange range = extent(node);
+                return range.first <= at && at <= range.last &&
+                       rangeAt(needs(regionOf(node)), at) != none;
+              });
         result.conflicts.push_back(std::move(conflict));
       } else {
         dismissed = true;
@@ -629,7 +728,8 @@ private:
 
   // The fewest flows from `start` to a node `wanted` accepts.
   template <class Wanted>
-  void trace(Node start, std::vector<FlowIndex> &path, Region &holder,
+  void trace(Node start, std::vector<FlowIndex> &path,
+             std::vector<ProtectionStep> &protections, Region &holder,
              Wanted wanted) const {
     struct Step {
       Node before;
@@ -650,6 +750,19 @@ private:
             if (steps.at(at).flow != none)
               path.push_back(steps.at(at).flow);
           std::reverse(path.begin(), path.end());
+          if (!problem.openings.empty()) {
+            std::size_t kept = 0;
+            for (const FlowIndex f : path) {
+              if (f < problem.flows.size())
+                path[kept++] = f;
+              else {
+                const Flow &edge = transfers[f];
+                protections.push_back(
+                    {edge.at, edge.longer, edge.shorter, kept});
+              }
+            }
+            path.resize(kept);
+          }
           return;
         }
         forEachStep(node, [&](Node target, FlowIndex flow) {
@@ -672,8 +785,14 @@ private:
     // Ignoring where flows happen can only add relations, so a caller
     // lifetime that needs nothing new this way needs no precise solve.
     std::vector<std::vector<Region>> to(problem.regions.size());
-    for (const Flow &flow : problem.flows)
+    for (const Flow &flow : transfers)
       to[flow.longer].push_back(flow.shorter);
+    // A caller that can protect a restored value needs a witness even
+    // when no new signature relation is required. Keep pruning callers
+    // with no path to either kind of obligation.
+    std::unordered_set<Region> protectedSlots;
+    for (const auto &slot : problem.openings)
+      protectedSlots.insert(slot.opaque);
     std::vector<Region> suspects;
     std::vector<std::uint32_t> seen(problem.regions.size(), none);
     for (std::uint32_t c = 0; c < callers.size(); ++c) {
@@ -686,7 +805,8 @@ private:
         const Region region = pending.back();
         pending.pop_back();
         suspect =
-            problem.regions[region].universal && !known[c].contains(region);
+            (problem.regions[region].universal && !known[c].contains(region)) ||
+            (!protectedSlots.empty() && protectedSlots.contains(region));
         for (const Region next : to[region])
           if (seen[next] != c) {
             seen[next] = c;
@@ -746,11 +866,16 @@ private:
         continue;
       std::vector<FlowIndex> path;
       Region holder = 0;
-      trace(e, path, holder,
+      std::vector<ProtectionStep> protections;
+      trace(e, path, protections, holder,
             [&](Node node) { return regionOf(node) == missing.shorter; });
-      if (!path.empty() && (best.empty() || path.size() < best.size()))
+      if (!path.empty() &&
+          (best.empty() || path.size() + protections.size() <
+                               best.size() + missing.protections.size())) {
         best = std::move(path);
-      if (best.size() == 1)
+        missing.protections = std::move(protections);
+      }
+      if (best.size() == 1 && missing.protections.empty())
         break;
     }
     missing.path = std::move(best);
@@ -827,5 +952,250 @@ bool conflicts(const Loan &loan, const Access &access) {
 }
 
 Solution solve(const Problem &problem) { return Solver(problem).run(); }
+
+// A value is either static, static-or-from-one-current-slot, or cannot
+// justify any write. Collapsing two different origins to unknown is exact
+// for the question "is every source static or this slot?". A missing
+// predecessor state is unreachable, not an empty set of usable sources.
+bool proveStorage(const Problem &p, const StorageInventory &inventory) {
+  using K = StorageEffect::Kind;
+  struct State {
+    std::vector<Region> origins;
+    std::unordered_set<Region> active;
+  };
+  if (inventory.effects.size() != p.pointCount || p.entry >= p.blocks.size())
+    return false;
+  std::unordered_map<Point, std::vector<Region>> opens;
+  std::unordered_set<Region> slots;
+  for (const auto &s : p.openings) {
+    if (!s.opaque || s.opaque >= p.regions.size() || s.at >= p.pointCount ||
+        !slots.insert(s.opaque).second)
+      return false;
+    opens[s.at].push_back(s.opaque);
+  }
+  for (Point at = 0; at < p.pointCount; ++at) {
+    if (!inventory.effects[at])
+      return false;
+    const auto &actions = *inventory.effects[at];
+    if (opens.contains(at) && !actions.empty())
+      return false;
+    std::unordered_set<Carrier> assigned;
+    for (const auto &e : actions) {
+      if (e.kind != K::Close && e.value >= inventory.carriers)
+        return false;
+      switch (e.kind) {
+      case K::Static:
+      case K::Kill:
+        if (e.source)
+          return false;
+        break;
+      case K::Copy:
+        if (e.source >= inventory.carriers)
+          return false;
+        break;
+      case K::Read:
+      case K::Store:
+      case K::Close:
+        if (!slots.contains(e.source))
+          return false;
+        if (e.kind == K::Close && (actions.size() != 1 || e.value))
+          return false;
+        break;
+      default:
+        return false;
+      }
+      if (e.kind != K::Store && e.kind != K::Close &&
+          !assigned.insert(e.value).second)
+        return false;
+    }
+  }
+  std::vector<std::optional<State>> input(p.blocks.size());
+  input[p.entry] = State{std::vector<Region>(inventory.carriers, none), {}};
+  std::vector<std::uint32_t> pending{p.entry};
+  while (!pending.empty()) {
+    const auto b = pending.back();
+    pending.pop_back();
+    State state = *input[b];
+    const auto &block = p.blocks[b];
+    for (Point at = block.first; at <= block.last; ++at) {
+      if (const auto i = opens.find(at); i != opens.end()) {
+        for (Region x : i->second) {
+          std::replace(state.origins.begin(), state.origins.end(), x, none);
+          state.active.insert(x);
+        }
+      }
+      const auto &actions = *inventory.effects[at];
+      if (actions.empty())
+        continue;
+      auto next = state.origins;
+      for (const auto &e : actions) {
+        switch (e.kind) {
+        case K::Kill:
+          next[e.value] = none;
+          break;
+        case K::Static:
+          next[e.value] = staticRegion;
+          break;
+        case K::Copy:
+          next[e.value] = state.origins[e.source];
+          break;
+        case K::Read:
+          if (!state.active.contains(e.source))
+            return false;
+          next[e.value] = e.source;
+          break;
+        case K::Store:
+          if (!state.active.contains(e.source) ||
+              (state.origins[e.value] != e.source &&
+               state.origins[e.value] != staticRegion))
+            return false;
+          break;
+        case K::Close:
+          if (!state.active.erase(e.source))
+            return false;
+          std::replace(next.begin(), next.end(), e.source, none);
+          break;
+        default:
+          return false;
+        }
+      }
+      state.origins = std::move(next);
+    }
+    for (const auto succ : block.successors) {
+      auto &in = input[succ];
+      if (!in) {
+        in = state;
+        pending.push_back(succ);
+        continue;
+      }
+      bool change = std::erase_if(in->active, [&](Region r) {
+                      return !state.active.contains(r);
+                    }) != 0;
+      for (Carrier i = 0; i < inventory.carriers; ++i) {
+        Region &old = in->origins[i];
+        const Region added = state.origins[i];
+        if (old == none || old == added || added == staticRegion)
+          continue;
+        old = old == staticRegion ? added : none;
+        change = true;
+      }
+      if (change)
+        pending.push_back(succ);
+    }
+  }
+  return true;
+}
+
+// An opening identity cannot survive into another execution of the same
+// operation. Use the whole-body graph conservatively, even on exclusive arms.
+bool proveFreshOpenings(const Problem &p, const Solution &s,
+                        const ReentryInventory &facts) {
+  if (p.openings.empty() || s.invalidOpening || !facts.requirements ||
+      facts.loans.size() != p.loans.size())
+    return false;
+  for (LoanIndex i = 0; i < p.loans.size(); ++i) {
+    const auto &row = facts.loans[i];
+    if (!row || row->issued != p.loans[i].issued ||
+        row->place != p.loans[i].place)
+      return false;
+    for (Region r : row->exposed)
+      if (r >= p.regions.size())
+        return false;
+  }
+  using Graph = std::vector<std::vector<Region>>;
+  Graph down(p.regions.size()), up(p.regions.size());
+  auto link = [&](Region from, Region to) {
+    down[from].push_back(to);
+    up[to].push_back(from);
+  };
+  for (const auto &flow : p.flows)
+    link(flow.longer, flow.shorter);
+  for (auto [a, b] : p.known)
+    link(a, b);
+  for (auto [a, b] : *facts.requirements) {
+    if (a >= down.size() || b >= down.size())
+      return false;
+    link(a, b);
+  }
+  // The reverse edge expresses the identity of the result slot only.
+  // verifySolution already requires the real forward edge at the definition.
+  for (const auto &slot : p.openings)
+    link(slot.result, slot.opaque);
+  auto reach = [](const Graph &g, Region start) {
+    std::vector<bool> seen(g.size());
+    std::vector<Region> work{start};
+    seen[start] = true;
+    while (!work.empty()) {
+      Region r = work.back();
+      work.pop_back();
+      for (Region next : g[r])
+        if (!seen[next]) {
+          seen[next] = true;
+          work.push_back(next);
+        }
+    }
+    return seen;
+  };
+  Graph steps(p.pointCount);
+  for (const Block &b : p.blocks) {
+    for (Point at = b.first; at < b.last; ++at)
+      steps[at].push_back(at + 1);
+    for (auto next : b.successors)
+      steps[b.last].push_back(p.blocks[next].first);
+  }
+  for (const auto &slot : p.openings) {
+    auto reachable = reach(steps, slot.at);
+    std::vector<Point> incoming;
+    for (Point q = 0; q < p.pointCount; ++q)
+      if (reachable[q] &&
+          std::ranges::find(steps[q], slot.at) != steps[q].end())
+        incoming.push_back(q);
+    if (incoming.empty())
+      continue;
+    const auto longer = reach(up, slot.opaque),
+               shorter = reach(down, slot.opaque);
+    // Static implicitly outlives every caller. Never treat a path
+    // requiring this opening to outlive static as isolated.
+    if (shorter[staticRegion])
+      return false;
+    const auto equal = [&](Region r) { return longer[r] && shorter[r]; };
+    auto live = [&](Region r) {
+      const auto &info = p.regions[r];
+      auto i = info.variable;
+      if (info.universal)
+        return true;
+      if (i == noVariable)
+        return false;
+      const auto &observed = p.variables[i].observed;
+      return rangeAt(s.used[i], slot.at) != none ||
+             (std::ranges::find(observed, r) != observed.end() &&
+              rangeAt(s.dropped[i], slot.at) != none);
+    };
+    for (Region r = 0; r < p.regions.size(); ++r)
+      if (equal(r) && live(r))
+        return false;
+    for (const auto &batch : s.batches) {
+      if (batch.callers)
+        continue;
+      std::uint64_t mask = 0;
+      for (std::size_t bit = 0; bit < batch.sources.size(); ++bit)
+        if (std::ranges::any_of(facts.loans[batch.sources[bit]]->exposed,
+                                equal))
+          mask |= std::uint64_t{1} << bit;
+      if (!mask)
+        continue;
+      // At the event itself a newly issued loan could already be present.
+      // Test what reaches it on the incoming edges, before a new definition.
+      for (const auto &h : batch.holdings) {
+        if (!(h.loans & mask) || !live(h.region))
+          continue;
+        for (Point q : incoming)
+          if (h.range.first <= q && q <= h.range.last)
+            return false;
+      }
+    }
+  }
+  return true;
+}
 
 } // namespace lang::regions

@@ -5,6 +5,7 @@
 #include "../../src/compiler/regions/override.h"
 #include "../../src/compiler/regions/types.h"
 #include "gti/frontend.h"
+#include "gti/region_relations.h"
 #include "unit_test.h"
 
 #include <filesystem>
@@ -6306,11 +6307,17 @@ GTI_UNIT_TEST(region_check_override_clauses) {
     const RegionScheme &lambdaScheme(const SemanticType &type) override {
       return from.lambdaScheme(type);
     }
-    RegionTypes writtenLocalType(const SchemeOwner &body,
-                                 const VariableDecl &local,
-                                 const RegionSource &fresh) override {
+    WrittenLocalRegions writtenLocalType(const SchemeOwner &body,
+                                         const VariableDecl &local,
+                                         const RegionSource &fresh) override {
       return from.writtenLocalType(body, local, fresh);
     }
+    RegionBounds
+    substituteRegionBounds(const std::vector<SchemeOutlives> &bounds,
+                           const RegionSubstitution &substitution) override {
+      return from.substituteRegionBounds(bounds, substitution);
+    }
+
     WrittenRegions writtenRegions(const SchemeOwner &body,
                                   const Expr &expression,
                                   const RegionSource &fresh) override {
@@ -10483,11 +10490,17 @@ GTI_UNIT_TEST(region_check_nonmaterial_nominal_identity_controls) {
     const RegionScheme &lambdaScheme(const SemanticType &type) override {
       return from.lambdaScheme(type);
     }
-    RegionTypes writtenLocalType(const SchemeOwner &body,
-                                 const VariableDecl &local,
-                                 const RegionSource &fresh) override {
+    WrittenLocalRegions writtenLocalType(const SchemeOwner &body,
+                                         const VariableDecl &local,
+                                         const RegionSource &fresh) override {
       return from.writtenLocalType(body, local, fresh);
     }
+    RegionBounds
+    substituteRegionBounds(const std::vector<SchemeOutlives> &bounds,
+                           const RegionSubstitution &substitution) override {
+      return from.substituteRegionBounds(bounds, substitution);
+    }
+
     WrittenRegions writtenRegions(const SchemeOwner &body,
                                   const Expr &expression,
                                   const RegionSource &fresh) override {
@@ -10623,4 +10636,494 @@ int tag<T>() { return 1; }
 int main() { return tag<Carrier<std::meta::return_type<Queries, 0>>>(); }
 )",
                {{"tag", unsupported}});
+}
+
+// Concrete result occurrence metadata is separate from the region number.
+// The outer reference is still present here; eligibility must classify it.
+GTI_UNIT_TEST(region_check_result_occurrence_origins) {
+  return askTypes(
+      R"(
+struct Hidden { std::string_view value; Hidden(std::string_view v):value(v) {} };
+using Alias<lifetime a> = Hidden<a>;
+Hidden& ordinary(Hidden& v) { return v; }
+Hidden<a>& promised<lifetime a>(Hidden<a>& v) { return v; }
+Hidden<static>& fixed(Hidden<static>& v) { return v; }
+Alias<_>& aliased(Alias<_>& v) { return v; }
+int main() { return 0; }
+)",
+      [](regions::TypeTable &types, const Named &named) {
+        using Origin = RegionSlotOrigin;
+        int failures = 0;
+        for (const auto &[name, inner] :
+             std::vector<std::pair<const char *, Origin>>{
+                 {"ordinary", Origin::Omitted},
+                 {"promised", Origin::Promised},
+                 {"fixed", Origin::Promised},
+                 {"aliased", Origin::Omitted}}) {
+          const auto &f = named(name);
+          const auto *shape =
+              types.signature({SchemeOwner::Kind::Function, f.declaration},
+                              MirBodyKind::Function, f.id, nullptr,
+                              f.typeArguments, f.parameterTypes, &f.returnType);
+          if (!shape || !shape->result || shape->result->regions.size() != 2 ||
+              shape->resultOrigins != std::vector{Origin::Omitted, inner}) {
+            ++failures;
+            std::cerr << name << ": result occurrence origins differ\n";
+          }
+        }
+        return failures;
+      });
+}
+
+// Persisted relation rows cannot survive a change in occurrence provenance,
+// even when all canonical lifetime numbers and ordinary equations are equal.
+GTI_UNIT_TEST(region_check_result_origin_row_identity) {
+  using Origin = RegionSlotOrigin;
+  regions::SignatureShape shape;
+  shape.result = regions::Typed{
+      .type = SemanticType::referenceTo(SemanticType(SemanticType::StringView),
+                                        AccessMode::ReadOnly),
+      .regions = {1, 1}};
+  shape.resultOrigins = {Origin::Promised, Origin::Omitted};
+  shape.unwritten = {true};
+  shape.input = {true};
+  const auto identity = regions::numbering(shape);
+  const auto row = decodeRegionRelations(encodeRegionRelations(
+      determinedRegionRelations(identity, {{0, staticRelationPosition}})));
+  int failures = !regionRelationsForCall(&row, identity, 1);
+  std::string legacy = identity;
+  const auto begin = legacy.find('e');
+  const auto end = legacy.find('u', begin);
+  if (begin == std::string::npos || end == std::string::npos)
+    return 1;
+  legacy.erase(begin, end - begin);
+  const auto oldRow = determinedRegionRelations(legacy, {});
+  failures += regionRelationsForCall(&oldRow, identity, 1).has_value();
+
+  for (const auto &origins : std::vector<std::vector<Origin>>{
+           {Origin::Omitted, Origin::Promised},
+           {Origin::Promised, Origin::Unknown},
+           {Origin::Promised},
+           {},
+           {Origin::Promised, Origin::Omitted, Origin::Omitted}}) {
+    auto changed = shape;
+    changed.resultOrigins = origins;
+    failures += regionRelationsForCall(&row, regions::numbering(changed), 1)
+                    .has_value();
+  }
+  auto restored = shape;
+  failures += !regionRelationsForCall(&row, regions::numbering(restored), 1);
+  if (failures)
+    std::cerr << "result occurrence provenance was lost in relation identity\n";
+  return failures;
+}
+
+GTI_UNIT_TEST(region_check_result_origin_composites) {
+  return askTypes(
+      R"(
+import std.functional;
+struct Hidden { std::string_view value; Hidden(std::string_view v):value(v) {} };
+struct Pair<T,U> { T first; U second; Pair(T a,U b):first(a),second(b) {} };
+using Bound = std::function_ptr<for<lifetime q> int&<q>(int&<q>)>;
+Bound forward(Bound f) { return f; }
+int scalar() { return 0; }
+Pair<Hidden<a>, Hidden>& mixed<lifetime a>(Pair<Hidden<a>, Hidden>&<a> v) { return v; }
+T<a>& generic<T, lifetime a>(T<a>& v) { return v; }
+struct AliasOwner<T> { using Forward<lifetime q> = T<q>; };
+AliasOwner<T>::Forward<a>& alias_generic<T, lifetime a>(T<a>& v) { return v; }
+T<a>& pack0<T, lifetime a, Args...>(T<a>& v, Args... args) { return v; }
+T<a>& pack1<T, lifetime a, Args...>(T<a>& v, Args... args) { return v; }
+T<a>& pack2<T, lifetime a, Args...>(T<a>& v, Args... args) { return v; }
+int main() {
+  Hidden h{"ok"}; auto& r = generic(h); auto& a = alias_generic(h);
+  auto& p0 = pack0(h); auto& p1 = pack1(h, 1); auto& p2 = pack2(h, 1, 2);
+  return 0;
+}
+)",
+      [](regions::TypeTable &types, const Named &named) {
+        using Origin = RegionSlotOrigin;
+        int failures = 0;
+        const auto signature = [&](const char *name) {
+          const auto &f = named(name);
+          return types.signature({SchemeOwner::Kind::Function, f.declaration},
+                                 MirBodyKind::Function, f.id, nullptr,
+                                 f.typeArguments, f.parameterTypes,
+                                 &f.returnType);
+        };
+        const auto *bound = signature("forward");
+        if (!bound || !bound->result ||
+            bound->resultOrigins !=
+                std::vector{Origin::Promised, Origin::Promised}) {
+          ++failures;
+          std::cerr << "nested bound result lost its promises\n";
+        }
+        const auto &callable = named("forward").parameterTypes.front();
+        const auto *indirect = types.callable(callable.arguments.front());
+        if (!indirect || !indirect->result ||
+            indirect->resultOrigins != std::vector{Origin::Promised}) {
+          ++failures;
+          std::cerr << "indirect callable result lost its promise\n";
+        }
+        const auto *empty = signature("scalar");
+        if (!empty || !empty->result || !empty->resultOrigins.empty() ||
+            !empty->result->regions.empty()) {
+          ++failures;
+          std::cerr << "zero-slot result gained occurrence metadata\n";
+        }
+        for (const char *name :
+             {"generic", "alias_generic", "pack0", "pack1", "pack2"}) {
+          const auto *generic = signature(name);
+          if (!generic || !generic->result ||
+              generic->resultOrigins !=
+                  std::vector{Origin::Omitted, Origin::Promised}) {
+            ++failures;
+            std::cerr << name << ": concrete result lost T<a> promise\n";
+          }
+        }
+        const auto *mixed = signature("mixed");
+        if (!mixed || !mixed->result || mixed->result->regions.size() != 3 ||
+            mixed->result->regions[1] != mixed->result->regions[2] ||
+            mixed->resultOrigins != std::vector{Origin::Omitted,
+                                                Origin::Promised,
+                                                Origin::Omitted}) {
+          ++failures;
+          std::cerr << "mixed composite result lost occurrence provenance\n";
+        }
+        return failures;
+      });
+}
+
+// Same erased type, different type spellings at distinct calls. The written
+// descriptor must be substituted in its current body, never recovered from
+// an intrinsic cache keyed only by SemanticType.
+GTI_UNIT_TEST(region_check_written_occurrence_origins) {
+  using Origin = RegionSlotOrigin;
+  int failures = 0;
+  int visited = 0;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    regions::TypeTable types(mir, schemes);
+    for (const auto &f : hir.functionInstances()) {
+      if (!f.source || f.source->name().lexeme != "exercise")
+        continue;
+      ++visited;
+      const auto *instance = mir.findFunctionInstance(f.id);
+      if (!instance) {
+        ++failures;
+        continue;
+      }
+      const auto *shape = types.signature(
+          {SchemeOwner::Kind::Function, f.declaration}, MirBodyKind::Function,
+          f.id, nullptr, instance->typeArguments, instance->parameterTypes,
+          &instance->returnType);
+      if (!shape) {
+        ++failures;
+        continue;
+      }
+      const auto writes = regions::findWrites(
+          f.body, {SchemeOwner::Kind::Function, f.declaration}, hir, schemes);
+      const std::map<std::string, Origin> expected{
+          {"ordinary_generic", Origin::Omitted},
+          {"promised_generic", Origin::Promised},
+          {"ordinary_concrete", Origin::Omitted},
+          {"promised_concrete", Origin::Promised},
+          {"static_concrete", Origin::Promised},
+          {"ordinary_alias", Origin::Omitted}};
+      std::set<std::string> seen;
+      for (const auto &block : instance->body.blocks)
+        for (const auto &op : block.instructions) {
+          if (op.tombstone || !op.functionTarget)
+            continue;
+          const auto *target = hir.findFunctionInstance(*op.functionTarget);
+          if (!target || !target->source)
+            continue;
+          const auto name = target->source->name().lexeme;
+          const auto want = expected.find(name);
+          const bool noWritten = name == "defaulted";
+          const bool partial = name == "partial";
+          if (want == expected.end() && !noWritten && !partial)
+            continue;
+          const auto *value = f.body.findValue(op.hirValue);
+          if (!value || value->functionTarget != op.functionTarget) {
+            ++failures;
+            std::cerr << name << ": missing exact HIR call linkage\n";
+            continue;
+          }
+          const auto written = writes.sourceTypes.find(value->source);
+          if (name == "promised_generic") {
+            const auto mandatory = writes.expressions.find(value->source);
+            failures += writes.unknown.contains(value->source) ||
+                        mandatory == writes.expressions.end() ||
+                        mandatory->second.bounds.empty();
+          }
+          if (written == writes.sourceTypes.end() ||
+              written->second.arguments.size() != (noWritten ? 0 : 1)) {
+            ++failures;
+            std::cerr << name << ": missing written type argument\n";
+            continue;
+          }
+          if (noWritten || partial) {
+            // Empty/partial syntax is not a complete implicit argument list.
+            seen.insert(name);
+            continue;
+          }
+          std::vector<Origin> origins{Origin::Unknown, Origin::Unknown};
+          const auto typed = types.written(
+              *shape, written->second.arguments.front(), &origins);
+          if (!typed || typed->regions.size() != 1 ||
+              origins != std::vector{want->second}) {
+            ++failures;
+            std::cerr << name << ": wrong substituted written provenance\n";
+          }
+          if (name == "ordinary_generic" || name == "promised_generic")
+            failures += !typed || instance->typeArguments.empty() ||
+                        typed->type != instance->typeArguments.front();
+          seen.insert(name);
+        }
+      if (seen.size() != expected.size() + 2) {
+        ++failures;
+        std::cerr << "seen " << seen.size() << " of " << expected.size()
+                  << " calls\n";
+      }
+      // Absent provenance stays unknown; a previous output must not leak.
+      RegionType unknown{.erased = SemanticType::StringView, .regions = {100}};
+      std::vector<Origin> origins{Origin::Promised, Origin::Promised};
+      const auto typed = types.written(*shape, unknown, &origins);
+      failures += !typed || origins != std::vector{Origin::Unknown};
+      auto malformed = unknown;
+      malformed.regions.push_back(101);
+      malformed.origins = {Origin::Omitted, Origin::Omitted};
+      failures += types.written(*shape, malformed, &origins).has_value();
+      failures += !origins.empty();
+      const auto again = types.written(*shape, unknown, &origins);
+      failures += !again || origins != std::vector{Origin::Unknown};
+    }
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "written_origins.gti", R"(
+struct Hidden { std::string_view value; Hidden(std::string_view v):value(v) {} };
+using Alias<lifetime a> = Hidden<a>;
+void ordinary_generic<T>() {}
+void promised_generic<T>() {}
+void ordinary_concrete<T>() {}
+void promised_concrete<T>() {}
+void static_concrete<T>() {}
+void ordinary_alias<T>() {}
+void defaulted<X=Hidden>() {}
+void partial<X, Y=Hidden>() {}
+void exercise<T, lifetime a>(T<a>& v) {
+  ordinary_generic<T>();
+  promised_generic<T<a>>();
+  ordinary_concrete<Hidden>();
+  promised_concrete<Hidden<a>>();
+  static_concrete<Hidden<static>>();
+  ordinary_alias<Alias<_>>();
+  defaulted(); partial<Hidden>();
+}
+int main() { Hidden h{"ok"}; exercise(h); std::string_view text = "ok"; exercise(text); return 0; }
+)",
+      {root / "prelude.gti"}, {}, {root});
+  for (const auto &diagnostic : result.diagnostics)
+    if (diagnostic.severity == DiagnosticSeverity::Error) {
+      ++failures;
+      std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+    }
+  return failures + (visited != 2);
+}
+
+GTI_UNIT_TEST(region_check_written_whole_type_bounds) {
+  int failures = 0;
+  failures += check("local_ok", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T,lifetime a>(T<a> v) { T<a> copy=v; }
+int main(){int n=1;V v{n};test(v);return 0;}
+)",
+                    {{"test", accepted}});
+  failures += check("call_ok", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T,lifetime a>(T<a> v) { tag<T<a>>(); }
+int main(){int n=1;V v{n};test(v);return 0;}
+)",
+                    {{"test", accepted}});
+  failures += check("box_ok", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Box<T>{T value;Box(T v):value(v){}};
+void test<T,lifetime a>(T<a> v){ auto box=Box<T,a>(v); }
+int main(){int n=1;V v{n};test(v);return 0;}
+)",
+                    {{"test", accepted}});
+  failures += check("call_outlives", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T,lifetime a,lifetime b>(T<b> v,int&<a> anchor) requires outlives<b,a> { tag<T<a>>(); }
+int main(){int n=1;int m=2;V v{n};test(v,m);return 0;}
+)",
+                    {{"test", accepted}});
+  failures += check("call_unrelated", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T,lifetime a,lifetime b>(T<b> v,int&<a> anchor) { tag<T<a>>(); }
+int main(){int n=1;int m=2;V v{n};test(v,m);return 0;}
+)",
+                    {{"test", rejected}});
+  failures += check("box_unrelated", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Box<T>{T value;Box(T v):value(v){}};
+void test<T,lifetime a,lifetime b>(T<b> v,int&<a> anchor){ auto box=Box<T,a>(v); }
+int main(){int n=1;int m=2;V v{n};test(v,m);return 0;}
+)",
+                    {{"test", rejected}});
+  failures += check("call_reverse", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T,lifetime a,lifetime b>(T<b> v,int&<a> anchor) requires outlives<a,b> { tag<T<a>>(); }
+int main(){int n=1;int m=2;V v{n};test(v,m);return 0;}
+)",
+                    {{"test", rejected}});
+  failures += check("local_inferred", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Box<T>{T value;Box(T v):value(v){}};
+void test<T,lifetime a>(T v,int&<a> anchor){ T<a> copy=v; }
+int main(){int n=1;int m=2;V v{n};test(v,m);return 0;}
+)",
+                    {{"test", rejected}});
+  failures += check("dead_unrelated", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T,lifetime a,lifetime b>(T<b> v,int&<a> anchor) { return; tag<T<a>>(); }
+int main(){int n=1;int m=2;V v{n};test(v,m);return 0;}
+)",
+                    {{"test", unsupported}});
+  failures += check("empty_local", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Box<T>{T value;Box(T v):value(v){}};
+void test<T>(T v){ T<static> copy=v; }
+int main(){test(1);return 0;}
+)",
+                    {{"test", accepted}});
+  failures += check("static_plain", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T>(T v) { tag<T<static>>(); }
+int main(){test(1);return 0;}
+)",
+                    {{"test", accepted}});
+  failures += check("static_ok", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Box<T>{T value;Box(T v):value(v){}};
+void test<T>(T<static> v){ tag<T<static>>(); }
+int main(){std::string_view v="ok";test(v);return 0;}
+)",
+                    {{"test", accepted}});
+  failures += check(
+      "static_named", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Box<T>{T value;Box(T v):value(v){}};
+void test<T,lifetime b>(T<b> v){ tag<T<static>>(); }
+int main(){int n=1;V v{n};test(v);return 0;}
+)",
+      {{"test",
+        accepted,
+        {},
+        std::set<std::pair<std::size_t, std::size_t>>{{1, staticSlotPosition}}},
+       {"main", rejected}});
+  failures += check(
+      "box_static", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Box<T>{T value;Box(T v):value(v){}};
+void test<T,lifetime b>(T<b> v){ auto box=Box<T,static>(v); }
+int main(){int n=1;V v{n};test(v);return 0;}
+)",
+      {{"test",
+        accepted,
+        {},
+        std::set<std::pair<std::size_t, std::size_t>>{{1, staticSlotPosition}}},
+       {"main", rejected}});
+  failures += check(
+      "static_borrowed", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T>(T v) { tag<T<static>>(); }
+int main(){int n=1;V v{n};test(v);return 0;}
+)",
+      {{"test",
+        accepted,
+        {},
+        std::set<std::pair<std::size_t, std::size_t>>{{0, staticSlotPosition}}},
+       {"main", rejected}});
+  failures += check(
+      "local_static", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T>(T v) { T<static> copy=v; }
+int main(){int n=1;V v{n};test(v);return 0;}
+)",
+      {{"test",
+        accepted,
+        {},
+        std::set<std::pair<std::size_t, std::size_t>>{{0, staticSlotPosition}}},
+       {"main", rejected}});
+  return failures;
+}
+
+GTI_UNIT_TEST(region_check_whole_type_bound_nested_suppliers) {
+  int failures = 0;
+  failures += check("multi_static", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Pair<L,R>{L first;R second;Pair(L x,R y):first(x),second(y){}};
+int permanent=7;
+void test<T>(T v){tag<T<static>>();}
+int main(){V x{permanent};V y{permanent};Pair<V,V> pair{x,y};test(pair);return 0;}
+)",
+                    {{"test",
+                      accepted,
+                      {},
+                      std::set<std::pair<std::size_t, std::size_t>>{
+                          {0, staticSlotPosition}, {1, staticSlotPosition}}},
+                     {"main", accepted}});
+  failures += check("multi_first", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Pair<L,R>{L first;R second;Pair(L x,R y):first(x),second(y){}};
+int permanent=7;
+void test<T>(T v){tag<T<static>>();}
+int main(){int local=1;V x{local};V y{permanent};Pair<V,V> pair{x,y};test(pair);return 0;}
+)",
+                    {{"test",
+                      accepted,
+                      {},
+                      std::set<std::pair<std::size_t, std::size_t>>{
+                          {0, staticSlotPosition}, {1, staticSlotPosition}}},
+                     {"main", rejected}});
+  failures += check("multi_second", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Pair<L,R>{L first;R second;Pair(L x,R y):first(x),second(y){}};
+int permanent=7;
+void test<T>(T v){tag<T<static>>();}
+int main(){int local=1;V x{permanent};V y{local};Pair<V,V> pair{x,y};test(pair);return 0;}
+)",
+                    {{"test",
+                      accepted,
+                      {},
+                      std::set<std::pair<std::size_t, std::size_t>>{
+                          {0, staticSlotPosition}, {1, staticSlotPosition}}},
+                     {"main", rejected}});
+  return failures;
 }
