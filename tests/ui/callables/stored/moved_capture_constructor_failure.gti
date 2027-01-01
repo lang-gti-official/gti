@@ -29,7 +29,7 @@ int keep<F>(F f) {
   return kept.run();
 }
 int main() {
-  mut std::optional<int> a{4};
+  std::optional<int> a{4};
   Noisy b{1};
   Noisy c{2};
   return keep([a = std::move(a), b = std::move(b), c = std::move(c)](int n) -> int { return n + a.value(); });
