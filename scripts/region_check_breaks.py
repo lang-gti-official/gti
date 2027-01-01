@@ -1541,6 +1541,8 @@ pair('the lifetime check has a store of verified programs', 'a stored expansion 
      'region_constants_from_no_saved_expansion')
 pair('a class that borrows only describes types', 'the arguments of every class can be open',
      'region_made_up_signature_of_an_open_type')
+pair('an object that is assigned over shows nothing', 'an object can have got anything when it ends',
+     'region_check_object_replaced_before_its_variable_ends')
 pair('a need that is new for such callables is no reason', 'a need that follows from two others is not asked',
      'region_made_up_need_that_follows_from_two')
 

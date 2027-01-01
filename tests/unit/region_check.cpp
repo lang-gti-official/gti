@@ -7426,6 +7426,92 @@ int checkEnds(std::string_view what, std::size_t count,
   return failures;
 }
 
+// The object ends while its variable goes on. Both that and the end of the
+// variable ask for its lifetimes, so each is enough alone.
+GTI_UNIT_TEST(region_check_object_replaced_before_its_variable_ends) {
+  return check("object replaced", R"(
+import std.memory;
+import std.optional;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Slot<lifetime z> {
+public:
+  mut std::string_view<z> text;
+  Slot(std::string_view<z> text) : text(text) {}
+};
+class Ref<T, lifetime z> {
+  T&<z> target;
+public:
+  Ref(T&<z> target) : target(target) {}
+};
+// `seen` can only exist while `a` outlives `z`, so the destructor may count on it.
+class Keeper<lifetime a, lifetime z> {
+  std::vector<Ref<std::string_view<a>, z>> seen;
+  std::shared_ptr<std::ref_cell<Slot<z>>> out;
+public:
+  mut std::string_view<a> text;
+  Keeper(std::shared_ptr<std::ref_cell<Slot<z>>> out, std::string_view<a> text)
+      : seen(std::vector<Ref<std::string_view<a>, z>>()), out(std::move(out)), text(text) {}
+  ~Keeper() { mut auto slot = this.out->borrow_mut(); (*slot).text = this.text; }
+};
+int reset() {
+  auto out = std::make_shared<std::ref_cell<Slot<_>>>(Slot("first"));
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    mut Keeper<_, _> keeper{out.clone(), "start"};
+    mut std::optional<Keeper<_, _>> maybe{std::move(keeper)};
+    (*maybe).text = local.view();
+    maybe.reset();
+  }
+  auto last = out->borrow();
+  return (*last).text.size() > 0 ? 0 : 1;
+}
+int assigned() {
+  auto out = std::make_shared<std::ref_cell<Slot<_>>>(Slot("first"));
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    mut Keeper<_, _> keeper{out.clone(), "start"};
+    keeper.text = local.view();
+    keeper = Keeper<_, _>(out.clone(), "again");
+  }
+  auto last = out->borrow();
+  return (*last).text.size() > 0 ? 0 : 1;
+}
+int resetLiteral() {
+  auto out = std::make_shared<std::ref_cell<Slot<_>>>(Slot("first"));
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    mut Keeper<_, _> keeper{out.clone(), "start"};
+    mut std::optional<Keeper<_, _>> maybe{std::move(keeper)};
+    (*maybe).text = "longer lived";
+    maybe.reset();
+  }
+  auto last = out->borrow();
+  return (*last).text.size() > 0 ? 0 : 1;
+}
+int assignedLiteral() {
+  auto out = std::make_shared<std::ref_cell<Slot<_>>>(Slot("first"));
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    mut Keeper<_, _> keeper{out.clone(), "start"};
+    keeper.text = "longer lived";
+    keeper = Keeper<_, _>(out.clone(), "again");
+  }
+  auto last = out->borrow();
+  return (*last).text.size() > 0 ? 0 : 1;
+}
+int main() { return 0; }
+)",
+               {{"reset", rejected, "the end of its value"},
+                {"assigned", rejected, "the end of its value"},
+                {"resetLiteral", accepted},
+                {"assignedLiteral", accepted}},
+               {}, {}, true);
+}
+
 GTI_UNIT_TEST(region_check_every_end_of_a_value_asks) {
   using M = MirInstructionKind;
   int failures = checkEnds<M>(
