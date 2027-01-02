@@ -3558,15 +3558,6 @@ struct CompleteBorrowQueries {
 [[nodiscard]] MirVerificationResult
 verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
                    std::size_t owner) {
-  std::unordered_map<HirBindingId, std::vector<MirLoanId>> bindingLoans;
-  for (const MirLoan &loan : body.loans)
-    for (const HirBindingId carrier : loan.carriers)
-      bindingLoans[carrier].push_back(loan.id);
-  struct Held {
-    MirPlaceId source = 0;
-    AccessMode access = AccessMode::ReadOnly;
-  };
-  std::optional<MirCarrierFlow> carried;
   for (const MirBlock &block : body.blocks) {
     if (!block.reachable)
       continue;
