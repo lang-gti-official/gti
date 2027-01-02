@@ -4350,7 +4350,30 @@ void Frontend::verifyLowering(
   // body, or a function without a borrow, is an internal error.
   const auto refuseUnjudged = [](MirBorrowCheck &check,
                                  const MirLoweringResult &made,
-                                 const MirProgram &refused) {
+                                 const MirProgram &refused,
+                                 const HirProgram &lowered) {
+    const auto holdsBorrow = [](const MirBody &body) {
+      return !body.loans.empty() ||
+             std::ranges::any_of(body.values, [](const MirValue &value) {
+               return value.info.type.kind == SemanticType::Reference ||
+                      value.info.traits.containsBorrowedState;
+             });
+    };
+    // A rule that compares bodies does not know a place in the source.
+    const auto place =
+        [&](const MirLoweringError &error) -> std::optional<SourceSpan> {
+      if (error.source)
+        return error.source;
+      if (error.body.kind == MirBodyKind::Function)
+        for (const auto &instance : lowered.functionInstances())
+          if (instance.id == error.body.owner && instance.source)
+            return tokenSpan(instance.source->name());
+      if (error.body.kind == MirBodyKind::Constructor)
+        for (const auto &instance : lowered.constructorInstances())
+          if (instance.id == error.body.owner && instance.source)
+            return tokenSpan(instance.source->name());
+      return std::nullopt;
+    };
     if (!check.diagnostics.empty())
       return;
     for (const auto address : enumerateMirBodyAddresses(refused))
@@ -4361,15 +4384,16 @@ void Frontend::verifyLowering(
         return;
     for (const MirLoweringError &error : made.errors) {
       const auto *body = lang::findMirBody(refused, error.body);
-      if (!body || body->loans.empty() || !error.source)
+      const auto at = place(error);
+      if (!body || !at || !holdsBorrow(*body))
         continue;
       Diagnostic diagnostic = makeDiagnostic(
-          DiagnosticId::RegionProofIncomplete, *error.source,
+          DiagnosticId::RegionProofIncomplete, *at,
           {"this function: the compiler has no form yet for a borrow in it (" +
            error.message + ")"});
       diagnostic.hints.emplace_back(
-          "This is a limit of the compiler, and the program may be right. Give "
-          "the borrowed value a variable of its own, or end its use earlier.");
+          "The compiler cannot tell whether the program is right. Give the "
+          "borrowed value a variable of its own, or end its use earlier.");
       check.diagnostics.push_back(std::move(diagnostic));
       return;
     }
@@ -4550,7 +4574,7 @@ void Frontend::verifyLowering(
         MirBorrowCheck check = mirBorrowDiagnostics(
             complete, complete.program, checked, result.sourceGraph);
         persistentStorageRejection(check, complete.program, checked);
-        refuseUnjudged(check, complete, complete.program);
+        refuseUnjudged(check, complete, complete.program, checked);
         const bool borrowRejection = !check.diagnostics.empty();
         // A body only this check lowers must not hide an internal failure.
         if (check.internal && check.diagnostics.empty())
@@ -4678,7 +4702,7 @@ void Frontend::verifyLowering(
     MirBorrowCheck check =
         mirBorrowDiagnostics(mir, result.mir, result.hir, result.sourceGraph);
     persistentStorageRejection(check, result.mir, result.hir);
-    refuseUnjudged(check, mir, result.mir);
+    refuseUnjudged(check, mir, result.mir, result.hir);
     // Another body's failure can follow from the one rejected here.
     if (!check.diagnostics.empty()) {
       result.semanticValid = false;
