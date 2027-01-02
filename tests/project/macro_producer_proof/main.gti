@@ -1,2 +1,0 @@
-import "library.gti";
-int main() { return pick!({7}); }

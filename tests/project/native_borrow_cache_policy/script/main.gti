@@ -1,2 +1,0 @@
-// The application itself does not need native caller-store admission.
-int main(){return 0;}

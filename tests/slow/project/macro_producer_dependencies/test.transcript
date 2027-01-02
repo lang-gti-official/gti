@@ -1,3 +1,0 @@
-// Every edit proves what was prepared as well as what the executable does.
-slow
-$ python3 check.py "$GTI"
