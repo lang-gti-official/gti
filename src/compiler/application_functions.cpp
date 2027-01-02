@@ -1,8 +1,10 @@
 #include "gti/application_functions.h"
+#include "gti/instance_requests.h"
 
 #include "gti/instance_identities.h"
 #include "gti/mir.h"
 #include "gti/semantic_model.h"
+#include "mir_body_answers.h"
 #include "mir_carrier_flow.h"
 #include "mir_kept_inputs.h"
 #include "mir_storage_effects.h"
@@ -11,6 +13,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
@@ -23,75 +27,7 @@ namespace lang {
 
 namespace {
 
-// Callers can hold a loan of one field or constant index while a callee
-// accesses its sibling. Root-only summaries suffice for conservative package
-// imports, but cannot prove that an omitted caller still passes verification.
 using StorageFacts = std::set<std::string>;
-std::optional<StorageFacts>
-storageFacts(const MirStorageSummary *storage,
-             const std::map<SymbolId, std::string> &names,
-             const SemanticModel &model, const SourceGraph &graph,
-             const PersistentInstanceIdentities *ids) {
-  StorageFacts rows;
-  if (storage && storage->conditionalEffects)
-    return std::nullopt;
-  const bool anyStorage = !storage || storage->unknown;
-  if (anyStorage)
-    rows.insert("may change any storage");
-  if (!storage)
-    return rows;
-  for (const auto &access : storage->accesses) {
-    const auto root = names.find(access.symbol);
-    if (root == names.end())
-      return std::nullopt;
-    if (anyStorage && !access.destructiveTransfer)
-      continue;
-    std::string key = access.access == AccessMode::Mutable ? "write " : "read ";
-    if (access.destructiveTransfer)
-      key += "take ";
-    const auto append = [&](const std::string &name) {
-      key += std::to_string(name.size()) + ":" + name;
-    };
-    append(root->second);
-    for (const auto &part : access.projections) {
-      key += "/" + std::to_string(static_cast<unsigned>(part.kind)) + ":";
-      switch (part.kind) {
-      case MirProjectionKind::Field: {
-        const auto *field = model.database().findSymbol(part.field);
-        const auto name = applicationStorage(model, graph, part.field);
-        if (!field || field->kind != SymbolKind::Field || name.empty() ||
-            field->qualifiedName.empty())
-          return std::nullopt;
-        append(name);
-        key += "@" + std::to_string(field->nameSpan.start);
-        break;
-      }
-      case MirProjectionKind::Base:
-        if (!ids || !part.selection || part.selection > ids->classes.size() ||
-            ids->classes[part.selection - 1].empty())
-          return std::nullopt;
-        append(ids->classes[part.selection - 1]);
-        break;
-      case MirProjectionKind::PackElement:
-        if (!part.constantIndex)
-          return std::nullopt;
-        key += std::to_string(*part.constantIndex);
-        break;
-      case MirProjectionKind::Index:
-      case MirProjectionKind::RawIndex:
-        // A dynamic index may overlap every element. SSA and selection
-        // numbers are local to the producing body.
-        key += part.constantIndex ? std::to_string(*part.constantIndex) : "*";
-        break;
-      case MirProjectionKind::Dereference:
-      case MirProjectionKind::RawDereference:
-        break;
-      }
-    }
-    rows.insert(std::move(key));
-  }
-  return rows;
-}
 
 std::string joined(const std::set<std::string> &rows) {
   std::string result;
@@ -191,25 +127,40 @@ std::string facts(const MirProgram &mir, const MirFunctionInstance &function,
 
 } // namespace
 
-bool namesCode(const SemanticType &type) {
-  return type.kind == SemanticType::Lambda ||
-         type.kind == SemanticType::FunctionItem || namesCode(type.arguments);
+static std::optional<CodeSources>
+codeOf(PackageInstanceKeys &keys,
+       std::initializer_list<const std::vector<SemanticType> *> lists) {
+  return keys.sourcesOf({lists.begin(), lists.size()});
 }
 
-bool namesCode(const std::vector<SemanticType> &types) {
-  return std::ranges::any_of(
-      types, [](const SemanticType &type) { return namesCode(type); });
+std::optional<CodeSources>
+applicationCode(PackageInstanceKeys &keys, const HirProgram &hir,
+                const HirFunctionInstance &function) {
+  static const std::vector<SemanticType> none;
+  return codeOf(keys,
+                {&function.typeArguments, &function.parameterTypes,
+                 function.owner
+                     ? &hir.classInstances()[*function.owner - 1].typeArguments
+                     : &none});
+}
+
+std::optional<CodeSources>
+applicationCode(PackageInstanceKeys &keys, const HirProgram &hir,
+                const HirConstructorInstance &constructor) {
+  return codeOf(keys,
+                {&constructor.typeArguments, &constructor.parameterTypes,
+                 &hir.classInstances()[constructor.owner - 1].typeArguments});
+}
+
+std::optional<CodeSources> applicationCode(PackageInstanceKeys &keys,
+                                           const HirClassInstance &type) {
+  return codeOf(keys, {&type.typeArguments});
 }
 
 std::string applicationContract(PackageInstanceKeys &keys,
-                                const HirProgram &hir,
                                 const HirFunctionInstance &function) {
   if (function.entryKind != ProgramEntryKind::None)
     return "entry";
-  if (namesCode(function.typeArguments) || namesCode(function.parameterTypes) ||
-      (function.owner &&
-       namesCode(hir.classInstances()[*function.owner - 1].typeArguments)))
-    return {};
   return keys.symbol(applicationScope, function.id);
 }
 
@@ -217,27 +168,269 @@ std::string applicationStorage(const SemanticModel &model,
                                const SourceGraph &graph, SymbolId id) {
   const auto *symbol = model.database().findSymbol(id);
   const auto *unit = symbol ? graph.findUnit(symbol->sourceUnit) : nullptr;
-  if (!unit || symbol->generated || symbol->expansion)
+  if (!unit || symbol->expansion)
     return {};
-  return unit->path.string() + ' ' +
-         (symbol->qualifiedName.empty() ? symbol->name : symbol->qualifiedName);
+  if (symbol->generated) {
+    const auto embedded = unit->embeddedStorage(symbol->name);
+    return embedded ? unit->path.string() + " embedded file " +
+                          std::to_string(*embedded)
+                    : std::string();
+  }
+  auto name =
+      unit->path.string() + ' ' +
+      (symbol->qualifiedName.empty() ? symbol->name : symbol->qualifiedName);
+  if (const auto function = model.staticOwner(id); !function.empty())
+    (name += " in ") += function;
+  return name;
 }
 
-std::map<std::string, SymbolId> applicationStorage(const SemanticModel &model,
-                                                   const SourceGraph &graph) {
-  std::map<std::string, SymbolId> result;
-  for (const auto &symbol : model.database().symbols()) {
-    if (symbol.kind != SymbolKind::GlobalVariable && !symbol.staticMember)
-      continue;
-    const auto [row, unique] =
-        result.emplace(applicationStorage(model, graph, symbol.id), symbol.id);
-    if (!unique)
-      row->second = 0;
+void ApplicationStorageNames::Names::add(std::string name, SymbolId id) {
+  if (name.empty())
+    return;
+  const auto [row, unique] = symbols.emplace(std::move(name), id);
+  if (unique) {
+    names.emplace(id, row->first);
+  } else {
+    names.erase(row->second);
+    row->second = 0;
   }
-  std::erase_if(result, [](const auto &row) {
-    return row.first.empty() || row.second == 0;
+}
+
+ApplicationStorageNames::ApplicationStorageNames(const SemanticModel &model,
+                                                 const SourceGraph &graph) {
+  // Blocks of one function can declare the same name. They come in order, also
+  // from the record of a function that an edited program omits.
+  std::map<std::string, std::size_t> repeated;
+  for (const auto &symbol : model.database().symbols()) {
+    const bool local = !model.staticOwner(symbol.id).empty();
+    if (symbol.kind == SymbolKind::GlobalVariable || symbol.staticMember ||
+        local) {
+      auto name = applicationStorage(model, graph, symbol.id);
+      if (local && !name.empty())
+        if (const auto count = ++repeated[name]; count > 1)
+          (name += '#') += std::to_string(count);
+      roots_.add(std::move(name), symbol.id);
+    } else if (symbol.kind == SymbolKind::Field &&
+               !symbol.qualifiedName.empty()) {
+      fields_.add(applicationStorage(model, graph, symbol.id), symbol.id);
+    }
+  }
+}
+
+std::optional<std::set<std::string>>
+ApplicationStorageNames::write(const MirStorageSummary *storage,
+                               const PersistentInstanceIdentities *ids) const {
+  std::set<std::string> rows;
+  if (storage && storage->conditionalEffects)
+    return std::nullopt;
+  const bool any = !storage || storage->unknown;
+  if (any)
+    rows.emplace(anyStorage);
+  if (!storage || storage->callsThroughPointer)
+    rows.emplace(pointerStorage);
+  if (!storage)
+    return rows;
+  for (const auto &access : storage->accesses) {
+    const auto root = roots_.names.find(access.symbol);
+    if (root == roots_.names.end())
+      return std::nullopt;
+    if (any && !access.destructiveTransfer)
+      continue;
+    std::string key = access.access == AccessMode::Mutable ? "write " : "read ";
+    if (access.destructiveTransfer)
+      key += "take ";
+    const auto append = [&](const std::string &name) {
+      key += std::to_string(name.size()) + ":" + name;
+    };
+    append(root->second);
+    for (const auto &part : access.projections) {
+      key += "/" + std::to_string(static_cast<unsigned>(part.kind)) + ":";
+      switch (part.kind) {
+      case MirProjectionKind::Field: {
+        const auto field = fields_.names.find(part.field);
+        if (field == fields_.names.end())
+          return std::nullopt;
+        append(field->second);
+        break;
+      }
+      case MirProjectionKind::Base:
+        if (!ids || !part.selection || part.selection > ids->classes.size() ||
+            ids->classes[part.selection - 1].empty())
+          return std::nullopt;
+        append(ids->classes[part.selection - 1]);
+        break;
+      case MirProjectionKind::PackElement:
+        if (!part.constantIndex)
+          return std::nullopt;
+        key += std::to_string(*part.constantIndex);
+        break;
+      case MirProjectionKind::Index:
+      case MirProjectionKind::RawIndex:
+        // A dynamic index may overlap every element. SSA and selection
+        // numbers are local to the producing body.
+        key += part.constantIndex ? std::to_string(*part.constantIndex) : "*";
+        break;
+      case MirProjectionKind::Dereference:
+      case MirProjectionKind::RawDereference:
+        break;
+      }
+    }
+    rows.insert(std::move(key));
+  }
+  if (!any)
+    for (const auto symbol : storage->initializes) {
+      const auto root = roots_.names.find(symbol);
+      if (root == roots_.names.end())
+        return std::nullopt;
+      rows.insert(std::string(initializes) +
+                  std::to_string(root->second.size()) + ":" + root->second);
+    }
+  // Two places that differ only in their dynamic index have one name here, and
+  // whoever writes a place may also read it.
+  std::erase_if(rows, [&](const std::string &row) {
+    return row.starts_with("read ") &&
+           rows.contains("write " +
+                         row.substr(std::string_view("read ").size()));
   });
+  return rows;
+}
+
+std::optional<std::vector<HirStorageAccess>>
+ApplicationStorageNames::read(const std::set<std::string> &rows) const {
+  std::vector<HirStorageAccess> result;
+  for (const auto &row : rows) {
+    auto &access = result.emplace_back();
+    if (row == anyStorage)
+      continue;
+    if (row == pointerStorage) {
+      access.throughPointer = true;
+      continue;
+    }
+    std::string_view rest = row;
+    const auto skip = [&](std::string_view word) {
+      const bool found = rest.starts_with(word);
+      if (found)
+        rest.remove_prefix(word.size());
+      return found;
+    };
+    const auto number = [&]() -> std::optional<std::uint64_t> {
+      std::uint64_t value = 0;
+      const auto [end, error] =
+          std::from_chars(rest.data(), rest.data() + rest.size(), value);
+      if (error != std::errc{})
+        return std::nullopt;
+      rest.remove_prefix(std::size_t(end - rest.data()));
+      return value;
+    };
+    // The symbol of the next name, or 0.
+    const auto named = [&](const Names &names) -> SymbolId {
+      const auto size = number();
+      if (!size || !skip(":") || *size > rest.size())
+        return 0;
+      const auto found = names.symbols.find(std::string(rest.substr(0, *size)));
+      rest.remove_prefix(*size);
+      return found == names.symbols.end() ? 0 : found->second;
+    };
+    access.initializer = skip(initializes);
+    access.access = access.initializer || skip("write ") ? AccessMode::Mutable
+                                                         : AccessMode::ReadOnly;
+    if (access.access == AccessMode::ReadOnly && !skip("read "))
+      return std::nullopt;
+    access.destructiveTransfer = skip("take ");
+    access.symbol = named(roots_);
+    if (access.symbol == 0)
+      return std::nullopt;
+    while (skip("/")) {
+      const auto kind = number();
+      if (!kind || !skip(":"))
+        return std::nullopt;
+      auto &part = access.parts.emplace_back(
+          HirStorageAccess::Part{static_cast<MirProjectionKind>(*kind)});
+      switch (part.kind) {
+      case MirProjectionKind::Field:
+        part.field = named(fields_);
+        if (part.field == 0)
+          return std::nullopt;
+        break;
+      case MirProjectionKind::PackElement:
+      case MirProjectionKind::Index:
+      case MirProjectionKind::RawIndex:
+        if (skip("*"))
+          break;
+        part.constantIndex = number();
+        if (!part.constantIndex)
+          return std::nullopt;
+        break;
+      case MirProjectionKind::Dereference:
+      case MirProjectionKind::RawDereference:
+        break;
+      case MirProjectionKind::Base: // It names a class instance of its build.
+      default:
+        return std::nullopt;
+      }
+    }
+    if (!rest.empty())
+      return std::nullopt;
+  }
   return result;
+}
+
+namespace {
+// A field written `std::string_view<static>` is named as static storage is.
+std::string staticsName(const SemanticModel &model, const SourceGraph &graph,
+                        const SymbolRecord &symbol) {
+  if (symbol.kind != SymbolKind::GlobalVariable &&
+      symbol.kind != SymbolKind::Field && !symbol.staticMember)
+    return {};
+  std::string name(1, mir_detail::staticsMark);
+  for (const unsigned char letter : applicationStorage(model, graph, symbol.id))
+    if (std::isalnum(letter) || letter == '/' || letter == '.' ||
+        letter == '_' || letter == '-') {
+      name += char(letter);
+    } else {
+      constexpr std::string_view digits = "0123456789abcdef";
+      (((name += '%') += digits[letter / 16]) += digits[letter % 16]);
+    }
+  return name.size() == 1 ? std::string() : name;
+}
+} // namespace
+
+std::optional<std::string> applicationRecord(const SemanticModel &model,
+                                             const SourceGraph &graph,
+                                             std::string_view record) {
+  return mir_detail::renameStatics(
+      record, mir_detail::symbolMark, [&](std::string_view id) -> std::string {
+        std::size_t symbol = 0;
+        std::from_chars(id.data(), id.data() + id.size(), symbol);
+        const auto *found = model.database().findSymbol(symbol);
+        return found ? staticsName(model, graph, *found) : std::string();
+      });
+}
+
+std::optional<std::string>
+ApplicationStatics::record(const SemanticModel &model, const SourceGraph &graph,
+                           std::string_view named) {
+  return mir_detail::renameStatics(
+      named, mir_detail::staticsMark,
+      [&](std::string_view name) -> std::string {
+        if (!symbols_) {
+          symbols_.emplace();
+          for (const auto &symbol : model.database().symbols()) {
+            const auto own = staticsName(model, graph, symbol);
+            if (own.empty())
+              continue;
+            // Without the mark, as `name` is.
+            if (const auto [row, unique] =
+                    symbols_->emplace(own.substr(1), symbol.id);
+                !unique)
+              row->second = 0;
+          }
+        }
+        const auto found = symbols_->find(std::string(name));
+        return found == symbols_->end() || found->second == 0
+                   ? std::string()
+                   : mir_detail::symbolMark + std::to_string(found->second);
+      });
 }
 
 bool validApplicationDemandGraph(const ApplicationDemandGraph &graph) {
@@ -263,7 +456,7 @@ bool validApplicationDemandGraph(const ApplicationDemandGraph &graph) {
   std::set<std::tuple<Root::Kind, std::string_view, std::size_t, std::size_t>>
       declarationRoots;
   std::set<std::string_view> paths;
-  bool sawModuleStorage = false;
+  bool sawModuleStorage = false, sawRequested = false;
   for (std::size_t i = 0; i < graph.roots.size(); ++i) {
     const auto &root = graph.roots[i];
     if (i == 0) {
@@ -276,6 +469,13 @@ bool validApplicationDemandGraph(const ApplicationDemandGraph &graph) {
       if (sawModuleStorage || root.phase != Phase::Executable || root.source)
         return false;
       sawModuleStorage = true;
+      continue;
+    }
+    if (root.kind == Root::Kind::Requested) {
+      if (sawModuleStorage || sawRequested || graph.complete ||
+          root.phase != Phase::Executable || root.source)
+        return false;
+      sawRequested = true;
       continue;
     }
     if (sawModuleStorage) {
@@ -323,8 +523,8 @@ bool validApplicationDemandGraph(const ApplicationDemandGraph &graph) {
           (node.kind != Kind::Function && node.kind != Kind::Constructor &&
            node.kind != Kind::Destructor))) ||
         (node.boundUnchangedApplicationBody &&
-         (graph.complete || node.kind != Kind::Function ||
-          !node.unresolvedOwner)))
+         (graph.complete || node.kind == Kind::Class ||
+          node.kind == Kind::Enum || !node.unresolvedOwner)))
       return false;
   }
   const auto vertexCount = graph.roots.size() + graph.nodes.size();
@@ -520,6 +720,15 @@ applicationDemandGraph(const SemanticModel &model, const HirProgram &hir,
                });
   markBodyless(Kind::Destructor, hir.destructorInstances(),
                [](const auto &) { return false; });
+  const auto lambdas = std::ranges::find(tables, Kind::Lambda, &Table::kind);
+  for (std::size_t i = 0; i < hir.lambdaInstances().size(); ++i)
+    if (const auto &row = hir.lambdaInstances()[i]; row.bodyOmitted) {
+      auto &node = graph.nodes[lambdas->offset - graph.roots.size() + i];
+      node.unresolvedOwner = true;
+      // Only this application's previous build supplies one.
+      node.boundUnchangedApplicationBody =
+          !trace.complete && hir.packageLambdas().contains(row.id);
+    }
 
   const auto markFixed = [&](Kind kind, const auto &rows,
                              const auto &bindings) {
@@ -546,23 +755,41 @@ applicationDemandGraph(const SemanticModel &model, const HirProgram &hir,
   // distinct from a foreign declaration or an unowned omitted body. The
   // matcher may retain its producer subtree only under an executable-phase
   // witness; this marker alone never admits reuse.
-  if (!trace.complete) {
-    const auto table = std::ranges::find(tables, Kind::Function, &Table::kind);
-    for (std::size_t i = 0; i < hir.functionInstances().size(); ++i) {
-      const auto &row = hir.functionInstances()[i];
-      const auto binding = hir.packageEntries().find(row.id);
-      if (!row.bodyOmitted || !row.source || !row.source->body() ||
-          binding == hir.packageEntries().end() || !binding->second.record ||
-          !binding->second.record->application)
+  const auto markBound = [&](Kind kind, const auto &rows,
+                             const auto &bindings) {
+    const auto table = std::ranges::find(tables, kind, &Table::kind);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      const auto &row = rows[i];
+      const auto binding = bindings.find(row.id);
+      if (!row.bodyOmitted || binding == bindings.end() ||
+          !binding->second.record || !binding->second.record->application)
+        continue;
+      auto &node = graph.nodes[table->offset - graph.roots.size() + i];
+      if (!row.source) {
+        // Its class wrote it, outside every function.
+        node.boundUnchangedApplicationBody = kind == Kind::Constructor;
+        continue;
+      }
+      if (!row.source->body())
         continue;
       const Token &name = row.source->name();
+      if (name.generated && name.expansion == 0 && kind == Kind::Constructor) {
+        node.boundUnchangedApplicationBody = true; // So did this one's.
+        continue;
+      }
       if (name.generated || name.expansion != 0 || name.source.text().empty() ||
           binding->second.record->edited.contains(
               {name.source.text(), name.position}))
         continue;
-      graph.nodes[table->offset - graph.roots.size() + i]
-          .boundUnchangedApplicationBody = true;
+      node.boundUnchangedApplicationBody = true;
     }
+  };
+  if (!trace.complete) {
+    markBound(Kind::Function, hir.functionInstances(), hir.packageEntries());
+    markBound(Kind::Constructor, hir.constructorInstances(),
+              hir.packageConstructors());
+    markBound(Kind::Destructor, hir.destructorInstances(),
+              hir.packageDestructors());
   }
 
   for (const auto &edge : trace.edges) {
@@ -577,339 +804,786 @@ applicationDemandGraph(const SemanticModel &model, const HirProgram &hir,
   return graph;
 }
 
-bool applicationDemandClosureMatches(
-    const ApplicationDemandGraph &producer,
-    const ApplicationDemandGraph &observed,
-    const std::set<std::pair<std::string, std::size_t>> &edited) {
+bool updateApplicationDemands(
+    ApplicationDemandGraph &graph, const ApplicationDemandGraph *edited,
+    const std::function<std::optional<SourceSpan>(const SourceSpan &)> &place) {
   using Graph = ApplicationDemandGraph;
   using Index = Graph::Index;
-  using Kind = Graph::Kind;
-  const auto reject = [](int reason) {
-    if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
-        trace && std::string_view(trace) == "1")
-      std::fprintf(stderr, "gti demand closure miss: %d\n", reason);
-    return false;
-  };
-  if (!producer.complete || observed.complete || edited.empty() ||
-      !validApplicationDemandGraph(producer) ||
-      !validApplicationDemandGraph(observed))
-    return reject(1);
-
-  struct Arc {
-    Index target;
-    Graph::Phase phase;
-  };
-  const auto adjacency = [](const Graph &graph) {
-    std::vector<std::vector<Arc>> rows(graph.roots.size() + graph.nodes.size());
-    for (const auto &edge : graph.edges)
-      rows[edge.from].push_back(
-          {static_cast<Index>(edge.to - graph.roots.size()), edge.phase});
-    return rows;
-  };
-  const auto oldEdges = adjacency(producer);
-  const auto newEdges = adjacency(observed);
-
-  // Use one index space for instances in both graphs. Equal persistent
-  // identities denote the same instance, even when the local IDs differ.
-  const auto oldCount = static_cast<Index>(producer.nodes.size());
-  // A bound body may retain its producer subtree only if it was already
-  // executable. A diagnostic-only body newly called from an edited function
-  // could otherwise carry class demands into the executable inventory.
-  std::vector<bool> oldExecutable(oldCount);
-  std::vector<Index> executablePending;
-  for (Index root = 0; root < producer.roots.size(); ++root)
-    if (producer.roots[root].phase == Graph::Phase::Executable)
-      for (const auto &edge : oldEdges[root])
-        if (edge.phase == Graph::Phase::Executable)
-          executablePending.push_back(edge.target);
-  while (!executablePending.empty()) {
-    const Index id = executablePending.back();
-    executablePending.pop_back();
-    if (oldExecutable[id])
-      continue;
-    oldExecutable[id] = true;
-    for (const auto &edge : oldEdges[producer.roots.size() + id])
-      if (edge.phase == Graph::Phase::Executable)
-        executablePending.push_back(edge.target);
-  }
-  std::unordered_map<std::string_view, Index> oldNames;
-  for (Index i = 0; i < oldCount; ++i)
-    oldNames.emplace(producer.nodes[i].identity, i);
-  std::vector<Index> currentIndex;
-  currentIndex.reserve(observed.nodes.size());
-  for (Index i = 0; i < observed.nodes.size(); ++i) {
-    const auto &node = observed.nodes[i];
-    const auto old = oldNames.find(node.identity);
-    if (old != oldNames.end() && producer.nodes[old->second].kind != node.kind)
-      return reject(2);
-    currentIndex.push_back(old == oldNames.end() ? oldCount + i : old->second);
-  }
-
-  using RootKey = std::tuple<HirDemandTrace::Root::Kind, std::string_view,
-                             std::size_t, std::size_t>;
-  const auto rootKey = [](const HirDemandTrace::Root &root) -> RootKey {
-    if (!root.source)
-      return {root.kind, {}, 0, 0};
-    return {root.kind, root.source->source, root.source->start,
-            root.source->end};
-  };
-  std::map<RootKey, Index> oldRoots;
-  for (Index root = 0; root < producer.roots.size(); ++root)
-    oldRoots.emplace(rootKey(producer.roots[root]), root);
-
-  // Everything below follows from which instances are reachable, and so from
-  // the set of demands rather than from how often each one was recorded.
-  const auto targets = [&](const std::vector<Arc> &arcs, bool current) {
-    std::vector<std::pair<Index, Graph::Phase>> normalized;
-    normalized.reserve(arcs.size());
-    for (const auto &arc : arcs)
-      normalized.emplace_back(current ? currentIndex[arc.target] : arc.target,
-                              arc.phase);
-    std::ranges::sort(normalized);
-    const auto repeated = std::ranges::unique(normalized);
-    normalized.erase(repeated.begin(), repeated.end());
-    return normalized;
-  };
-  // The overlay retains producer roots. Check every real root that the
-  // current lowering actually saw, including its direct demands.
-  // A missing diagnostic root may be omitted only under the caller's
-  // separate stable-root authorization. Without a source remap for an
-  // observed diagnostic declaration, require its original range.
-  for (Index root = 0; root < observed.roots.size(); ++root) {
-    const auto &row = observed.roots[root];
-    if (row.kind == HirDemandTrace::Root::Kind::EditedDeclaration)
-      continue;
-    const auto old = oldRoots.find(rootKey(row));
-    if (old == oldRoots.end() ||
-        producer.roots[old->second].phase != row.phase ||
-        targets(oldEdges[old->second], false) != targets(newEdges[root], true))
-      return reject(14);
-  }
-
-  std::set<std::pair<std::string, std::size_t>> matched;
-  std::vector<Index> editedFunctions;
-  for (Index root = 0; root < observed.roots.size(); ++root) {
-    const auto &row = observed.roots[root];
-    if (row.kind != HirDemandTrace::Root::Kind::EditedDeclaration)
-      continue;
-    if (!row.source)
-      return reject(3);
-    const auto &span = *row.source;
-    const auto owner = edited.lower_bound({span.source, span.start});
-    if (owner == edited.end() || owner->first != span.source ||
-        owner->second >= span.end || !matched.insert(*owner).second)
-      return reject(4);
-    const auto next = std::next(owner);
-    if (next != edited.end() && next->first == span.source &&
-        next->second < span.end)
-      return reject(5);
-
-    std::optional<Index> function;
-    for (const auto &edge : newEdges[root]) {
-      if (observed.nodes[edge.target].kind != Kind::Function)
-        continue;
-      if (function && *function != edge.target)
-        return reject(6);
-      function = edge.target;
-    }
-    if (!function || currentIndex[*function] >= oldCount ||
-        observed.nodes[*function].boundUnchangedApplicationBody)
-      return reject(7);
-    // A declaration seed can discover signature types directly. Require
-    // those demands to be linked to this function independently, so they
-    // survive dropping the artificial root without borrowing another
-    // edited root's reachability.
-    const auto &signature = newEdges[observed.roots.size() + *function];
-    for (const auto &edge : newEdges[root])
-      if (edge.target != *function &&
-          std::ranges::none_of(signature, [&](const auto &demand) {
-            return demand.target == edge.target;
-          }))
-        return reject(11);
-    editedFunctions.push_back(*function);
-  }
-  if (matched != edited)
-    return reject(8);
-
-  // The artificial edited roots establish which bodies were rechecked.
-  // They must not serve as witnesses for real executable reachability.
-  // Only the observed executable discovery phase fully processed this
-  // rechecked cone before diagnostics introduced unrelated type demands.
-  std::vector<std::optional<Index>> replacement(oldCount +
-                                                observed.nodes.size());
-  std::vector<bool> stoppedBound(oldCount + observed.nodes.size());
-  while (!editedFunctions.empty()) {
-    const auto current = editedFunctions.back();
-    editedFunctions.pop_back();
-    const auto id = currentIndex[current];
-    if (replacement[id] || stoppedBound[id])
-      continue;
-    const auto &node = observed.nodes[current];
-    if (node.boundUnchangedApplicationBody || node.fixedBody) {
-      if (id >= oldCount || !oldExecutable[id] ||
-          (producer.nodes[id].unresolvedOwner &&
-           !(node.fixedBody && producer.nodes[id].fixedBody)) ||
-          std::ranges::any_of(oldEdges[producer.roots.size() + id],
-                              [](const auto &edge) {
-                                return edge.phase != Graph::Phase::Executable;
-                              })) {
-        if (const char *debug = std::getenv("GTI_TRACE_HIR_DEMANDS");
-            debug && std::string_view(debug) == "1")
-          std::fprintf(stderr,
-                       "gti demand unsafe stop: kind=%u identity=%s known=%d "
-                       "executable=%d unresolved=%d fixed=%d\n",
-                       static_cast<unsigned>(node.kind), node.identity.c_str(),
-                       id < oldCount, id < oldCount && oldExecutable[id],
-                       id < oldCount && producer.nodes[id].unresolvedOwner,
-                       id < oldCount && producer.nodes[id].fixedBody);
-        return reject(16);
-      }
-      // No fresh body was lowered. Preserve the producer's executable
-      // dependencies; the unchanged-node check below still compares every
-      // signature demand that this partial lowering did observe.
-      stoppedBound[id] = true;
-      continue;
-    }
-    if (node.unresolvedOwner ||
-        (id < oldCount && producer.nodes[id].unresolvedOwner) ||
-        (node.kind == Kind::Enum && node.shape.empty())) {
-      if (const char *debug = std::getenv("GTI_TRACE_HIR_DEMANDS");
-          debug && std::string_view(debug) == "1")
-        std::fprintf(stderr,
-                     "gti demand unsafe node: kind=%u identity=%s "
-                     "current=%d producer=%d\n",
-                     static_cast<unsigned>(node.kind), node.identity.c_str(),
-                     node.unresolvedOwner,
-                     id < oldCount && producer.nodes[id].unresolvedOwner);
-      return reject(9);
-    }
-    replacement[id] = current;
-    for (const auto &edge : newEdges[observed.roots.size() + current]) {
-      if (edge.phase != Graph::Phase::Executable)
-        return reject(10);
-      editedFunctions.push_back(edge.target);
-    }
-  }
-
-  // Unchanged nodes use producer edges, but any demand freshly observed
-  // from one must agree with those edges. A partial lowering can omit old
-  // demands, not silently add new ones from outside the rechecked cone.
-  for (Index current = 0; current < observed.nodes.size(); ++current) {
-    const auto id = currentIndex[current];
-    if (replacement[id])
-      continue;
-    const auto &node = observed.nodes[current];
-    const bool known = id < oldCount;
-    const bool sameShape = known && producer.nodes[id].shape == node.shape;
-    const auto recorded = [&] {
-      const auto before = targets(oldEdges[producer.roots.size() + id], false);
-      // The diagnostic closure includes the executable one, and a partial
-      // program may reach an executable instance only for its diagnostics.
-      return std::ranges::all_of(
-          targets(newEdges[observed.roots.size() + current], true),
-          [&](const auto &demand) {
-            return std::ranges::binary_search(before, demand) ||
-                   (demand.second == Graph::Phase::Diagnostic &&
-                    std::ranges::binary_search(
-                        before,
-                        std::pair(demand.first, Graph::Phase::Executable)));
-          });
-    };
-    if (!sameShape || !recorded()) {
-      if (const char *debug = std::getenv("GTI_TRACE_HIR_DEMANDS");
-          debug && std::string_view(debug) == "1")
-        std::fprintf(stderr,
-                     "gti demand unexpected node: kind=%u identity=%s "
-                     "known=%d shape=%d\n",
-                     static_cast<unsigned>(node.kind), node.identity.c_str(),
-                     known, sameShape);
-      return reject(15);
-    }
-  }
-
-  using Shape = std::tuple<Kind, std::string_view, std::string_view>;
-  const auto shapes = [&](Graph::Phase phase, bool overlay) {
-    const auto inPhase = [&](Graph::Phase actual) {
-      return phase == Graph::Phase::Diagnostic || actual == phase;
-    };
+  using Phase = Graph::Phase;
+  using Arcs = std::vector<std::pair<Index, Phase>>;
+  const auto oldRoots = graph.roots.size();
+  std::vector<Arcs> roots(oldRoots), nodes(graph.nodes.size());
+  for (const auto &edge : graph.edges)
+    (edge.from < oldRoots ? roots[edge.from] : nodes[edge.from - oldRoots])
+        .emplace_back(static_cast<Index>(edge.to - oldRoots), edge.phase);
+  const auto reached = [&](const auto &follow) {
+    std::vector<bool> result(graph.nodes.size());
     std::vector<Index> pending;
-    for (Index root = 0; root < producer.roots.size(); ++root)
-      if (inPhase(producer.roots[root].phase))
-        for (const auto &edge : oldEdges[root])
-          if (inPhase(edge.phase))
-            pending.push_back(edge.target);
-
-    std::vector<bool> visited(replacement.size());
-    std::set<Shape> result;
+    for (std::size_t root = 0; root < roots.size(); ++root)
+      if (graph.roots[root].phase == Phase::Executable)
+        for (const auto &[target, phase] : roots[root])
+          if (phase == Phase::Executable)
+            pending.push_back(target);
     while (!pending.empty()) {
       const auto id = pending.back();
       pending.pop_back();
-      if (visited[id])
+      if (result[id])
         continue;
-      visited[id] = true;
-      const auto current = overlay ? replacement[id] : std::nullopt;
-      const auto &node =
-          current ? observed.nodes[*current] : producer.nodes[id];
-      // What a fixed body demands is unknown, so reaching another set of
-      // them could reach another set of types.
-      if (node.kind == Kind::Class || node.kind == Kind::Enum || node.fixedBody)
-        result.emplace(node.kind, node.identity, node.shape);
-      if (current) {
-        // Follow fresh edges in the phase of the real path that got here,
-        // not the artificial executable seed that caused rechecking.
-        for (const auto &edge : newEdges[observed.roots.size() + *current])
-          pending.push_back(currentIndex[edge.target]);
-      } else {
-        for (const auto &edge : oldEdges[producer.roots.size() + id])
-          if (inPhase(edge.phase))
-            pending.push_back(edge.target);
-      }
+      result[id] = true;
+      for (const auto &[target, phase] : nodes[id])
+        if (follow(id, phase))
+          pending.push_back(target);
     }
     return result;
   };
-  if (shapes(Graph::Phase::Executable, false) !=
-      shapes(Graph::Phase::Executable, true))
-    return reject(12);
-  if (shapes(Graph::Phase::Diagnostic, false) !=
-      shapes(Graph::Phase::Diagnostic, true))
-    return reject(13);
-  return true;
+  auto executable =
+      reached([](Index, Phase phase) { return phase == Phase::Executable; });
+
+  std::vector<bool> replaced(graph.nodes.size());
+  // The root of `edited` for each edited declaration.
+  std::map<Index, Index> declared;
+  std::vector<Arcs> editedArcs;
+  if (edited) {
+    std::unordered_map<std::string_view, Index> names;
+    for (Index i = 0; i < graph.nodes.size(); ++i)
+      names.emplace(graph.nodes[i].identity, i);
+    const auto newRoots = edited->roots.size();
+    std::vector<Index> ids(edited->nodes.size());
+    std::vector<Graph::Node> added;
+    for (Index i = 0; i < edited->nodes.size(); ++i) {
+      const auto &node = edited->nodes[i];
+      const auto known = names.find(node.identity);
+      ids[i] = known != names.end()
+                   ? known->second
+                   : static_cast<Index>(graph.nodes.size() + added.size());
+      if (known == names.end())
+        added.push_back(node);
+    }
+    // `names` refers to the old nodes.
+    names.clear();
+    graph.nodes.insert(graph.nodes.end(), added.begin(), added.end());
+    nodes.resize(graph.nodes.size());
+    replaced.resize(graph.nodes.size());
+    executable.resize(graph.nodes.size());
+    editedArcs.resize(newRoots);
+    std::vector<Arcs> arcs(edited->nodes.size());
+    std::vector<Index> pending;
+    for (const auto &edge : edited->edges) {
+      const auto target = static_cast<Index>(edge.to - newRoots);
+      if (edge.from >= newRoots) {
+        arcs[edge.from - newRoots].emplace_back(target, edge.phase);
+        continue;
+      }
+      const auto &root = edited->roots[edge.from];
+      if (root.kind == HirDemandTrace::Root::Kind::Requested)
+        pending.push_back(target);
+      if (root.kind != HirDemandTrace::Root::Kind::EditedDeclaration)
+        continue;
+      pending.push_back(target);
+      if (edited->nodes[target].kind == Graph::Kind::Function)
+        declared.emplace(ids[target], edge.from);
+      editedArcs[edge.from].emplace_back(ids[target], Phase::Diagnostic);
+    }
+    std::vector<bool> visited(edited->nodes.size());
+    while (!pending.empty()) {
+      const auto at = pending.back();
+      pending.pop_back();
+      if (visited[at])
+        continue;
+      visited[at] = true;
+      const auto &node = edited->nodes[at];
+      const auto id = ids[at];
+      // An edit of functions changes no class. The program that has only the
+      // edited ones may show less of what it demands.
+      const bool body = node.kind == Graph::Kind::Function ||
+                        node.kind == Graph::Kind::Constructor ||
+                        node.kind == Graph::Kind::Destructor ||
+                        node.kind == Graph::Kind::Lambda;
+      const bool known = id < executable.size() - added.size();
+      if (!body && known) {
+        for (const auto &[target, phase] : arcs[at])
+          pending.push_back(target);
+        continue;
+      }
+      if (node.boundUnchangedApplicationBody || node.fixedBody) {
+        // The last build had it, or there is nothing to know about it.
+        if (!known && !node.fixedBody)
+          return false;
+        continue;
+      }
+      replaced[id] = true;
+      graph.nodes[id] = node;
+      nodes[id].clear();
+      for (const auto &[target, phase] : arcs[at]) {
+        nodes[id].emplace_back(ids[target], phase);
+        pending.push_back(target);
+      }
+    }
+  }
+  for (auto &node : graph.nodes)
+    node.boundUnchangedApplicationBody = false;
+
+  std::vector<HirDemandTrace::Root> nowRoots;
+  std::vector<Arcs> nowArcs;
+  std::map<std::tuple<std::string, std::size_t, std::size_t>, std::size_t> at;
+  const auto declare = [&](const SourceSpan &source, const Arcs &arcs) {
+    if (arcs.empty())
+      return;
+    const auto [known, added] = at.try_emplace(
+        {source.source, source.start, source.end}, nowRoots.size());
+    if (added) {
+      nowRoots.push_back(
+          {HirDemandTrace::Root::Kind::Declaration, source, Phase::Diagnostic});
+      nowArcs.emplace_back();
+    }
+    auto &all = nowArcs[known->second];
+    for (const auto &arc : arcs)
+      if (std::ranges::find(all, arc) == all.end())
+        all.push_back(arc);
+  };
+  for (std::size_t root = 0; root < oldRoots; ++root) {
+    if (const auto &source = graph.roots[root].source) {
+      auto now = place(*source);
+      // An edit moves the end of a function that is a statement of its own.
+      if (!now)
+        for (const auto &[target, phase] : roots[root])
+          if (const auto found = declared.find(target); found != declared.end())
+            now = edited->roots[found->second].source;
+      if (now) // Otherwise it is gone.
+        declare(*now, roots[root]);
+      continue;
+    }
+    nowRoots.push_back(graph.roots[root]);
+    nowArcs.push_back(std::move(roots[root]));
+  }
+  if (edited)
+    for (std::size_t root = 0; root < editedArcs.size(); ++root)
+      if (const auto &source = edited->roots[root].source)
+        declare(*source, editedArcs[root]);
+  graph.roots = std::move(nowRoots);
+  roots = std::move(nowArcs);
+
+  // An edited body's demands are those of whatever it is reached for.
+  const auto now = reached([&](Index id, Phase phase) {
+    return phase == Phase::Executable || replaced[id] || !executable[id];
+  });
+  // Nothing demands what only the old bodies did.
+  constexpr auto gone = std::numeric_limits<Index>::max();
+  std::vector<Index> index(graph.nodes.size(), gone), pending;
+  for (const auto &arcs : roots)
+    for (const auto &[target, phase] : arcs)
+      pending.push_back(target);
+  while (!pending.empty()) {
+    const auto id = pending.back();
+    pending.pop_back();
+    if (index[id] != gone)
+      continue;
+    index[id] = 0;
+    for (const auto &[target, phase] : nodes[id])
+      pending.push_back(target);
+  }
+  std::vector<Graph::Node> kept;
+  for (Index id = 0; id < nodes.size(); ++id)
+    if (index[id] != gone) {
+      index[id] = static_cast<Index>(kept.size());
+      kept.push_back(std::move(graph.nodes[id]));
+    }
+  graph.nodes = std::move(kept);
+  graph.edges.clear();
+  const auto offset = static_cast<Index>(graph.roots.size());
+  for (Index root = 0; root < roots.size(); ++root)
+    for (const auto &[target, phase] : roots[root])
+      graph.edges.push_back({root, offset + index[target], phase});
+  for (Index id = 0; id < nodes.size(); ++id)
+    if (index[id] != gone)
+      for (const auto &[target, phase] : nodes[id])
+        graph.edges.push_back({offset + index[id], offset + index[target],
+                               !now[id] ? Phase::Diagnostic
+                               : executable[id] && !replaced[id]
+                                   ? phase
+                                   : Phase::Executable});
+  std::ranges::stable_sort(graph.edges, {}, &Graph::Edge::phase);
+  return validApplicationDemandGraph(graph);
 }
 
-bool ApplicationInventory::covers(const ApplicationInventory &edited) const {
-  // Omitted code must never encounter a new implementation. Conversely,
-  // an edited body cannot assume a view is borrow-free because an
-  // implementation which could carry a borrow disappeared behind a call.
+std::optional<ApplicationInventory::Changes>
+ApplicationInventory::worsen(const ApplicationInventory &edited) {
+  // A virtual call may do anything whatever implements it, and an override is
+  // checked against what it overrides. All that a check takes from the
+  // implementations of a view is whether one of them can hold a borrow, and
+  // what their cleanup does outside of them. What was checked for less stays
+  // true when an implementation is gone or does better.
+  Changes result;
+  const auto borrows = [](const ImplementationSet &rows) {
+    return std::ranges::any_of(
+        rows, [](const auto &row) { return !row.second.borrowFree; });
+  };
   for (const auto &[view, current] : edited.implementations) {
-    const auto before = implementations.find(view);
-    if (before == implementations.end())
-      return false;
-    for (const auto &[type, empty] : current) {
-      const auto found = before->second.find(type);
-      if (found == before->second.end() || found->second != empty)
-        return false;
+    const auto found = implementations.find(view);
+    if (found == implementations.end())
+      continue; // Omitted code has no use of a view that is new.
+    auto &known = found->second;
+    // An edited body cannot assume a view is borrow-free because an
+    // implementation which could carry a borrow disappeared behind a call.
+    for (const auto &[type, facts] : known)
+      if (!facts.borrowFree && !current.contains(type))
+        return std::nullopt;
+    const bool borrowed = borrows(known);
+    for (const auto &[type, facts] : current) {
+      auto &before =
+          known.try_emplace(type, ImplementationFacts{true, true, {}, {}})
+              .first->second;
+      if (before.borrowFree && !facts.borrowFree && !borrowed)
+        result.holds.insert(view);
+      if (before.privateCleanup && !facts.privateCleanup)
+        result.destroys.insert(view);
+      before.borrowFree &= facts.borrowFree;
+      before.privateCleanup &= facts.privateCleanup;
+      before.holds.insert(facts.holds.begin(), facts.holds.end());
+      before.destroys.insert(facts.destroys.begin(), facts.destroys.end());
     }
-    for (const auto &[type, empty] : before->second)
-      if (!empty && !current.contains(type))
-        return false;
+    // One more can leave the cleanup of the view as it was.
+    const auto is = edited.cleanups.find(view);
+    if (is == edited.cleanups.end()) {
+      if (cleanups.erase(view))
+        result.destroys.insert(view);
+    } else if (auto &was = cleanups[view]; was != is->second) {
+      was = is->second;
+      result.destroys.insert(view);
+    }
   }
-  return std::ranges::includes(pointerTargets, edited.pointerTargets);
+  // An implementation that the edited program omits may hold or destroy such a
+  // view itself.
+  const auto uses = [](const std::set<std::string> &views,
+                       const std::set<std::string> &changed) {
+    return std::ranges::any_of(
+        views, [&](const auto &view) { return changed.contains(view); });
+  };
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (auto &[view, known] : implementations) {
+      const bool borrowed = borrows(known);
+      // The next round finds what it does now, if anything asks.
+      if (!edited.implementations.contains(view) && cleanups.contains(view) &&
+          !result.destroys.contains(view) &&
+          std::ranges::any_of(known, [&](const auto &row) {
+            return uses(row.second.destroys, result.destroys);
+          }))
+        changed = result.destroys.insert(view).second;
+      for (auto &[type, facts] : known) {
+        const bool holds = facts.borrowFree && uses(facts.holds, result.holds);
+        const bool destroys =
+            facts.privateCleanup && uses(facts.destroys, result.destroys);
+        if (!holds && !destroys)
+          continue;
+        changed = result.omitted = true;
+        if (holds) {
+          facts.borrowFree = false;
+          if (!borrowed)
+            result.holds.insert(view);
+        }
+        if (destroys) {
+          facts.privateCleanup = false;
+          result.destroys.insert(view);
+        }
+      }
+    }
+  }
+  return result;
+}
+
+void ApplicationInventory::add(const ApplicationInventory &edited) {
+  for (const auto &[view, types] : edited.implementations) {
+    auto &known = implementations[view];
+    for (const auto &[type, facts] : types)
+      known.insert_or_assign(type, facts);
+    if (const auto found = edited.cleanups.find(view);
+        found != edited.cleanups.end())
+      cleanups.insert_or_assign(view, found->second);
+    else
+      cleanups.erase(view);
+  }
+}
+
+void ApplicationUseGraph::linkOverrides() {
+  std::map<std::pair<std::string, std::size_t>, std::vector<Index>> methods;
+  for (Index at = 0; at < rows.size(); ++at)
+    for (const auto &method : rows[at].overrides)
+      methods[method].push_back(at);
+  for (Index at = 0; at < rows.size(); ++at) {
+    auto &row = rows[at];
+    if (row.dispatches.empty())
+      continue;
+    for (const auto &method : row.dispatches)
+      if (const auto found = methods.find(method); found != methods.end())
+        row.uses.insert(row.uses.end(), found->second.begin(),
+                        found->second.end());
+    std::ranges::sort(row.uses);
+    const auto repeated = std::ranges::unique(row.uses);
+    row.uses.erase(repeated.begin(), repeated.end());
+    std::erase(row.uses, at);
+  }
+}
+
+static std::shared_ptr<const CheckedLambda>
+checkedLambda(const SemanticModel &model, const HirProgram &hir,
+              const HirLambda &lambda, InstanceRequestWriter &requests) {
+  const auto *info = lambda.source ? hir.lambdaCheck(lambda.id) : nullptr;
+  if (!info || info->type != lambda.type)
+    return nullptr;
+  CheckedLambda row{.written = *info->written,
+                    .capability = info->capability,
+                    .returnBorrowOrigin = info->returnBorrowOrigin,
+                    .returnBorrowParameter = info->returnBorrowParameter,
+                    .returnBorrowAccess = info->returnBorrowAccess,
+                    .capturedText = info->capturedText,
+                    .rawAccessFree = info->rawAccessFree,
+                    .requiresCThreadRuntime =
+                        info->keepsThreadLambda ||
+                        (info->kept && info->kept->requiresCThreadRuntime),
+                    .placed = !info->sites.empty() ||
+                              (info->kept && info->kept->placed),
+                    .asks = info->kept ? info->kept->asks : info->asks,
+                    .code = lambda.code};
+  if (lambda.source->infersReturnType()) {
+    row.result = requests.write({.returnType = info->returnType});
+    if (!row.result)
+      return nullptr;
+  }
+  for (const auto &type : openTypes(*info)) {
+    row.given.push_back(requests.write({.returnType = type}));
+    if (!row.given.back())
+      return nullptr;
+  }
+  if (const auto around = surroundings(info->type)) {
+    row.given.push_back(
+        requests.write({.types = around->types, .values = around->values}));
+    if (!row.given.back())
+      return nullptr;
+  }
+  // Only the function that it is written in can give it more signatures. Its
+  // syntax says what a pack is.
+  if (!info->async && !info->environmentType && !info->writesLifetimes &&
+      std::ranges::none_of(info->parameterTypes, [](const auto &type) {
+        return type.kind == SemanticType::TypePack;
+      })) {
+    std::vector<SemanticType> captures;
+    for (const auto &capture : info->captures) {
+      captures.push_back(capture.type);
+      row.modes.push_back(capture.mode);
+    }
+    row.inferred = info->inferredParameters;
+    row.classTypes = info->type.lambdaClassTypeArguments().size();
+    row.classValues = info->type.lambdaClassValueArguments().size();
+    row.call = requests.write({.types = std::move(captures),
+                               .returnType = info->returnType,
+                               .parameterTypes = info->parameterTypes});
+  }
+  for (const auto *callee : info->threadCallees)
+    if (const auto *function = model.findFunction(*callee))
+      row.requiresCThreadRuntime |= function->requiresCThreadRuntime;
+  return std::make_shared<const CheckedLambda>(std::move(row));
+}
+
+ApplicationUseGraph applicationUseGraph(const SemanticModel &model,
+                                        const HirProgram &hir,
+                                        const MirProgram &mir,
+                                        const Program &program,
+                                        const TargetInfo &target) {
+  using Body = std::pair<MirBodyKind, std::size_t>;
+  struct Uses {
+    std::set<Body> bodies;
+    std::set<FunctionId> dispatches;
+    std::set<Body> formed;
+    MirUsedViews views;
+    bool pointers = false;
+    bool destructors = false;
+    bool leavesOut = false;
+    std::set<std::string> unwritten;
+  };
+  std::map<Body, Uses> found;
+  std::map<HirLambdaId, Body> creators;
+  const auto creates = [&](MirBodyKind kind, std::size_t owner,
+                           const HirBody &body) {
+    for (const auto &value : body.values)
+      if (value.kind == HirValueKind::Lambda && value.lambdaTarget)
+        creators.emplace(*value.lambdaTarget, std::pair(kind, owner));
+  };
+  for (const auto &row : hir.functionInstances())
+    creates(MirBodyKind::Function, row.id, row.body);
+  for (const auto &row : hir.constructorInstances())
+    creates(MirBodyKind::Constructor, row.id, row.body);
+  for (const auto &row : hir.destructorInstances())
+    creates(MirBodyKind::Destructor, row.id, row.body);
+  for (const auto &row : hir.lambdaInstances())
+    creates(MirBodyKind::Lambda, row.id, row.body);
+  // A further specialization shares the closure of the first.
+  for (const auto &row : hir.lambdaInstances())
+    if (row.environment)
+      if (const auto creator = creators.find(*row.environment);
+          creator != creators.end())
+        creators.emplace(row.id, creator->second);
+
+  // What a virtual call may run, by the declaration it names or overrides.
+  const auto declarations = [](const MirFunctionInstance &method) {
+    std::set<FunctionId> roots(method.virtualRoots.begin(),
+                               method.virtualRoots.end());
+    roots.insert(method.declaration);
+    return roots;
+  };
+  std::set<SymbolId> storage;
+  for (const auto &step : mir.programInitializationPlan().steps)
+    storage.insert(step.symbol);
+  const auto written = [&](MirBodyAddress address) -> const HirBody * {
+    switch (address.kind) {
+    case MirBodyKind::Function:
+      return &hir.functionInstances()[address.owner - 1].body;
+    case MirBodyKind::Constructor:
+      return &hir.constructorInstances()[address.owner - 1].body;
+    case MirBodyKind::Destructor:
+      return &hir.destructorInstances()[address.owner - 1].body;
+    case MirBodyKind::Lambda:
+      return &hir.lambdaInstances()[address.owner - 1].body;
+    case MirBodyKind::FieldInitializers:
+      return &hir.classInstances()[address.owner - 1].fieldInitializers;
+    case MirBodyKind::StaticFieldInitializers:
+      return &hir.classInstances()[address.owner - 1].staticFieldInitializers;
+    case MirBodyKind::Module:
+      return &hir.module();
+    default:
+      return nullptr;
+    }
+  };
+  // A macro or other implicit call can depend on a callee whose name does not
+  // occur at the call in the original source.
+  const auto unwritten = [&](const HirBody &body,
+                             std::set<std::string> &names) {
+    for (const auto &value : body.values) {
+      const bool item = value.kind == HirValueKind::FunctionItem;
+      if ((!item && value.kind != HirValueKind::Call) || !value.functionTarget)
+        continue;
+      const auto &target = hir.functionInstances()[*value.functionTarget - 1];
+      if (!target.source)
+        continue;
+      if (const auto &name = value.writtenUse) {
+        if (name->lexeme == target.source->name().lexeme)
+          continue;
+        // A specialized call through a function-item parameter gets
+        // regenerated. Its item selection is a separate use above.
+        if (!item && name->functionItemParameter)
+          continue;
+      }
+      names.insert(target.source->name().lexeme);
+    }
+  };
+  MirCarrierAnalysis carriers(mir);
+  for (const auto address : enumerateMirBodyAddresses(mir)) {
+    const auto *body = findMirBody(mir, address);
+    if (!body)
+      continue;
+    auto &row = found[{address.kind, address.owner}];
+    carriers.usedViews(body->returnType, row.views);
+    for (const auto &place : body->places)
+      carriers.usedViews(place.type, row.views);
+    for (const auto &value : body->values)
+      carriers.usedViews(value.info.type, row.views);
+    const auto use = [&](MirBodyKind kind, const auto &owner) {
+      if (owner)
+        row.bodies.emplace(kind, std::size_t{*owner});
+    };
+    const auto destroys = [&](const MirDropType &type) {
+      carriers.usedViews(type, row.views);
+      const auto cleanup = carriers.cleanupRuns(type);
+      if (cleanup)
+        for (const auto id : cleanup->destructors)
+          row.bodies.emplace(MirBodyKind::Destructor, id);
+      row.destructors |= !cleanup || !cleanup->omitted.empty();
+      for (const auto id : mirDropDestructorTargets(type))
+        row.bodies.emplace(MirBodyKind::Destructor, id);
+    };
+    for (const auto &drop : body->dropObligations)
+      destroys(drop.dropType);
+    for (const auto &block : body->blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone)
+          continue;
+        use(MirBodyKind::Function, instruction.functionTarget);
+        use(MirBodyKind::Function, instruction.functionPointerFunctionTarget);
+        use(MirBodyKind::Lambda, instruction.functionPointerLambdaTarget);
+        if (const auto target = instruction.functionPointerFunctionTarget)
+          row.formed.emplace(MirBodyKind::Function, *target);
+        if (const auto target = instruction.functionPointerLambdaTarget)
+          row.formed.emplace(MirBodyKind::Lambda, *target);
+        use(MirBodyKind::Lambda, instruction.lambdaTarget);
+        use(MirBodyKind::Constructor, instruction.constructorTarget);
+        if (instruction.bodyTarget)
+          row.bodies.emplace(instruction.bodyTarget->kind,
+                             instruction.bodyTarget->owner);
+        if (instruction.nativeCallbackAdapter)
+          if (const auto *adapter = mir.findNativeCallbackAdapter(
+                  *instruction.nativeCallbackAdapter))
+            row.bodies.emplace(MirBodyKind::Function, adapter->target);
+        const auto starts = [&](MirThreadTaskAdapterId id) {
+          if (const auto *task = mir.findThreadTaskAdapter(id)) {
+            use(MirBodyKind::Function, task->functionTarget);
+            use(MirBodyKind::Lambda, task->lambdaTarget);
+          }
+        };
+        if (instruction.threadTaskAdapter)
+          starts(*instruction.threadTaskAdapter);
+        for (const auto &task : instruction.scopedThreadTasks)
+          starts(task.adapter);
+        for (const auto *cleanup :
+             {&instruction.replacementCleanup, &instruction.elementCleanup})
+          if (*cleanup)
+            destroys(**cleanup);
+        row.pointers |=
+            instruction.intrinsic == IntrinsicKind::FunctionPointerInvoke;
+        if (instruction.kind != MirInstructionKind::Call ||
+            instruction.dispatch == CallDispatch::Static ||
+            !instruction.functionTarget)
+          continue;
+        const auto *method =
+            mir.findFunctionInstance(*instruction.functionTarget);
+        if (!method)
+          continue;
+        row.dispatches.merge(declarations(*method));
+      }
+    const auto *source = written(address);
+    // The functions that run a test suite are generated again anyway.
+    const auto *function =
+        address.kind == MirBodyKind::Function
+            ? hir.functionInstances()[address.owner - 1].source
+            : nullptr;
+    if (source && (!function || (!function->generatedTestEntry() &&
+                                 function->generatedTestCaseName().empty())))
+      unwritten(*source, row.unwritten);
+    if (address.kind == MirBodyKind::ThreadLocalInitializer)
+      for (const auto &each : hir.threadLocalStorage())
+        unwritten(each.initializer, row.unwritten);
+    if (source && address.kind != MirBodyKind::Module &&
+        address.kind != MirBodyKind::FieldInitializers &&
+        address.kind != MirBodyKind::StaticFieldInitializers) {
+      std::set<SymbolId> named;
+      for (const auto &place : body->places)
+        named.insert(place.symbol);
+      row.leavesOut = std::ranges::any_of(source->values, [&](const auto &use) {
+        const auto left = [&](MirBodyKind kind, const auto &target) {
+          return target && !row.bodies.contains({kind, std::size_t{*target}});
+        };
+        const bool result =
+            !use.constant && !use.programConstantSubstitution &&
+            (left(MirBodyKind::Function, use.functionTarget) ||
+             left(MirBodyKind::Constructor, use.constructorTarget) ||
+             (storage.contains(use.symbol) && !named.contains(use.symbol)));
+        return result;
+      });
+    }
+    row.bodies.erase({address.kind, address.owner});
+  }
+
+  const auto ids = persistentInstanceIdentities(model, hir);
+  ApplicationUseGraph result;
+  const DeclarationNames names(model, program, target);
+  std::map<LambdaId, std::vector<const HirLambda *>> closures;
+  for (const auto &lambda : hir.lambdaInstances())
+    closures[lambda.declaration].push_back(&lambda);
+  InstanceRequestWriter requests(
+      result.requests, names, [&](const SemanticType &type) {
+        const HirLambda *match = nullptr;
+        for (const auto *lambda : closures[type.lambdaId])
+          if (lambda->type == type) {
+            if (match)
+              return std::string();
+            match = lambda;
+          }
+        return match ? ids.lambdas[match->id - 1] : std::string();
+      });
+  const auto ownerOf = [&](std::optional<HirClassInstanceId> owner) {
+    return owner && *owner ? hir.classInstances()[*owner - 1].type
+                           : SemanticType(SemanticType::Unknown);
+  };
+  // By shape, as an inventory names them. A program with a view that has no
+  // shape has no inventory.
+  const auto shapes = applicationClassShapes(model, hir);
+  const auto shape = [&](HirClassInstanceId view) {
+    return view && view <= shapes.size() ? shapes[view - 1] : std::string();
+  };
+  std::map<std::string, ApplicationUseGraph::Index> views;
+  for (const auto &[body, uses] : found)
+    for (const auto *used : {&uses.views.holds, &uses.views.destroys})
+      for (const auto view : *used)
+        views.emplace(shape(view), 0);
+  std::map<std::string, MirViewCleanup> cleanups;
+  for (const auto &view : mir.classInstances())
+    if (const auto name = shape(view.id);
+        (view.abstract || view.polymorphic) && !name.empty()) {
+      auto cleanup = carriers.viewCleanup(view.id);
+      if (!cleanup.known)
+        continue;
+      views.emplace(name, 0);
+      for (const auto nested : cleanup.views)
+        views.emplace(shape(nested), 0);
+      cleanups.emplace(name, std::move(cleanup));
+    }
+  for (auto &[name, at] : views) {
+    at = static_cast<ApplicationUseGraph::Index>(result.views.size());
+    result.views.push_back(name);
+  }
+  std::map<Body, ApplicationUseGraph::Index> index;
+  for (const auto &[body, uses] : found) {
+    index.emplace(body, result.rows.size());
+    auto &row = result.rows.emplace_back();
+    const auto [kind, owner] = body;
+    row.name.first = unsigned(kind);
+    row.pointers = uses.pointers;
+    row.destructors = uses.destructors;
+    row.leavesOut = uses.leavesOut;
+    row.unwritten = uses.unwritten;
+    if (const auto *code = findMirBody(mir, {.kind = kind, .owner = owner}))
+      row.async = code->async;
+    for (const auto view : uses.views.holds)
+      row.holds.push_back(views.at(shape(view)));
+    for (const auto view : uses.views.destroys)
+      row.destroys.push_back(views.at(shape(view)));
+    std::ranges::sort(row.holds);
+    std::ranges::sort(row.destroys);
+    const auto declared = [&](const std::set<FunctionId> &methods) {
+      std::set<std::pair<std::string, std::size_t>> places;
+      for (const auto method : methods)
+        if (const auto *info = model.findFunction(method);
+            info && info->declaration)
+          places.emplace(std::string(info->declaration->name().source.text()),
+                         info->declaration->name().position);
+      return places;
+    };
+    row.dispatches = declared(uses.dispatches);
+    if (kind == MirBodyKind::Function)
+      if (const auto *method = mir.findFunctionInstance(owner);
+          method && method->owner &&
+          (method->virtualMethod || method->overrideMethod))
+        row.overrides = declared(declarations(*method));
+    const auto named = [&](const std::vector<std::string> &names) {
+      if (owner && owner <= names.size())
+        row.name.second = names[owner - 1];
+    };
+    const auto placed = [&](const auto *source) {
+      // One that the compiler makes is nowhere in the source.
+      if (source && !source->name().generated)
+        row.place = {std::string(source->name().source.text()),
+                     source->name().position};
+    };
+    const auto generic = [&](std::optional<HirClassInstanceId> type) {
+      if (!type || !*type)
+        return false;
+      const auto &of = hir.classInstances()[*type - 1];
+      return !of.typeArguments.empty() || !of.valueArguments.empty();
+    };
+    switch (kind) {
+    case MirBodyKind::Function: {
+      const auto &function = hir.functionInstances()[owner - 1];
+      named(ids.functions);
+      placed(function.source);
+      row.instance = !function.typeArguments.empty() ||
+                     !function.valueArguments.empty() ||
+                     generic(function.owner);
+      row.request = requests.write({.source = function.source,
+                                    .owner = ownerOf(function.owner),
+                                    .types = function.typeArguments,
+                                    .values = function.valueArguments,
+                                    .returnType = function.returnType,
+                                    .parameterTypes = function.parameterTypes});
+      break;
+    }
+    case MirBodyKind::Constructor: {
+      const auto &constructor = hir.constructorInstances()[owner - 1];
+      named(ids.constructors);
+      placed(constructor.source);
+      row.instance = !constructor.typeArguments.empty() ||
+                     !constructor.valueArguments.empty() ||
+                     generic(constructor.owner);
+      row.request =
+          requests.write({.source = constructor.source,
+                          .owner = ownerOf(constructor.owner),
+                          .types = constructor.typeArguments,
+                          .values = constructor.valueArguments,
+                          .parameterTypes = constructor.parameterTypes,
+                          .borrowOrigin = constructor.borrowOrigin,
+                          .borrowParameter = constructor.borrowParameter,
+                          .borrowAccess = constructor.borrowAccess,
+                          .borrowParameters = constructor.borrowParameters});
+      break;
+    }
+    case MirBodyKind::Destructor: {
+      const auto &destructor = hir.destructorInstances()[owner - 1];
+      named(ids.destructors);
+      placed(destructor.source);
+      row.instance = generic(destructor.owner);
+      row.request = requests.write(
+          {.source = destructor.source, .owner = ownerOf(destructor.owner)});
+      break;
+    }
+    case MirBodyKind::Lambda:
+      named(ids.lambdas);
+      std::tie(row.order, row.number) = ids.lambdaNumbers[owner - 1];
+      row.code = hir.lambdaInstances()[owner - 1].code;
+      row.checked =
+          checkedLambda(model, hir, hir.lambdaInstances()[owner - 1], requests);
+      break;
+    case MirBodyKind::FieldInitializers:
+    case MirBodyKind::StaticFieldInitializers:
+      named(ids.classes);
+      break;
+    default:
+      break;
+    }
+  }
+  for (const auto &[body, uses] : found) {
+    auto &row = result.rows[index.at(body)];
+    if (body.first == MirBodyKind::Lambda)
+      if (const auto creator = creators.find(body.second);
+          creator != creators.end())
+        if (const auto at = index.find(creator->second); at != index.end())
+          row.creator = at->second;
+    for (const auto &used : uses.bodies)
+      if (const auto at = index.find(used); at != index.end())
+        row.uses.push_back(at->second);
+    for (const auto &target : uses.formed)
+      if (const auto at = index.find(target); at != index.end())
+        row.formed.push_back(at->second);
+  }
+  for (const auto &[name, cleanup] : cleanups) {
+    auto &row = result.cleanups[views.at(name)];
+    row.isPrivate = cleanup.isPrivate;
+    for (const auto id : cleanup.destructors)
+      if (const auto at = index.find({MirBodyKind::Destructor, id});
+          at != index.end())
+        row.destructors.insert(at->second);
+    for (const auto view : cleanup.views)
+      row.views.insert(views.at(shape(view)));
+  }
+  result.linkOverrides();
+  return result;
+}
+
+std::set<HirLambdaId> regivenLambdas(const MirProgram &mir) {
+  std::set<HirLambdaId> result;
+  for (const auto &lambda : mir.lambdaInstances())
+    if (lambda.definitionKind != MirDefinitionKind::Source &&
+        !mir_detail::sameGivenCaptures(mir, lambda))
+      result.insert(lambda.id);
+  return result;
 }
 
 static std::string relationFacts(const RegionRelations &relations) {
   return "\nrelations " + encodeRegionRelations(relations) + "\n";
 }
 
-static std::string relationFacts(const MirProgram &mir, MirBodyAddress body) {
-  const auto *row = mir.regionRelations(body);
-  return relationFacts(row ? *row : RegionRelations{});
-}
-
 ApplicationBodies applicationBodies(
     const SemanticModel &model, const SourceGraph &graph, const HirProgram &hir,
     const MirProgram &mir, const ApplicationBodyIds *only,
     const PersistentInstanceIdentities *ids, InventoryProof proof) {
-  PackageInstanceKeys keys(model, hir);
+  PackageInstanceKeys keys(model, hir, true);
   // An edit reads whether the inventory is required only for its own bodies.
   std::vector<MirBodyAddress> wanted;
   if (only) {
@@ -926,12 +1600,16 @@ ApplicationBodies applicationBodies(
   for (const auto &symbol : model.database().symbols())
     if (symbol.generated && symbol.name.starts_with("$embed_bytes:"))
       embedded.insert(symbol.id);
-  for (auto *rows :
-       {&summaries.functions, &summaries.constructors, &summaries.destructors})
-    for (auto &row : *rows)
-      std::erase_if(row.accesses, [&](const auto &access) {
-        return embedded.contains(access.symbol);
-      });
+  const auto forget = [&](MirStorageSummary &row) {
+    std::erase_if(row.accesses, [&](const auto &access) {
+      return embedded.contains(access.symbol);
+    });
+  };
+  for (auto *rows : {&summaries.functions, &summaries.constructors,
+                     &summaries.destructors, &summaries.lambdas})
+    std::ranges::for_each(*rows, forget);
+  for (auto &[symbol, row] : summaries.threadLocals)
+    forget(row);
   MirCarrierAnalysis carriers(mir);
   std::map<const MirBody *, MirCarrierFlow> flows;
   mir_detail::KeptInputs kept(
@@ -942,52 +1620,35 @@ ApplicationBodies applicationBodies(
         return flow->second;
       });
   ApplicationBodies result;
-  if (summaries.storageFreePointerClosure)
-    for (const auto address : *summaries.storageFreePointerClosure)
-      result.storageFreePointerClosure.emplace_back(address.kind,
-                                                    address.owner);
-  for (const auto address : summaries.storageFreeBodies)
-    result.storageFreeBodies.emplace(address.kind, address.owner);
-  // Only a verified application with an inventory-dependent entry can
-  // supply these conditional contracts. Never export them to a package.
-  if (ids &&
-      (only || std::ranges::any_of(hir.functionInstances(), [&](const auto &f) {
-         return f.entryKind != ProgramEntryKind::None &&
-                f.id <= summaries.functions.size() &&
-                summaries.functions[f.id - 1].requiresClassInventory;
-       }))) {
-    result.inventory =
-        applicationInventory(model, graph, hir, mir, *ids, proof);
-    // A generic adapter may keep its identity across a nested call edit.
-    // ApplicationRecords compares its exact storage facts below the inventory
-    // check. An unknown target summary cannot establish that proof.
-    if (only && result.inventory && !result.inventory->pointerTargets.empty()) {
-      for (const auto &lambda : hir.lambdaInstances()) {
-        if (!result.inventory->pointerTargets.contains(
-                ids->lambdas.at(lambda.id - 1)))
-          continue;
-        if (lambda.id > summaries.lambdas.size() ||
-            summaries.lambdas[lambda.id - 1].unknown) {
-          result.inventory.reset();
-          break;
-        }
-      }
-    }
-  }
-  const auto *entry = graph.findUnit(graph.entryUnit());
-  std::map<SymbolId, std::string> names;
-  for (const auto &[name, id] : applicationStorage(model, graph))
-    names.emplace(id, name);
+  const auto recordOf = [&](auto &&...body) {
+    const auto record = mir_detail::bodyRecord(body..., carriers, kept);
+    return record ? applicationRecord(model, graph, *record) : std::nullopt;
+  };
+  // Contracts that depend on the inventory are never exported to a package.
+  if (ids)
+    result.inventory = applicationInventory(model, hir, mir, proof, &kept);
+  const ApplicationStorageNames names(model, graph);
   // Nothing if it uses storage that has no name.
   const auto summary = [&](const std::vector<MirStorageSummary> &rows,
                            std::size_t id)
       -> std::pair<const MirStorageSummary *, std::optional<StorageFacts>> {
     const auto *row = id <= rows.size() ? &rows[id - 1] : nullptr;
-    if (row && row->requiresClassInventory &&
-        (!result.inventory || &rows != &summaries.functions))
+    if (row && row->requiresClassInventory && !result.inventory)
       return {row, std::nullopt};
-    return {row, storageFacts(row, names, model, graph, ids)};
+    return {row, names.write(row, ids)};
   };
+  const auto isText = [](SemanticType::Kind kind) {
+    return kind == SemanticType::StringView || kind == SemanticType::CString;
+  };
+  for (const auto &step : mir.programInitializationPlan().steps)
+    if (const auto *symbol = model.database().findSymbol(step.symbol))
+      result.statics[step.symbol].text = isText(symbol->type.kind);
+  for (const auto &storage : mir.threadLocalStorage())
+    if (const auto row = summaries.threadLocals.find(storage.symbol);
+        row != summaries.threadLocals.end())
+      if (auto uses = names.write(&row->second, ids))
+        result.statics[storage.symbol] = {.text = isText(storage.type.kind),
+                                          .initializer = *std::move(uses)};
   std::map<std::string, HirFunctionInstanceId> named;
   for (const auto &f : hir.functionInstances()) {
     const auto *function = mir.findFunctionInstance(f.id);
@@ -995,7 +1656,7 @@ ApplicationBodies applicationBodies(
         (only && !only->functions.contains(f.id)))
       continue;
     auto [storage, known] = summary(summaries.functions, f.id);
-    auto contract = applicationContract(keys, hir, f);
+    auto contract = applicationContract(keys, f);
     if (storage && storage->requiresClassInventory && !result.inventory)
       continue;
     const auto *relations = mir.regionRelations({MirBodyKind::Function, f.id});
@@ -1006,76 +1667,162 @@ ApplicationBodies applicationBodies(
         row.relations = *relations;
       row.mayRaiseDefinedFailure = function->mayRaiseDefinedFailure;
       row.contract = std::move(contract);
+      if (known)
+        row.storage = *std::move(known);
+      else
+        row.storage.emplace(ApplicationStorageNames::anyStorage);
       continue;
     }
     if (!known)
       continue;
     auto &row = result.functions[f.id];
+    row.storage = *known;
+    if (contract.empty()) {
+      row.refusal = keys.refusal();
+    } else if (auto code = applicationCode(keys, hir, f)) {
+      row.code = std::move(*code);
+    } else {
+      contract.clear();
+      row.refusal = "code that its types name has no written place";
+    }
     row.mayRaiseDefinedFailure = function->mayRaiseDefinedFailure;
     const auto effects = carriers.retainingStores(f.id);
     if (relations)
       row.relations = *relations;
+    for (const auto &parameter : function->callableParameters) {
+      const auto index = parameter.parameterIndex;
+      const bool once = mir_detail::callsParameterOnce(mir, f.id, index);
+      if (once)
+        row.once.insert(index);
+      std::string fact = "calls " + std::to_string(index);
+      fact += parameter.boundary == CallableBoundary::Confined ? " confined"
+                                                               : " owned";
+      fact += parameter.access == AccessMode::Mutable ? " mutable" : "";
+      fact += once ? " once" : "";
+      if (const auto &transport = parameter.ownedTransport) {
+        const auto *field = model.database().findSymbol(transport->field);
+        fact += " to " + std::to_string(unsigned(transport->kind)) + " " +
+                (field ? field->qualifiedName : std::string());
+      }
+      known->insert(std::move(fact));
+    }
+    auto record = recordOf(mir, *function);
+    if (record) {
+      known->insert("does " + *record);
+      if (function->mayRaiseDefinedFailure)
+        known->insert("raises");
+    }
     row.facts =
-        facts(mir, *function, effects,
-              effects.complete ? std::nullopt : carriers.functionTargets(f.id),
-              effects.complete ? std::vector<std::size_t>{}
-                               : carriers.unkeptParameters(f.id),
-              kept, std::move(*known)) +
+        (record ? joined(*known)
+                : facts(mir, *function, effects,
+                        effects.complete ? std::nullopt
+                                         : carriers.functionTargets(f.id),
+                        effects.complete ? std::vector<std::size_t>{}
+                                         : carriers.unkeptParameters(f.id),
+                        kept, std::move(*known))) +
         relationFacts(row.relations);
-    // Keep conditional application functions visible when reached. An
-    // immutable dependency may be bound only with the ordinary complete
-    // storage and retention proofs as well as the inventory check.
-    const auto *unit = graph.findUnit(f.sourceUnit);
-    if (contract.empty() || !storage || storage->unknown ||
-        (storage->requiresClassInventory &&
-         (!unit || !entry ||
-          (unit->role == SourceUnitRole::Application &&
-           unit->packageIdentity == entry->packageIdentity))) ||
-        std::ranges::any_of(storage->accesses, [](const auto &access) {
-          return access.destructiveTransfer;
-        }))
+    // One that depends on the class inventory is bound only while an edit's
+    // inventory is proved to be within the recorded one.
+    if (contract.empty() || !storage) {
+      if (!contract.empty())
+        row.refusal = "the globals it uses are not known";
       continue;
-    auto retention = kept.packageRecord(*function, effects);
-    // A caller inspects the body of a function that copies what an argument
-    // holds or reads values that an owner holds.
-    if (!retention || mir_detail::copiedReferenceParameter(*function) ||
-        std::ranges::any_of(function->body.loans, [&](const auto &loan) {
-          return loan.entry &&
-                 mir_detail::ownedContentEntry(function->body, loan, &mir);
-        }))
+    }
+    if (!record) {
+      row.refusal = "it stores a borrow that has no name for its callers";
       continue;
-    for (const auto &access : storage->accesses)
-      row.storage[names.at(access.symbol)] |=
-          access.access == AccessMode::Mutable;
-    row.retention = *retention;
+    }
+    row.retention = *std::move(record);
     if (const auto [other, unique] = named.emplace(contract, f.id); !unique) {
       result.functions[other->second].contract.clear();
+      result.functions[other->second].refusal = row.refusal =
+          "another function has the same contract";
       continue;
     }
     row.contract = std::move(contract);
   }
+  std::map<std::string, ApplicationLifecycle *> lifecycles;
+  const auto offer = [&](ApplicationLifecycle &row,
+                         const MirStorageSummary *storage, StorageFacts uses,
+                         std::optional<CodeSources> code,
+                         std::string contract) {
+    row.storage = std::move(uses);
+    if (!storage) {
+      row.refusal = "the globals it uses are not known";
+      return;
+    }
+    if (!code) {
+      row.refusal = "code that its types name has no written place";
+      return;
+    }
+    row.code = std::move(*code);
+    if (const auto [other, unique] = lifecycles.emplace(contract, &row);
+        !unique) {
+      other->second->contract.clear();
+      other->second->refusal = row.refusal =
+          "another function has the same contract";
+      return;
+    }
+    row.contract = std::move(contract);
+  };
   for (const auto &c : hir.constructorInstances()) {
     const auto *constructor = mir.findConstructorInstance(c.id);
     if (!constructor ||
         constructor->definitionKind != MirDefinitionKind::Source ||
         (only && !only->constructors.contains(c.id)))
       continue;
+    auto &row = result.constructors[c.id];
     auto [storage, known] = summary(summaries.constructors, c.id);
     auto key = keys.constructor(applicationScope, c.id);
-    const auto retention = carriers.packageConstructor(c.id);
-    if (!known || key.empty() || !retention)
+    if (key.empty())
+      row.refusal = keys.refusal();
+    const auto retention = recordOf(mir, *constructor);
+    if (!known || key.empty() || !retention) {
+      if (row.refusal.empty())
+        row.refusal =
+            known ? "it stores a borrow that has no name for its callers"
+                  : "the globals it uses are not known";
       continue;
-    result.constructors.emplace(
-        c.id, key + "\n" + *retention + "\n" +
-                  (constructor->mayRaiseDefinedFailure ? "raises\n" : "") +
-                  joined(*known) +
-                  relationFacts(mir, {MirBodyKind::Constructor, c.id}));
+    }
+    if (const auto *relations =
+            mir.regionRelations({MirBodyKind::Constructor, c.id}))
+      row.relations = *relations;
+    row.retention = *retention;
+    row.facts = key + "\n" + *retention + "\n" +
+                (constructor->mayRaiseDefinedFailure ? "raises\n" : "") +
+                joined(*known) + relationFacts(row.relations);
+    offer(row, storage, std::move(*known), applicationCode(keys, hir, c),
+          std::move(key));
   }
   for (std::size_t index = 0; index < summaries.lambdas.size(); ++index) {
     const auto &row = summaries.lambdas[index];
-    auto &facts = result.lambdas[index + 1];
-    if (auto paths = storageFacts(&row, names, model, graph, ids))
-      facts = "lambda\n" + joined(*paths);
+    auto paths = names.write(&row, ids);
+    const auto *lambda = mir.findLambda(index + 1);
+    if (lambda && lambda->definitionKind != MirDefinitionKind::Source)
+      continue;
+    auto &known = result.lambdas[index + 1];
+    if (!paths) {
+      known.storage = {std::string(ApplicationStorageNames::anyStorage),
+                       std::string(ApplicationStorageNames::pointerStorage)};
+      continue;
+    }
+    known.storage = *paths;
+    auto key = lambda ? keys.lambda(index + 1) : std::string();
+    auto record = key.empty() || (row.requiresClassInventory && !ids)
+                      ? std::nullopt
+                      : recordOf(mir, *lambda);
+    if (!record)
+      continue;
+    if (const auto *relations =
+            mir.regionRelations({MirBodyKind::Lambda, index + 1}))
+      known.relations = *relations;
+    known.retention = *std::move(record);
+    known.facts = key + "\n" + known.retention + "\n" +
+                  // Its callers take its result as one that can fail or as one
+                  // that cannot.
+                  (lambda->mayRaise() ? "raises\n" : "") + joined(*paths) +
+                  relationFacts(known.relations);
+    known.contract = std::move(key);
   }
   for (const auto &d : hir.destructorInstances()) {
     const auto *destructor = mir.findDestructorInstance(d.id);
@@ -1083,15 +1830,103 @@ ApplicationBodies applicationBodies(
         destructor->definitionKind != MirDefinitionKind::Source ||
         (only && !only->destructors.contains(d.id)))
       continue;
+    auto &row = result.destructors[d.id];
     auto [storage, known] = summary(summaries.destructors, d.id);
     auto key = keys.destructor(applicationScope, d.id);
-    if (!known || key.empty() || !carriers.packageDestructor(d.id))
+    if (key.empty())
+      row.refusal = keys.refusal();
+    auto retention = recordOf(mir, *destructor);
+    if (!known || key.empty() || !retention) {
+      if (row.refusal.empty())
+        row.refusal =
+            known ? "it stores a borrow that has no name for its callers"
+                  : "the globals it uses are not known";
       continue;
-    result.destructors.emplace(
-        d.id, key + "\n" +
-                  (destructor->mayRaiseDefinedFailure ? "raises\n" : "") +
-                  joined(*known) +
-                  relationFacts(mir, {MirBodyKind::Destructor, d.id}));
+    }
+    if (const auto *relations =
+            mir.regionRelations({MirBodyKind::Destructor, d.id}))
+      row.relations = *relations;
+    row.retention = *std::move(retention);
+    row.facts = key + "\n" + row.retention + "\n" +
+                (destructor->mayRaiseDefinedFailure ? "raises\n" : "") +
+                joined(*known) + relationFacts(row.relations);
+    offer(row, storage, std::move(*known),
+          applicationCode(keys, hir.classInstances()[d.owner - 1]),
+          std::move(key));
+  }
+  return result;
+}
+
+std::vector<ApplicationCheckedBody>
+applicationCheckedBodies(const SemanticModel &model, const SourceGraph &graph,
+                         const HirProgram &hir, const MirProgram &mir,
+                         const PersistentInstanceIdentities &ids,
+                         const HirProgram &executable, InventoryProof proof) {
+  ApplicationBodyIds only;
+  const auto rest = [](const auto &all, const auto &live, auto &into) {
+    for (std::size_t at = live.size(); at < all.size(); ++at)
+      into.insert(all[at].id);
+  };
+  rest(hir.functionInstances(), executable.functionInstances(), only.functions);
+  rest(hir.constructorInstances(), executable.constructorInstances(),
+       only.constructors);
+  rest(hir.destructorInstances(), executable.destructorInstances(),
+       only.destructors);
+  auto facts = applicationBodies(model, graph, hir, mir, &only, &ids, proof);
+  std::vector<ApplicationCheckedBody> result;
+  const auto add = [&](MirBodyKind kind, const std::string &identity,
+                       const auto *source, const auto *lowered) {
+    if (identity.empty() || !lowered)
+      return static_cast<ApplicationCheckedBody *>(nullptr);
+    // A test run generates its own functions.
+    if constexpr (requires { source->generatedTestEntry(); })
+      if (source && (source->generatedTestEntry() ||
+                     !source->generatedTestCaseName().empty()))
+        return static_cast<ApplicationCheckedBody *>(nullptr);
+    if constexpr (requires { lowered->definitionKind; })
+      if (lowered->definitionKind != MirDefinitionKind::Source)
+        return static_cast<ApplicationCheckedBody *>(nullptr);
+    auto &row = result.emplace_back();
+    row.name = {unsigned(kind), identity};
+    if (source)
+      row.source = {std::string(source->name().source.text()),
+                    source->name().position};
+    if constexpr (requires { lowered->mayRaiseDefinedFailure; })
+      row.mayRaise = lowered->mayRaiseDefinedFailure;
+    return &row;
+  };
+  for (const auto id : only.functions)
+    if (auto *row = add(MirBodyKind::Function, ids.functions[id - 1],
+                        hir.functionInstances()[id - 1].source,
+                        mir.findFunctionInstance(id)))
+      if (const auto found = facts.functions.find(id);
+          found != facts.functions.end())
+        row->function = std::move(found->second);
+  const auto lifecycles = [&](MirBodyKind kind, const auto &wanted,
+                              const auto &names, const auto &instances,
+                              auto &known, const auto &find) {
+    for (const auto id : wanted)
+      if (auto *row =
+              add(kind, names[id - 1], instances[id - 1].source, find(id)))
+        if (const auto found = known.find(id); found != known.end())
+          row->lifecycle = std::move(found->second);
+  };
+  lifecycles(MirBodyKind::Constructor, only.constructors, ids.constructors,
+             hir.constructorInstances(), facts.constructors,
+             [&](auto id) { return mir.findConstructorInstance(id); });
+  lifecycles(MirBodyKind::Destructor, only.destructors, ids.destructors,
+             hir.destructorInstances(), facts.destructors,
+             [&](auto id) { return mir.findDestructorInstance(id); });
+  const FunctionDecl *const none = nullptr;
+  for (std::size_t id = executable.lambdaInstances().size() + 1;
+       id <= hir.lambdaInstances().size(); ++id) {
+    const auto *lambda = mir.findLambda(id);
+    auto *row = add(MirBodyKind::Lambda, ids.lambdas[id - 1], none, lambda);
+    if (!row)
+      continue;
+    row->mayRaise = lambda->mayRaise();
+    if (const auto found = facts.lambdas.find(id); found != facts.lambdas.end())
+      row->lifecycle = std::move(found->second);
   }
   return result;
 }

@@ -1,0 +1,36 @@
+// An edited constructor or destructor is checked alone, as a function is, if
+// it has an error or another edited function does. What it does for its users
+// changes at the same time here. The errors are those of a whole build.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: 3 1
+// Only the destructor has an error.
+$ python3 edit.py src/main.gti "{ closed += 1; }" "{ closde += 1; }"
+$ gti build --verbose
+? 65
+stderr: checked only 1 edited function, because the program has errors
+stderr: the errors equal a whole build's
+$ python3 edit.py src/main.gti "{ closde += 1; }" "{ closed += 2; }"
+$ gti run --verbose
+stdout: 3 2
+stderr: ; 0 redone needlessly
+// The constructor no longer takes its argument, and its caller is not edited.
+// Another function has the error.
+$ python3 edit.py src/main.gti "held(std::move(held)) {}" "held(std::make_unique<Held>()) {}"
+$ python3 edit.py src/main.gti "return value + 1;" "return valeu + 1;"
+$ gti build --verbose
+? 65
+stderr: , because the program has errors
+!stderr: compiled every function
+stderr: the errors equal a whole build's
+// A destructor that can fail now, and a constructor that runs other code.
+$ python3 edit.py src/main.gti "~Count() {}" "~Count() { closed += 6 / other(this.value); }"
+$ gti build --verbose
+? 65
+stderr: because the program has errors
+stderr: the errors equal a whole build's
+// Without the error, all of it is compared with the last build that succeeded.
+$ python3 edit.py src/main.gti "return valeu + 1;" "return value + 2;"
+$ gti run --verbose
+stdout: 4 3
+stderr: ; 0 redone needlessly

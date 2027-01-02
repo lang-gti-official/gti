@@ -1,0 +1,11 @@
+// Nothing that an uncalled function in a namespace asked for stays in the
+// record once an edit has removed it. The functions beside it are not redone.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 2
+$ cp without.gti src/main.gti
+$ gti run --verbose
+? 2
+stderr: redid 0 and
+stderr: 0 redone needlessly
+stderr: equal a whole build

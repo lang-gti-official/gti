@@ -180,7 +180,7 @@ public:
       types = &instance.parameterTypes;
       bindings = &instance.parameterBindings;
       result = instance.returnType;
-      mayFail = !instance.body.failureRecords.empty();
+      mayFail = instance.mayRaise();
       receiver = !instance.captureTypes.empty();
     } else {
       return {};
@@ -603,9 +603,9 @@ void DebugInfo::registerLambdaBody(MirBodyAddress address,
   const auto other = impl->bodies.find(&function);
   if (other != impl->bodies.end() && other->second != address)
     throw std::logic_error("LLVM debug lambda is bound to another body");
-  const auto abi = impl->session.abi().gti(mir->returnType, mir->parameterTypes,
-                                           !mir->body.failureRecords.empty(),
-                                           !mir->captureTypes.empty());
+  const auto abi =
+      impl->session.abi().gti(mir->returnType, mir->parameterTypes,
+                              mir->mayRaise(), !mir->captureTypes.empty());
   if (function.getFunctionType() != abi.type)
     throw std::logic_error("LLVM debug lambda differs from its factory ABI");
   impl->lambdaDefinitions.emplace(address.owner, &function);

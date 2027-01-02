@@ -1,0 +1,11 @@
+export module kit;
+import std.string;
+
+export namespace kit {
+  std::string words() {
+    auto bytes = embed_bytes("words.txt");
+    mut std::string text{};
+    for (auto byte : bytes) text.push_back(char(byte));
+    return std::move(text);
+  }
+}

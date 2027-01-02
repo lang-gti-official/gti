@@ -9,10 +9,19 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 
 namespace lang::mir_detail {
+
+// Which argument supplies each reference that the constructor's object stores,
+// for a program that omits the body: " f:" and a row for each stored reference
+// of the class, or nothing if there are none. No value if an origin has no name
+// there.
+[[nodiscard]] std::optional<std::string>
+constructorBorrowRecord(const MirProgram &program,
+                        const MirConstructorInstance &constructor);
 
 // A ramp retains typed input occurrences, not one uniform access for all
 // references nested inside an object. Parameter indices are zero-based;
@@ -267,6 +276,11 @@ rawBorrowResultLoan(const MirBody &body, const MirInstruction &instruction);
 // additionally trace static helper/formal chains to the concrete primitive.
 [[nodiscard]] bool ownedContentEntry(const MirBody &body, const MirLoan &loan,
                                      const MirProgram *program = nullptr);
+// Whether a function reads the contents that its receiver, or this argument,
+// owns: its body proves one of those entries, or did when it was recorded.
+[[nodiscard]] bool readsOwnedContents(const MirProgram &program,
+                                      const MirFunctionInstance &function,
+                                      std::optional<std::size_t> parameter);
 [[nodiscard]] const MirLoan *
 erasedReferenceResultLoan(const MirProgram &program, const MirBody &body,
                           const MirInstruction &instruction);
@@ -405,6 +419,12 @@ referenceParameterReturnPublication(const MirBody &body, const MirBlock &block,
 fusedSignedMinimumLiteral(const MirBody &body, const MirInstruction &negation);
 [[nodiscard]] const MirInstruction *
 fusedSignedMinimumNegation(const MirBody &body, const MirInstruction &carrier);
+
+// Whether a function calls this parameter at most once, itself or through the
+// functions that it forwards it to.
+[[nodiscard]] bool callsParameterOnce(const MirProgram &program,
+                                      HirFunctionInstanceId function,
+                                      std::size_t parameterIndex);
 
 [[nodiscard]] const MirInstruction *definitionFor(const MirBody &body,
                                                   MirValueId value);

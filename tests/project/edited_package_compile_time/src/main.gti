@@ -1,0 +1,2 @@
+import ui;
+int main() { return ui::size("solid", 1); }

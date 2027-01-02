@@ -1,11 +1,12 @@
 #pragma once
 
 #include "build_source_identity.h"
+#include "gti/frontend.h"
+
 #include <memory>
 #include <optional>
 
 namespace lang {
-struct FrontendResult;
 class StagedDependencyCache;
 } // namespace lang
 
@@ -32,6 +33,9 @@ struct VerifiedUnitQueries {
   // analysis, never the proofs required of a subsequent build.
   std::string previousSourceRetry;
   std::string sourceOutline;
+  // Set for a comparison, whatever the previous need was: a package's record
+  // and its source say some facts in another way.
+  std::optional<PackageSourceChoice> packageSources;
   bool preferredSources = false;
   bool retriedSources = false;
   void schedule(FrontendResult &parsed);

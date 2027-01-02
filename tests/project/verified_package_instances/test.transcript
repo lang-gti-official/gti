@@ -1,4 +1,5 @@
 // A compiled dependency's checked generic instances survive unrelated consumer declarations and instantiations.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ cd app
 $ gti run --verbose
 ? 24

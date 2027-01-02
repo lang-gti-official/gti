@@ -2032,7 +2032,8 @@ auto SemanticVisitor::Impl::finalizeTextDependentValues() -> void {
     if (found->second.consumed || found->second.diagnosed ||
         callee == nullptr || relay.paths.empty() ||
         (!semanticModel.hasAnalyzedFunctionBody(*callee->bodyDeclaration()) &&
-         !boundPackageBody(*callee->bodyDeclaration())))
+         !boundPackageBody(*callee->bodyDeclaration()) &&
+         !recordedBody(*callee->bodyDeclaration())))
       continue;
     // A task borrows every input its frame may keep, but neither a
     // function's return contract nor its store summary can yet name that
@@ -3339,8 +3340,7 @@ auto SemanticVisitor::Impl::recordTextFieldUses(
       // The callee's field contracts are body-derived: ask for its body
       // before finalization reads them, as a call asks for its target's.
       if (const FunctionInfo *callee = semanticModel.findFunction(target.id)) {
-        ensureBodyAnalyzed(*callee);
-        (void)requireBody(callee->bodyDeclaration());
+        requireBodyFacts(*callee);
       }
       requestSession.textDependentRelays.push_back(
           {.argument = argument.get(),
@@ -5203,9 +5203,8 @@ auto SemanticVisitor::Impl::collectStoredReferencePaths(
     if (current.hasLambdaShape()) {
       const auto *lambda = semanticModel.findLambda(current.lambdaId);
       const auto types = current.lambdaCaptureTypes();
-      if (lambda == nullptr || lambda->declaration == nullptr ||
-          lambda->captures.size() != types.size() ||
-          lambda->declaration->captures().size() != types.size() ||
+      if (lambda == nullptr || lambda->captures.size() != types.size() ||
+          lambda->captureFields().size() != types.size() ||
           std::find(visiting.begin(), visiting.end(), current) !=
               visiting.end())
         return std::nullopt;
@@ -5231,10 +5230,10 @@ auto SemanticVisitor::Impl::collectStoredReferencePaths(
         }
         for (auto &child : children) {
           child.fields.insert(child.fields.begin(),
-                              &lambda->declaration->captures()[index]);
+                              &lambda->captureFields()[index]);
           for (auto &condition : child.conditions)
             condition.subobject.insert(condition.subobject.begin(),
-                                       &lambda->declaration->captures()[index]);
+                                       &lambda->captureFields()[index]);
           paths.push_back(std::move(child));
         }
       }
@@ -5460,12 +5459,12 @@ auto SemanticVisitor::Impl::storedBorrowAlternativeInventory(
       if (current.hasLambdaShape()) {
         const auto *lambda = semanticModel.findLambda(current.lambdaId);
         const auto captures = current.lambdaCaptureTypes();
-        complete = lambda != nullptr && lambda->declaration != nullptr &&
-                   lambda->declaration->captures().size() == captures.size();
+        complete = lambda != nullptr &&
+                   lambda->captureFields().size() == captures.size();
         if (complete)
           for (std::size_t index = 0; index < captures.size(); ++index) {
             const std::vector<StoredField> path{
-                &lambda->declaration->captures()[index]};
+                &lambda->captureFields()[index]};
             const auto fields = storedFieldSymbols(current, path);
             complete &=
                 fields.size() == 1 &&
@@ -5812,6 +5811,7 @@ auto SemanticVisitor::Impl::completeBorrowQueryOnce(
       target, sourceGraph, false, workMetrics, sources, rawPointerAudit, false,
       TrustedBodyAnalysis::Complete, sourceDebugProfile, compileLimits,
       &semanticModel);
+  worker->readsRecords = readsRecords;
   worker->nativeBorrowCheck = nativeConstants();
   if (state->idleCatalogs.empty())
     worker->catalog = catalog.snapshotForInstanceAnalysis();
@@ -7274,11 +7274,11 @@ auto SemanticVisitor::Impl::storedFieldSymbols(
       const auto *lambda = type.hasLambdaShape()
                                ? semanticModel.findLambda(type.lambdaId)
                                : nullptr;
-      if (lambda == nullptr || lambda->declaration == nullptr)
+      if (lambda == nullptr)
         return {};
       // Stored paths carry the original capture declaration. Two distinct
       // fields may have the same spelling in a generated environment.
-      const auto &declarations = lambda->declaration->captures();
+      const auto declarations = lambda->captureFields();
       const auto capture = std::find_if(
           declarations.begin(), declarations.end(),
           [&](const auto &candidate) { return &candidate == field.capture; });
@@ -14384,7 +14384,9 @@ bool SemanticVisitor::Impl::mayNameLifetime(
 // declaration provenance with unambiguous lengths and no digest. A type
 // without a reproducible recipe gets no key. Neither does one with a callable
 // that takes or returns something with a lifetime: types are erased here, so
-// the key could not tell a callable for `static` from one for any lifetime.
+// the key could not tell a callable for `static` from one for any lifetime. The
+// constant that code takes is not this one, which changes with the place of
+// each declaration, but what `typeIdentities` puts there.
 std::string
 SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
   std::string key = "T1";
@@ -14461,9 +14463,12 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
       return false;
     case SemanticType::Lambda: {
       const auto *lambda = lambdaCallRecord(type);
-      if (!type.hasLambdaShape() || !lambda || lambda->sites.empty() ||
-          lambda->environmentType)
+      const auto *kept = lambda ? lambda->kept.get() : nullptr;
+      if (!type.hasLambdaShape() || !lambda || lambda->environmentType ||
+          (kept ? !kept->placed : lambda->sites.empty()))
         return false;
+      // One that is only declared here has the name of the last build.
+      text(kept ? std::string_view(kept->identity) : std::string_view());
       number(lambda->sites.size());
       for (const auto &site : lambda->sites) {
         if (!source(site.unit))
@@ -15071,6 +15076,15 @@ auto SemanticVisitor::Impl::analyzeMetaIntrinsicCall(
   }
   semanticModel.recordConstant(expr, *constant);
   semanticModel.recordProgramConstantSubstitution(expr);
+  if (intrinsic == IntrinsicKind::MetaTypeIdentity) {
+    semanticModel.recordDeclarationQuery(expr, {.identity = *subject});
+  } else if (intrinsic == IntrinsicKind::MetaDeclarationLine) {
+    if (const Token *name = metaDeclarationName(*subject, index.value_or(99),
+                                                second.value_or(0)))
+      semanticModel.recordDeclarationQuery(
+          expr,
+          {.line = ConstantUses::Place(name->source.text(), name->position)});
+  }
 }
 
 // The constant a reflection query denotes under the interpreter's current

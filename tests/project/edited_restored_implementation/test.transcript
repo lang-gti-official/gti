@@ -1,0 +1,33 @@
+// An implementation that an edit removes and a later one restores, which holds a borrow behind other views as in edited_removed_implementation.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 8
+$ python3 edit.py remove
+$ gti build --verbose
+$ python3 edit.py body
+$ gti build --verbose
+$ gti run
+? 9
+// With it again, neither may.
+$ python3 edit.py restore
+$ gti build --verbose
+$ gti run
+? 9
+$ python3 edit.py slot
+$ gti build --verbose
+? 65
+stderr: error[GTI-S2017]
+$ gti build --no-cache
+? 65
+stderr: error[GTI-S2017]
+$ python3 edit.py plain
+$ gti build --verbose
+$ python3 edit.py outer
+$ gti build --verbose
+? 65
+stderr: error[GTI-S2017]
+$ gti build --no-cache
+? 65
+stderr: error[GTI-S2017]
+$ python3 edit.py plain
+$ gti build --verbose

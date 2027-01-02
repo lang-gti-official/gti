@@ -1,0 +1,14 @@
+// An edit build finds the thread-local storage of a package under the name that the package's object gave it. The code that it compiles again does not call the package.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 23
+$ python3 edit.py "return kit::calls;" "int now = kit::calls;@@  return now;"
+$ gti run --verbose
+? 23
+stderr: redid 1 and
+stderr: equal a whole build
+$ python3 edit.py "first * 10" "first * 11"
+$ gti run --verbose
+? 25
+stderr: redid 1 and
+stderr: equal a whole build

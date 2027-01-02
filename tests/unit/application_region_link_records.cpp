@@ -267,11 +267,12 @@ GTI_UNIT_TEST(application_region_link_records) {
   if (!write(prefix + oversized) || !load(source, false, std::nullopt, {}))
     return 8;
   auto oldSchema = prefix;
-  const auto schemaAt = oldSchema.find("gti-application-records-22");
+  constexpr std::string_view name = "gti-application-records-";
+  const auto schemaAt = oldSchema.find(name);
   if (schemaAt == std::string::npos)
     return 9;
-  oldSchema.replace(schemaAt, std::string("gti-application-records-22").size(),
-                    "gti-application-records-21");
+  auto &digit = oldSchema.at(schemaAt + name.size());
+  digit = digit == '1' ? '2' : '1';
   if (!write(oldSchema) || !load(source, false, std::nullopt, {}))
     return 10;
   return 0;

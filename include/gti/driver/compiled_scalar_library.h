@@ -49,6 +49,8 @@ struct CompiledLibraryInputs {
   std::vector<LibraryBundleDependency> dependencies;
   std::vector<std::string> symbols;
   std::vector<CompiledModuleImport> moduleImports;
+  // Every selected library is a package of verified source and its objects.
+  bool packagesOnly = false;
   // Why a toolchain package that is present was not used.
   std::string unusedToolchainPackage;
   std::vector<RegionSelectedNativeUnit> nativeRegionUnits;

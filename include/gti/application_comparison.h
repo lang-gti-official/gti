@@ -13,15 +13,20 @@ inline bool sameApplicationFacts(const ApplicationFunction &before,
                : before.facts == after.facts;
 }
 
-// Only parser-owned ordinary bodies may be removed from a unit interface.
-inline bool separateApplicationBody(const FunctionDecl &function) {
-  return function.body() && !function.isConstexpr() && !function.isVirtual() &&
-         !function.isOverride() && !function.isPure() && !function.isMacro() &&
+// One declaration with one body that callers name.
+inline bool plainApplicationBody(const FunctionDecl &function) {
+  return function.body() && !function.isVirtual() && !function.isOverride() &&
+         !function.isPure() && !function.isMacro() &&
          !function.isProceduralMacro() &&
          function.genericParameters().empty() && !function.definitionOwner() &&
          !function.hasCLinkage() && !function.operatorName() &&
          !function.runtimeBinding() && !function.name().generated &&
          !function.name().expansion;
+}
+
+// Only parser-owned ordinary bodies may be removed from a unit interface.
+inline bool separateApplicationBody(const FunctionDecl &function) {
+  return plainApplicationBody(function) && !function.isConstexpr();
 }
 
 inline bool validApplicationExtent(const FunctionDecl &function,

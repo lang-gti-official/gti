@@ -1805,14 +1805,23 @@ Debug information, instrumentation, emitted LLVM IR, libraries and explicit
 ### Rebuilding edited functions
 
 After an edit to a program's own functions, a build compiles the functions that
-the edit affects and links them with the rest of the last complete build. This
+the edit affects and links them with the rest of the last build. This
 applies to project executables and test targets built by `gti build`,
 `gti run` or `gti test` with the LLVM backend at `-O0`, incremental code
 generation and the build cache. Debug information, instrumentation, build
 reports, `--keep-cpp` and imported non-package `.gtilib` files turn it off.
 
+**An edit with an error.** The last build found no error in any function, so a
+new one can only be in what the edit redid, unless the edit changed what other
+functions rely on. The build reports the errors of the incremental check itself
+if all of them come from the semantic check of edited bodies, and if the facts
+that callers take from each edited body are those of the last build. `--verbose`
+then says `checked only N edited functions, because the program has errors`. The
+record does not change, so the next edit is compared with the last build that
+succeeded. Errors that borrow checking or lowering finds take the way below.
+
 When the compiler cannot verify an edit from the previous build, it checks
-the complete program. Only that final analysis reports diagnostics to the
+the complete program, and only that final analysis reports diagnostics to the
 user. For a failed incremental check, `--verbose` also identifies up to
 three diagnostic codes or groups from the attempt, labelled
 `incremental analysis only`. This explains why the compiler tried again
@@ -1849,7 +1858,23 @@ callers rely on: the checked declaration, the storage that the function may
 access, what its result may borrow, whether it can fail, and similar results
 of checking its body. It also holds the program's warnings and the native
 objects themselves. A checksum covers the whole record, and a record from
-another compiler or configuration is not used.
+another compiler or configuration is not used. Environment variables that only
+native tools read, such as `PATH`, are part of the keys of native objects and of
+the executable, and not of a record.
+
+Each generic instance, method, constructor, destructor and lambda has a row of
+its own. Its name is a persistent identity: the declaration that it comes from
+and the arguments it is made for, and for a lambda the place of the lambda
+among those of its creator. A row also says what the body uses, so that an edit
+finds the users of whatever it changes. For a function that calls or keeps a
+callable that it is given, the row states that contract too: which parameter it
+calls, with which types and how, and which function it hands it to. Callers
+check their arguments against that and not against the body.
+
+**What an accepted edit leaves.** The build merges the rows of what it redid
+into the record, moves the places of everything else, and writes the result as
+the record of the last successful build. The next edit is compared with that,
+so several edits in a row need no complete build between them.
 
 The application comparison includes the path of each persistent storage
 access. Writing a sibling field or a different constant index can invalidate a
@@ -1863,9 +1888,13 @@ effects does not need this restriction.
 of each changed file and matches functions by their declarations. Everything
 outside function bodies must have the same tokens. Each surviving macro call
 in a declaration must also have identical argument bytes, since a macro can
-observe token adjacency. The build then compiles:
+observe token adjacency. Functions are the same if their
+tokens are, so a comment or other space in a body is not an edit of it. It only
+moves what follows. The declarations in every branch of a compile-time
+condition are matched, and only those in the active branch are redone. Text that a macro reads is compared byte for byte. The
+build then compiles:
 
-- each edited function and constructor;
+- each edited function and constructor, and every instance of it;
 - every function that mentions the name of one that was added, removed or
   redeclared, or of an edited function that callers see into, because it is
   generic or `constexpr`;
@@ -1873,9 +1902,25 @@ observe token adjacency. The build then compiles:
   build has native code but no comparable facts, following the chain until
   it reaches recorded facts or needs a complete build;
 - after checking those, the callers of functions whose facts are no longer
-  as recorded. After four rounds the driver follows all remaining caller
+  as recorded. After eight rounds the driver follows all remaining caller
   edges before one final check. A missing dependency or a change that still
   needs more callers requires a complete build.
+
+A lambda in an edited function is compared by itself: its tokens, what it
+captures, the types that its syntax leaves open, and the names it uses. One
+that is unchanged is bound to its record. Its function is lowered again and
+names it, but the lambda's body is not checked, lowered or compiled, and
+neither is a generic instance made for it. In generic code this is done for
+each instance that is redone, with the arguments that it is made for. The check
+of the generic code by itself, before any instance, does check its lambdas.
+
+A generic instance can be made for a lambda of a function that the build leaves
+alone. The instance is then redone without that function: HIR lowering declares
+the lambda from its record, which holds its signature, its captures and what
+they let a caller do. It has no body in this build and keeps the identity that
+the kept code calls it by. If the declaration does not match the recorded
+contract, or the record cannot describe the lambda, the function that makes it
+is redone too. That is so for a lambda that is async or that writes lifetimes.
 
 An unaffected function is bound in HIR like a package function: its recorded
 facts are installed and its body is neither checked nor lowered. An edited
@@ -1893,13 +1938,13 @@ build updates its failure table to report current lines. A function that embeds
 a source line is checked and emitted again when the recorded observation token
 moves to a different line. This applies when the compiler binds the location
 to a written call in a separately replaceable function, including a location
-passed as a caller-side default. A line change that could affect an unbound
-observer, such as a lambda, generic instance or macro-generated call, takes
-the complete build path.
+passed as a caller-side default. The record says which lines a body reads, also
+for a lambda, a generic instance or a call that a macro generates.
 
 Some code depends on an edit without mentioning it by name. An instance that
 has a lambda or a named function among its type arguments contains a call to
-that code, so it is always compiled again. A class's dispatch table holds the
+that code. The record of the instance covers it, so the instance is compiled
+again only if what that code can do has changed. A class's dispatch table holds the
 cleanup of its objects only if the program allocates any, so the record says
 which classes have one; an edit that is the first to allocate a class is
 compiled in full. Table slots follow declaration order, which no edit of a
@@ -1926,7 +1971,8 @@ implementation is, and a hidden borrow carrier makes the view
 inventory-dependent. The edited inventory then lists the assumed
 implementations, so it covers the recorded one. A removed last
 implementation is indistinguishable from a hidden one and stays assumed. An
-edited fragment still cannot introduce a new implementation. A hidden
+edit that adds an implementation redoes the users of the interface if it can do
+more than those recorded. A hidden
 borrow-free implementation can still have an active destructor, so a partial
 program treats dynamic cleanup as unknown.
 
@@ -1995,14 +2041,14 @@ directly. An omitted indirect call keeps the storage effects its previous
 build proved against the recorded targets. An indirect call in a body that
 is compiled again, such as a new instance of a function pointer type's call,
 assumes each recorded address-taken function as well as those it takes
-itself, and the edit falls back when one of them has no instance in the
-edited program. An edit that takes an address, or forms an adapter or a
-lambda pointer, that the record does not list falls back. An edit that stops
-taking an address keeps the function assumed. No caller of a target can be
-compiled again, so an edit that changes what a recorded target can do (its
-checked facts, storage, retention or failures) falls back. The record keeps
-the storage that the lambdas each recorded function defines can use, and an
-edit to that function falls back when they can use different storage. A static or a default argument takes an address inside a function
+itself. An edit that takes an address, or forms an adapter or a lambda pointer,
+that the record does not list adds it to what is assumed, and one that stops
+taking an address keeps the function assumed. If an edit lets a target use
+storage that none of them could before, the bodies that call through a pointer
+are redone. Such a call can always fail, so a target that starts to fail
+changes nothing for them. The record keeps the storage that the lambdas each recorded
+function defines can use, and an edit to that function is judged by it in the
+same way. A static or a default argument takes an address inside a function
 item's constructor, which these rules see like any other body. A target
 cannot keep a borrowed argument: forming its pointer is rejected
 (GTI-S2017).
@@ -2019,6 +2065,15 @@ symbol even when local binding numbers change. Calls and callable signatures nam
 instances, which the comparison resolves by persistent identity.
 `GTI_EDIT_COMPARE_DUMP=<dir>`
 writes the two canonical texts of the first differing body there.
+
+The comparison covers what the edit did not compile, too. It compares the
+record that the edit leaves with the record of the whole program, in both
+directions, and prints how many rows it let differ and why. And it compares the
+MIR of each body that was kept with the MIR that the body had in the previous
+whole program, apart from where the code is written: the edited program still
+runs the older code, so the two must be the same. If the build reports the
+errors of an edit without checking the complete program, the comparison checks
+it and aborts unless it finds the same diagnostics.
 
 An omitted lambda has no checked declaration to supply its effects.
 The compiler keeps the indirect call boundary open when a previously
@@ -2059,8 +2114,8 @@ native substitution.
 
 **Linking.** The new object defines the affected functions strongly, so they
 override the recorded ones. It refers to the recorded program's storage by
-name and defines none of its own, so that storage must be what the edited
-source declares. The record describes each static, global and thread-local
+name, so that storage must be what the edited source declares, unless the
+edited function declares it itself. The record describes each static, global and thread-local
 datum as the backend lays it out: type, size, alignment, mutability, linkage,
 thread-local mode, initial bytes and the targets of its addresses, and whether
 code initializes or cleans it up. For thread-local storage it also has the
@@ -2069,8 +2124,8 @@ declares it. Before an edit is accepted, every datum that it sees must have
 the recorded description. It does not see the statics of functions that it
 leaves alone. Those keep their values, because a change of anything that a
 constant can be computed from, such as a `constexpr` function, compiles its
-users again. A datum that appears, disappears or cannot be described makes the
-build compile everything.
+users again. Any other datum that appears, disappears or cannot be described
+makes the build compile everything.
 
 The other data that the kept code names cannot disagree. Text literals are weak
 symbols named by their content, so equal ones also keep one address. Bytes of
@@ -2081,22 +2136,74 @@ a copy for its own code. A dispatch table depends only on declarations, and its
 entries lead to overridable functions; the record keeps what each selects and
 compares it. The failure table is replaced whenever a line moves. The code that
 initializes globals before `main` lies outside functions, and calls them by
-name. Edits accumulate against the last complete build, whose
-record stays until the next one.
+name.
+
+**What was redone.** `--verbose` counts the functions that an edited build
+redid and reused, and says how many it redid needlessly. A function is redone
+for a reason if its own code changed or something that it relies on did.
+Anything else counts as needless, such as a body that has no record. That
+includes a body which was only checked because a caller needed more than its
+record says. `GTI_REDONE_FUNCTIONS=<file>` writes a table with a row for each
+redone body: whether its reason is one of those, its kind, the reason, its name
+and its place.
+
+A macro, and a `constexpr` function that something may run at compile time, are
+checked again without being compiled again. `--verbose` counts those that did
+not change apart, as `checked N more to run at compile time`, whether or not a
+constant ran them in this build, and the table marks them `compile time`. A
+`constexpr` constructor that the last build checked is left alone like any
+other. The evaluator takes its verified code from an analysis of its own. If it
+needs the facts of the written body after all, the frontend repeats the request
+with that body required.
+
+**What a kept function declares for itself.** A function can declare static or
+thread-local storage in its body. The record of its file states each such
+variable: its place, name and type, whether it is text, and what a thread-local
+initializer uses. An edited build declares them without checking the function,
+so a record that names one can be read, and the storage effects of the program
+include the initializers that it did not lower. An edited function's own static
+storage is constant data. If an edit adds some or gives it another value, the
+new object defines it, under the recorded name or a new one. No other body can
+name it, not even a lambda of the function.
+
+**The start of the program.** The code that initializes globals and the code
+that calls `main` are weak definitions like any other body. They are redone, and
+nothing else for them, if something that they call can fail now and could not
+before, or the reverse, or if the program is the first to need native threads.
+
+**Constants.** The record says which `constexpr` functions the constants of
+each file ran, and where. An edit of such a function redoes the bodies with
+those constants, also when the value comes out the same. If a macro may run the
+function, or a declaration has the constant, the build compiles everything.
+A saved result of an imported `constexpr` call does not say what it ran, so a
+build that leaves a record works it out again if that may include functions that
+an edit can change.
+
+**Packages on this machine.** A dependency that is a folder on this machine is
+part of what a user edits, so an unoptimized incremental build compiles it from
+source with the program, and its functions have rows in the program's record
+like any other. Two programs that share such a package each compile it. A
+package that was fetched, or that the program asks for as a compiled library, is
+built by itself first, and a change in it compiles everything.
+`GTI_PREBUILD_LOCAL_PACKAGES=1` builds local packages by themselves too; the
+tests of compiled packages use it.
 
 **When the build compiles everything.** An edit is compiled in full if it
 changes something outside functions, an import, an embedded file, a
-dependency, what a constructor initializes, the effects of a constructor or
-destructor, a method that a constructor's initializer calls, or a name that a
-dependency might call back; if it needs storage that the
-recorded program does not have; or if the affected functions report anything
-other than a few warnings that depend only on one body. `--verbose` reports
-`compiled only 2 edited functions` or `compiled every function, because …`.
+dependency, or a name that a dependency might call back; if whether a virtual
+function can fail changes; if it changes thread-local storage, or a type of
+storage that is not the edited function's own; or if the affected functions
+report anything other than a few warnings that depend only on one body.
+Warnings about the program's storage or configuration are decided again by
+every build. `--verbose` reports
+`compiled only 2 edited functions` or `compiled every function, because …`,
+which also names what keeps a build from having a record, such as optimization
+or debug information.
 
 The program behaves as a clean build does, but its bytes differ, because the
 overridden functions stay in the file until the next complete build. A build
-with `--no-cache` never uses a record. `tests/project/edited_functions` covers
-the kinds of edit.
+with `--no-cache` never uses a record. The `tests/project/edited_*` projects
+cover the kinds of edit.
 
 ## Direct Mode
 

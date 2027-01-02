@@ -1,0 +1,29 @@
+// A build checks code that the program has no use of. Its checks are recorded
+// too, so an edit redoes only what it affects of them.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: used 2
+$ python3 edit.py src/main.gti "next(value) * 2" "next(value) * 3"
+$ gti run --verbose
+stdout: used 2
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "this.value * 2" "this.value * 3"
+$ gti run --verbose
+stdout: used 2
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "pair.first + pair.second" "pair.first * pair.second"
+$ gti run --verbose
+stdout: used 2
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "return value + 1;" "return value + 2;"
+$ gti run --verbose
+stdout: used 3
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: gti edit compare:

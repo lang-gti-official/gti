@@ -1,0 +1,9 @@
+manifest-version = 1
+
+[package]
+name = "edited_hidden_cleanup"
+version = "1.0.0"
+
+[targets.edited_hidden_cleanup]
+kind = "executable"
+root = "src/main.gti"

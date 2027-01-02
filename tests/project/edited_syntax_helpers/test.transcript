@@ -1,0 +1,21 @@
+// The check of a helper of a macro finds that only a macro can run it. The
+// record says so, and the helper is not checked again for that.
+env GTI_EDIT_COMPARE=1
+env GTI_REDONE_FUNCTIONS=redone.tsv
+$ gti run
+stdout: 42
+$ python3 edit.py src/main.gti "return 2;" "return 3;"
+$ gti run --verbose
+stdout: 43
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: equal a whole build
+$ python3 show.py redone.tsv
+stdout: yes function plain: its own code changed
+!stdout: contents
+// An edit of what the macro is given runs it, with the helpers it had.
+$ python3 edit.py src/main.gti "{40}" "{50}"
+$ gti run --verbose
+stdout: 53
+stderr: 0 redone needlessly
+stderr: equal a whole build

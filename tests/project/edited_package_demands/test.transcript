@@ -9,22 +9,20 @@ stderr: closed=1 complete=1
 $ python3 edit.py "twice(value)," "twice(value + 1),"
 $ gti run --verbose
 ? 7
-stderr: matched=1
 stderr: compiled only 1 edited function
 stderr: gti edit compare:
-// A dependency function that the program did not reach could demand anything.
+// Of a dependency function that the program did not reach.
 $ python3 edit.py "twice(value + 1)" "unused(value + 1)"
 $ gti run --verbose
 ? 8
-stderr: matched=0
-stderr: compiled every function, because the diagnostic demand closure changed or lacks provenance
-!stderr: gti edit compare:
+stderr: compiled only
+stderr: gti edit compare:
 $ python3 edit.py "unused(value + 1)" "unused(value + 2)"
 $ gti run --verbose
 ? 10
 stderr: compiled only 1 edited function
 stderr: gti edit compare:
-// The graph must still refuse an edit that needs the borrow facts of the
+// The record must still refuse an edit that needs the borrow facts of the
 // uncalled implementation.
 $ python3 edit.py "mut Plain plain{};" "mut Plain plain{};@@  mut Slots slots{};@@  mut Pass pass{slots};@@  bool empty = pass.check();@@  pass.commit();"
 $ gti build --verbose

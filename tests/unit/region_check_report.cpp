@@ -550,9 +550,8 @@ GTI_UNIT_TEST(region_check_refused_bodies) {
   return failures;
 }
 
-// One closure called with several types is several bodies, and only the first
-// has a name of its own.
-// Nothing says which of them has no verdict, so none is accounted for then.
+// One closure called with several types is several bodies. Each has a name of
+// its own, so the one without a verdict does not hide behind the others.
 GTI_UNIT_TEST(region_check_shared_names) {
   const std::string source =
       "int tick(mut int& calls) { calls += 1; return 1; }\n"
@@ -584,7 +583,7 @@ GTI_UNIT_TEST(region_check_shared_names) {
       ++failures;
     }
   };
-  expect(" by-declaration=2 unaccounted=0\n", "all judged");
+  expect(" by-declaration=0 unaccounted=0\n", "all judged");
   const auto one =
       std::ranges::max_element(report->bodies, {}, [](const auto &body) {
         return body.address.kind == MirBodyKind::Lambda ? body.address.owner
@@ -592,7 +591,7 @@ GTI_UNIT_TEST(region_check_shared_names) {
       });
   report->unjudged.push_back(one->address);
   report->bodies.erase(one);
-  expect(" by-declaration=2 unaccounted=2\n", "one without a verdict");
+  expect(" by-declaration=0 unaccounted=1\n", "one without a verdict");
   return failures;
 }
 

@@ -280,7 +280,7 @@ GTI_UNIT_TEST(region_relations_bindings) {
           for (const auto &one : hir.constructorInstances())
             constructed |= mir.packageConstructor(one.id) != nullptr;
           for (const auto &one : hir.destructorInstances())
-            destroyed |= mir.packageDestructor(one.id);
+            destroyed |= mir.packageDestructor(one.id) != nullptr;
           if (constructed || destroyed)
             fail(what, "a constructor or destructor was bound");
           int judged = 0;
@@ -616,10 +616,10 @@ GTI_UNIT_TEST(region_relations_facts) {
         before.functions.at(put->id).facts ==
             after.functions.at(put->id).facts ||
         before.constructors.empty() || before.destructors.empty() ||
-        before.constructors.begin()->second ==
-            after.constructors.begin()->second ||
-        before.destructors.begin()->second ==
-            after.destructors.begin()->second) {
+        before.constructors.begin()->second.facts ==
+            after.constructors.begin()->second.facts ||
+        before.destructors.begin()->second.facts ==
+            after.destructors.begin()->second.facts) {
       std::cerr << "changed relations left a body's facts unchanged\n";
       ++failures;
     }

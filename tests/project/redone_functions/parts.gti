@@ -1,0 +1,17 @@
+export module redone.parts;
+
+export class Counter {
+  mut int start;
+
+public:
+  Counter(int start) : start(start) { this.start += 1; }
+  ~Counter() { this.start = 0; }
+  int total() { return this.start + 1; }
+};
+
+// Never fails.
+bool positive(int value) { return value > 0; }
+
+export int twice(int value) { return positive(value) ? value * 2 : 0; }
+
+export int apply<F>(int value, F change) { return change(value); }

@@ -1,0 +1,7 @@
+// A package's record says whether a function puts text in storage whose layout does not show it. A call that leads to a compiled function without that mark is accepted, and the package's sources are not checked again.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
+env GTI_TRACE_PACKAGE_SOURCE_RETRY=1
+$ gti run --verbose
+? 42
+stderr: reused compiled package code at
+!stderr: package source retry

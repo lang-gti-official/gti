@@ -1,0 +1,104 @@
+import std.array;
+import std.memory;
+import std.string;
+import std.utility;
+
+extern "C" { int abs(int value); }
+
+struct Named {
+  std::string_view text;
+  int count;
+  Named(std::string_view text, int count) : text(text), count(count) {}
+};
+
+// None of its fields shows what the bytes hold.
+class Box {
+  mut std::array<uint64_t, 6> bytes{};
+
+public:
+  Box() = default;
+  void deep(Named value) mut {
+    unsafe {
+      Named* place = std::typed_address<Named>(
+          std::erase_address<uint64_t>(&this.bytes[0]));
+      if (abs(-1) == 1) std::initialize_owned_at(place, this, std::move(value));
+    }
+  }
+  void put(Named value) mut { this.deep(std::move(value)); }
+  void note(std::string_view value) mut {
+    unsafe {
+      std::string_view* place = std::typed_address<std::string_view>(
+          std::erase_address<uint64_t>(&this.bytes[0]));
+      if (abs(-1) == 1) std::initialize_owned_at(place, this, value);
+    }
+  }
+};
+
+// Holds only a number there.
+class Tally {
+  mut std::array<uint64_t, 6> bytes{};
+
+public:
+  Tally() = default;
+  void bump() mut {
+    unsafe {
+      uint64_t* place = std::typed_address<uint64_t>(
+          std::erase_address<uint64_t>(&this.bytes[0]));
+      if (abs(-1) == 1) std::initialize_owned_at(place, this, 1u64);
+    }
+  }
+  // Where it puts the text is not known from its body.
+  void add(Named value) mut {
+    mut std::string_view last = "none";
+    unsafe {
+      std::string_view* place = &last;
+      *place = value.text;
+    }
+    this.bump();
+  }
+};
+
+struct Sink {
+  Sink() {}
+  virtual void put(std::string_view value) mut = 0;
+};
+struct Quiet : public Sink {
+  mut Box box{};
+  Quiet() : Sink() {}
+  void put(std::string_view value) mut override {
+    if (value.size() == 100u64) this.box.note("none");
+  }
+};
+
+void moved(mut Box& box) {
+  std::string local{"on the heap, because it is long enough"};
+  Named one{"literal", 1};
+  Named two{local.view(), 2};
+  box.put(std::move(one));
+}
+void passed(mut Box& box) {
+  std::string local{"on the heap, because it is long enough"};
+  std::string_view text = local.view();
+  box.note("literal");
+}
+int counted(mut Tally& tally) {
+  std::string local{"on the heap, because it is long enough"};
+  Named note{local.view(), 1};
+  tally.add(std::move(note));
+  return 1;
+}
+void feed(mut Sink& sink) {
+  std::string local{"on the heap, because it is long enough"};
+  sink.put(local.view());
+}
+
+int main() {
+  mut Box box{};
+  moved(box);
+  passed(box);
+  mut Tally tally{};
+  if (counted(tally) == 0) return 3;
+  mut Quiet quiet{};
+  feed(quiet);
+  return 0;
+}

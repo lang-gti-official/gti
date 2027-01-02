@@ -13,7 +13,11 @@ namespace {
 
 class Reader {
 public:
-  explicit Reader(SourceText &source) : source(source) {}
+  explicit Reader(SourceText &source) : source(source) {
+    for (const auto &token : source.tokens)
+      if (isDirectiveToken(token.kind))
+        directiveLines.insert(token.line);
+  }
 
   void read(const StmtList &items, const std::string &scope, bool member,
             bool generic) {
@@ -36,7 +40,8 @@ public:
       } else if (const auto *constructor =
                      stmtAs<ConstructorDecl>(item.get())) {
         if (constructor->body())
-          add({.initializerUses = initializerUses(*constructor),
+          add({.initializers = initializers(*constructor, items),
+               .initializerUses = initializerUses(*constructor),
                .method = true,
                .constructor = true,
                .generic = generic || !constructor->genericParameters().empty(),
@@ -54,11 +59,124 @@ public:
              generic || !owner->genericParameters().empty() ||
                  !owner->genericArgumentPatterns().empty() ||
                  owner->isExactSpecialization());
+      } else if (const auto *choice = stmtAs<ConditionalStmt>(item.get())) {
+        // Two branches can write the same function.
+        const auto outer = branch;
+        const auto name = " #if " + std::to_string(++choices) + ".";
+        for (std::size_t at = 0; at < choice->branches().size(); ++at) {
+          branch = outer + name + std::to_string(at);
+          read(choice->branches()[at].statements, scope, member, generic);
+        }
+        branch = outer;
       }
     }
   }
 
 private:
+  static bool literal(TokenKind kind) {
+    return kind == TokenKind::STRING_LITERAL ||
+           kind == TokenKind::CHARACTER_LITERAL ||
+           kind == TokenKind::INT_LITERAL || kind == TokenKind::FLOAT_LITERAL;
+  }
+
+  // Numbers and what computes with them.
+  static bool plain(TokenKind kind) {
+    using enum TokenKind;
+    switch (kind) {
+    case INT_LITERAL:
+    case FLOAT_LITERAL:
+    case CHARACTER_LITERAL:
+    case TRUE:
+    case FALSE:
+    case LEFT_PAREN:
+    case RIGHT_PAREN:
+    case LEFT_BRACE:
+    case RIGHT_BRACE:
+    case COMMA:
+    case PLUS:
+    case MINUS:
+    case STAR:
+    case SLASH:
+    case PERCENT:
+    case EQUAL_EQUAL:
+    case BANG_EQUAL:
+    case LESS:
+    case LESS_EQUAL:
+    case GREATER:
+    case GREATER_EQUAL:
+    case AND:
+    case OR:
+    case QUESTION:
+    case COLON:
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  // Whether a variable is declared as one, not as a pointer or a reference.
+  bool number(const Token &name) const {
+    const auto at = std::ranges::lower_bound(source.tokens, name.position, {},
+                                             &Token::position);
+    if (at == source.tokens.begin() || at == source.tokens.end())
+      return false;
+    const auto type = std::prev(at)->kind;
+    return type >= TokenKind::INT && type <= TokenKind::CHAR;
+  }
+
+  std::string initializers(const ConstructorDecl &constructor,
+                           const auto &members) const {
+    std::string text;
+    if (!constructor.body()->extent())
+      return text;
+    const auto &tokens = source.tokens;
+    const auto at = [&](std::size_t position) {
+      return std::ranges::lower_bound(tokens, position, {}, &Token::position);
+    };
+    std::set<std::string_view> numbers, fields;
+    for (const auto &parameter : constructor.parameters())
+      if (!parameter.pack && number(parameter.name))
+        numbers.insert(parameter.name.lexeme);
+    for (const auto &member : members)
+      if (const auto *field =
+              member ? stmtAs<VariableDecl>(member.get()) : nullptr;
+          field && number(field->name()))
+        fields.insert(field->name().lexeme);
+    const auto block = at(constructor.body()->extent()->start);
+    const auto &rows = constructor.initializers();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      const auto &target = rows[i].target.name.segments;
+      const auto first = at(target.front().position);
+      const auto value = std::next(at(target.back().position));
+      const auto last =
+          i + 1 < rows.size()
+              ? at(rows[i + 1].target.name.segments.front().position)
+              : block;
+      const bool computes =
+          (target.size() == 1 && fields.contains(target.front().lexeme)) ||
+          std::all_of(value, last, [&](const Token &token) {
+            return plain(token.kind) || numbers.contains(token.lexeme);
+          });
+      for (auto token = first; token != last; ++token)
+        if (computes && token >= value &&
+            (plain(token->kind) || literal(token->kind) ||
+             numbers.contains(token->lexeme)))
+          continue;
+        else
+          text += (literal(token->kind)
+                       ? "#" + std::to_string(unsigned(token->kind)) + ":" +
+                             std::to_string(unsigned(token->numericSuffix))
+                       : token->lexeme) +
+                  " ";
+      if (computes)
+        text += "# ";
+    }
+    if (block != tokens.end() && std::next(block) != tokens.end() &&
+        std::next(block)->kind == TokenKind::RIGHT_BRACE)
+      text += "}";
+    return text;
+  }
+
   std::set<std::string, std::less<>>
   initializerUses(const ConstructorDecl &constructor) const {
     std::set<std::string, std::less<>> uses;
@@ -116,7 +234,8 @@ private:
       const auto &before = *std::prev(first);
       if (before.kind == TokenKind::SEMICOLON ||
           before.kind == TokenKind::LEFT_BRACE ||
-          before.kind == TokenKind::RIGHT_BRACE)
+          before.kind == TokenKind::RIGHT_BRACE ||
+          directiveLines.contains(before.line))
         break;
       if (before.kind == TokenKind::COLON &&
           std::prev(first) != tokens.begin()) {
@@ -141,22 +260,19 @@ private:
           break;
         }
       }
-      auto token = std::ranges::lower_bound(at, tokens.end(), function.body, {},
-                                            &Token::position);
-      for (; token != tokens.end() && token->position <= function.block;
-           ++token)
-        function.initializers += token->lexeme + " ";
-      if (token != tokens.end() && token->kind == TokenKind::RIGHT_BRACE)
-        function.initializers += "}";
     }
     function.signature = scope;
     for (auto token = first;
          token != tokens.end() && token->position < function.body; ++token)
       function.signature += " " + token->lexeme;
+    function.signature += branch;
     source.functions.push_back(std::move(function));
   }
 
   SourceText &source;
+  std::set<int> directiveLines;
+  std::string branch;
+  std::size_t choices = 0;
 };
 
 // A token outside function bodies, or a whole body.
@@ -232,6 +348,11 @@ bool sameInitializerMacros(std::span<const Token> before,
                            std::string_view beforeText,
                            std::span<const Token> after,
                            std::string_view afterText) {
+  const auto fixed = [](const Token &token) {
+    return token.kind == TokenKind::BANG || token.proceduralSource;
+  };
+  if (std::ranges::none_of(before, fixed) && std::ranges::none_of(after, fixed))
+    return true;
   if (before.size() != after.size())
     return false;
   for (std::size_t i = 0; i < before.size(); ++i) {
@@ -245,6 +366,33 @@ bool sameInitializerMacros(std::span<const Token> before,
   return true;
 }
 
+std::span<const Token> bodyTokens(const SourceText &source,
+                                  const SourceFunction &function) {
+  const auto begin = std::ranges::lower_bound(source.tokens, function.body, {},
+                                              &Token::position);
+  const auto end = std::ranges::lower_bound(source.tokens, function.end, {},
+                                            &Token::position);
+  return {begin, end};
+}
+
+// Space and comments between tokens are not code. A macro sees those in its
+// argument.
+bool sameCode(const SourceText &before, const SourceFunction &function,
+              std::string_view beforeText, const SourceText &after,
+              const SourceFunction &now, std::string_view afterText) {
+  return std::ranges::equal(
+      bodyTokens(before, function), bodyTokens(after, now),
+      [&](const Token &left, const Token &right) {
+        return left.kind == right.kind && left.lexeme == right.lexeme &&
+               left.numericSuffix == right.numericSuffix &&
+               left.proceduralSource == right.proceduralSource &&
+               (left.kind != TokenKind::BANG ||
+                sameMacroArgument(before.tokens, &left - before.tokens.data(),
+                                  beforeText, after.tokens,
+                                  &right - after.tokens.data(), afterText));
+      });
+}
+
 int linesBefore(std::string_view text, std::size_t end) {
   return static_cast<int>(std::ranges::count(text.substr(0, end), '\n'));
 }
@@ -255,6 +403,18 @@ const SourceFunction *SourceText::find(std::size_t position) const {
   const auto found =
       std::ranges::find(functions, position, &SourceFunction::position);
   return found == functions.end() ? nullptr : &*found;
+}
+
+const SourceFunction *SourceText::around(std::size_t position) const {
+  const auto next =
+      std::ranges::upper_bound(functions, position, {}, &SourceFunction::start);
+  if (next == functions.begin())
+    return nullptr;
+  const auto &function = *std::prev(next);
+  return position == function.position ||
+                 (function.body <= position && position < function.end)
+             ? &function
+             : nullptr;
 }
 
 std::optional<SourceText>
@@ -297,6 +457,16 @@ readSource(const std::string &text, const std::string &path,
     result.moduleEnd = end->position + 1;
     parsed.erase(parsed.begin(), std::next(end));
   }
+  // And its flags. Both branches of a condition are read.
+  std::set<int> flagLines;
+  for (const auto &token : parsed)
+    if (token.kind == TokenKind::HASH_DEFINE ||
+        token.kind == TokenKind::HASH_UNDEF)
+      flagLines.insert(token.line);
+  std::erase_if(parsed, [&](const Token &token) {
+    return token.kind != TokenKind::END_OF_FILE &&
+           flagLines.contains(token.line);
+  });
   Parser parser(std::move(parsed), text);
   const auto program = parser.parse();
   if (parser.hadError())
@@ -307,6 +477,22 @@ readSource(const std::string &text, const std::string &path,
     if (result.functions[i].start < result.functions[i - 1].end)
       return std::nullopt;
   return result;
+}
+
+int lineAt(std::string_view text, std::size_t position) {
+  return linesBefore(text, position) + 1;
+}
+
+std::optional<std::size_t> endOfLine(std::string_view text, std::size_t line) {
+  std::size_t at = 0;
+  for (; line > 1; --line) {
+    at = text.find('\n', at);
+    if (at == std::string_view::npos)
+      return std::nullopt;
+    ++at;
+  }
+  const auto end = std::min(text.find('\n', at), text.size() - 1);
+  return at < text.size() ? std::optional(end) : std::nullopt;
 }
 
 std::optional<SourceChange> compareSources(const SourceText &before,
@@ -392,14 +578,24 @@ std::optional<SourceChange> compareSources(const SourceText &before,
       move(body->body, body->end, newBody->body,
            linesBefore(afterText, newBody->body) -
                linesBefore(beforeText, body->body));
+    } else if (sameCode(before, *body, beforeText, after, *newBody,
+                        afterText)) {
+      result.respaced.insert(body->position);
+      // What follows a token moves with it.
+      const auto tokens = bodyTokens(before, *body);
+      const auto newTokens = bodyTokens(after, *newBody);
+      for (std::size_t at = 0; at < tokens.size(); ++at)
+        move(tokens[at].position,
+             at + 1 < tokens.size() ? tokens[at + 1].position : body->end,
+             newTokens[at].position, newTokens[at].line - tokens[at].line);
     } else {
       result.edited.push_back(newBody->position);
-      result.initializers |=
-          body->initializers != newBody->initializers ||
+      if (body->initializers != newBody->initializers ||
           (body->constructor &&
            !sameInitializerMacros(
                initializerTokens(before.tokens, *body), beforeText,
-               initializerTokens(after.tokens, *newBody), afterText));
+               initializerTokens(after.tokens, *newBody), afterText)))
+        result.initializers.push_back(newBody->position);
       continues = false;
     }
   }

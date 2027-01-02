@@ -1,0 +1,84 @@
+// An instance for a lambda is redone alone when only its own code changed:
+// what the lambda captures, and the code that made it, come from the last
+// build.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: 206
+stdout: 10
+stdout: 4
+stdout: 40
+stdout: 8
+stdout: 9
+stdout: 14
+// Every kind of capture: a constant of a generic instance, a borrow, a mutable
+// borrow, an owned value and another lambda. One has a parameter without a
+// type.
+$ python3 edit.py src/main.gti "return call(3);" "return call(4);"
+$ gti run --verbose
+stdout: 208
+stdout: 11
+stdout: 4
+stdout: 40
+stdout: 10
+stdout: 9
+stdout: 15
+stderr: redid 5 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "return first + second;" "return first + second + 1;"
+$ gti run --verbose
+stdout: 208
+stdout: 11
+stdout: 5
+stdout: 40
+stdout: 10
+stdout: 9
+stdout: 15
+stderr: redid 1 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "return size + 1;" "return size + 2;"
+$ gti run --verbose
+stdout: 208
+stdout: 11
+stdout: 5
+stdout: 41
+stdout: 10
+stdout: 9
+stdout: 15
+stderr: redid 1 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+// A method of a class that holds the lambda.
+$ python3 edit.py src/main.gti "return this.call(10);" "return this.call(11);"
+$ gti run --verbose
+stdout: 208
+stdout: 11
+stdout: 5
+stdout: 41
+stdout: 10
+stdout: 10
+stdout: 15
+stderr: redid 1 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "return handler.run();" "return handler.run() + 1;"
+$ gti run --verbose
+stdout: 208
+stdout: 11
+stdout: 5
+stdout: 41
+stdout: 10
+stdout: 11
+stdout: 15
+stderr: redid 1 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ gti run --no-cache
+stdout: 208
+stdout: 11
+stdout: 5
+stdout: 41
+stdout: 10
+stdout: 11
+stdout: 15

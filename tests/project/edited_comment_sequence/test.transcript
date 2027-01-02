@@ -1,0 +1,46 @@
+// Edits of code after space and comments moved it: each starts from the last.
+$ python3 edit.py src/main.gti "return first / b;" "// One.|  return first /|      b; // Two."
+$ python3 edit.py src/main.gti "return at.line()" "// Here.|  return at.line()"
+$ python3 edit.py src/main.gti "::current();" "::current(); // Now."
+$ python3 edit.py src/main.gti "int before = 1;" "int before =|      1;"
+$ python3 edit.py src/main.gti "{ return x + more; }" "{|    /* Sum. */ return x + more;|  }"
+$ python3 edit.py src/main.gti ": x(v)," ": x(v), // First."
+$ python3 edit.py src/main.gti "Point point{3};" "// Start.||  Point point{3};"
+$ python3 edit.py src/main.gti "  mut int first" "  // Zero.|  mut int first"
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 70
+stdout: 16 3 7
+stderr: main.gti:8
+$ python3 edit.py src/main.gti "return add(value);" "return add(value) + 1;"
+$ gti run --verbose
+? 70
+stdout: 16 4 7
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "return first /" "return first + 1 /"
+$ gti run --verbose
+? 70
+stdout: 16 4 7
+stderr: main.gti:8
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: equal a whole build
+// So is one in a lambda of a function that changed.
+$ python3 edit.py src/main.gti "/* Sum. */ return x" "/* Add. */|    // Both.|    return x"
+$ python3 edit.py src/main.gti "return add(value) + 1;" "return add(value) + 2;"
+$ gti run --verbose
+? 70
+stdout: 16 5 7
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "return x + more;" "return x + more; // Here."
+$ python3 edit.py src/main.gti "return add(value) + 2;" "return add(value) + 3;"
+$ gti run --verbose
+? 70
+stdout: 16 6 7
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: equal a whole build

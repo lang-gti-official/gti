@@ -1107,10 +1107,8 @@ int main() {
                 [&](auto &targets) { targets.functions.insert(1); });
         assumed("a closure that another part points to",
                 [&](auto &targets) { targets.lambdas.insert(1); });
-        assumed("a list of targets that is not whole",
-                [&](auto &targets) { targets.incomplete = true; });
-        assumed("a target without an instance",
-                [&](auto &targets) { targets.recorded.insert("other"); });
+        assumed("a target that is not in the program",
+                [&](auto &targets) { targets.omitted = true; });
         MirProgram changed = mir;
         const_cast<std::vector<MirBodyAddress> &>(changed.incompleteBodies())
             .push_back({MirBodyKind::Function, 1});

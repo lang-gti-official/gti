@@ -1,0 +1,24 @@
+// A call that leaves an argument to the function it calls needs that default
+// argument, and not the function's body. So an edit of the caller does not
+// check the functions that it calls again. The other body is one that the
+// `println` macro runs.
+$ gti run
+? 0
+stdout: 21117
+$ python3 edit.py src/main.gti "return box.total()" "return 1 + box.total()"
+env GTI_EDIT_COMPARE=1
+$ gti run --verbose
+? 0
+stdout: 21118
+stderr: compiled only 1 edited function
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: equal a whole build
+unset GTI_EDIT_COMPARE
+$ python3 edit.py src/main.gti "return 1 + box.total()" "return 2 + box.total()"
+$ gti run --verbose
+? 0
+stdout: 21119
+stderr: analysed 2 function bodies (0 generic instance analyses)
+stderr: redid 1 and
+stderr: 0 redone needlessly

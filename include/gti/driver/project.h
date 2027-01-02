@@ -14,6 +14,9 @@ namespace lang::driver {
 
 struct ProjectBuildOverrides {
   bool automaticLibraries = true;
+  // Compile the packages that are folders on this machine with an unoptimized
+  // program, so that an edit in one redoes only what it affects.
+  bool editableLibrariesFromSource = false;
   std::vector<std::filesystem::path> sourceOnlyLibraries;
   std::optional<OptimizationLevel> optimization;
   std::optional<CppStandard> cppStandard;

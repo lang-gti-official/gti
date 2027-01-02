@@ -316,6 +316,8 @@ Reachability reachableProgram(const LoweredProgram &program,
             if (replacement && replacement->unowned.contains(*owned))
               throw BackendUnsupportedError(
                   "edited body is the first to allocate its class");
+            if (replacement && replacement->allocated)
+              replacement->allocated->insert(*owned);
             // The allocated class's descriptors carry its complete cleanup.
             active(*owned);
             const auto &object = *mir.findClassInstance(*owned);

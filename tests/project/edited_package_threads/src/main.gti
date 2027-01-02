@@ -1,0 +1,12 @@
+import kit;
+
+int seen() {
+  return kit::calls;
+}
+
+int main() {
+  kit::note(2);
+  int first = seen();
+  kit::note(1);
+  return first * 10 + seen();
+}

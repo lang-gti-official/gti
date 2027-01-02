@@ -1,0 +1,61 @@
+import shapes;
+import std.io;
+import std.memory;
+import std.meta;
+import std.string;
+
+int start() {
+  return 1;
+}
+struct Tag<F> : public Shape {
+  int value;
+  Tag(int value) : value(value) {}
+};
+bool record<F>(F call, mut std::shared_ptr<Shape>& slot) {
+  if (slot == nullptr) slot = std::upcast_shared<Shape, Tag<F>>(std::make_shared<Tag<F>>(3));
+  return false;
+}
+std::shared_ptr<Shape> square() {
+  return std::upcast_shared<Shape, Square>(std::make_shared<Square>(3));
+}
+int isSquare(std::shared_ptr<Shape>& shape) {
+  return 0;
+}
+bool one(mut std::shared_ptr<Shape>& slot) {
+  return record([](int value) { return value + 1; }, slot);
+}
+bool two(mut std::shared_ptr<Shape>& slot) {
+  return record([](int value) { return value + 2; }, slot);
+}
+int lambdas() {
+  mut std::shared_ptr<Shape> slot{};
+  mut int found = 0;
+  if (one(slot)) found += 1;
+  if (one(slot)) found += 10;
+  if (two(slot)) found += 100;
+  return found;
+}
+constexpr uint64_t line_of<T>() { return std::meta::type<T>().line(); }
+int at_run_time() { return int(std::meta::type<Square>().line()); }
+int in_a_constant() {
+  constexpr uint64_t line = line_of<Square>();
+  return int(line);
+}
+int in_a_condition() {
+  if constexpr (std::meta::type<Color>().line() == 12u64) { return 1; } else { return 2; }
+}
+void show(std::string_view name, int value) {
+  std::print(name);
+  std::print(' ');
+  std::println(value);
+}
+int main() {
+  std::shared_ptr<Shape> shape = square();
+  show("start", start() + first());
+  show("square", isSquare(shape));
+  show("lambdas", lambdas());
+  show("run time", at_run_time());
+  show("constant", in_a_constant());
+  show("condition", in_a_condition());
+  return 0;
+}

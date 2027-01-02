@@ -1,0 +1,25 @@
+export module kit;
+
+export namespace kit {
+    struct Named {
+        std::string_view text;
+        int count;
+        Named(std::string_view text, int count) : text(text), count(count) {}
+    };
+
+    // Has a place to put something, but no text goes there.
+    int tick(mut int& number, int by) {
+        number += 1;
+        return 21 * number / by;
+    }
+
+    // Where it puts the text is not known from its body.
+    int count(Named value, mut int& number) {
+        mut std::string_view last = "none";
+        unsafe {
+            std::string_view* place = &last;
+            *place = value.text;
+        }
+        return tick(number, value.count);
+    }
+}

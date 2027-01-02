@@ -1,6 +1,7 @@
 #include "mir_verification_queries.h"
 #include "gti/mir_dominance.h"
 #include "gti/mir_effects.h"
+#include "mir_body_answers.h"
 #include "mir_carrier_flow.h"
 #include "mir_verification_support.h"
 #include <cstdio>
@@ -745,6 +746,9 @@ bool nullGuardedDestructor(const MirProgram &program,
   const auto *destructor = program.findDestructorInstance(*owner.destructor);
   if (!found || !destructor || destructor->owner != owner.id)
     return false;
+  // The build that compiled an omitted destructor proved its null path.
+  if (program.packageDestructor(destructor->id))
+    return true;
   const auto &body = destructor->body;
   enum class Fact { Unknown, Null, False, True };
   std::unordered_map<MirValueId, Fact> values;
@@ -3013,7 +3017,7 @@ bool ownedContentEntry(const MirBody &entryBody, const MirLoan &entryLoan,
         }
         const auto *callee =
             program->findFunctionInstance(*read.functionTarget);
-        if (!callee || callee->definitionKind != MirDefinitionKind::Source ||
+        if (!callee || !program->definedFunction(*callee) ||
             callee->returnBorrowOrigin != read.borrowOrigin ||
             (!viaReceiver &&
              callee->returnBorrowParameter != read.borrowArgument) ||
@@ -3046,6 +3050,12 @@ bool ownedContentEntry(const MirBody &entryBody, const MirLoan &entryLoan,
                    : actualPlace->type != owner->type))
             continue;
         }
+        if (program->checkedPackageDefinition(callee->id)) {
+          proven |= readsOwnedContents(
+              *program, *callee,
+              viaReceiver ? std::nullopt : std::optional{read.borrowArgument});
+          continue;
+        }
         for (const auto &contents : callee->body.loans) {
           const auto *formal = callee->body.findPlace(contents.source);
           if (formal &&
@@ -3062,6 +3072,29 @@ bool ownedContentEntry(const MirBody &entryBody, const MirLoan &entryLoan,
     return proven;
   };
   return prove(prove, entryBody, entryLoan);
+}
+
+bool readsOwnedContents(const MirProgram &program,
+                        const MirFunctionInstance &function,
+                        std::optional<std::size_t> parameter) {
+  if (program.checkedPackageDefinition(function.id)) {
+    const auto answers =
+        BodyAnswers::read(program.checkedPackageRetention(function.id));
+    return answers &&
+           std::ranges::find(answers->owned, parameter ? *parameter + 1 : 0) !=
+               answers->owned.end();
+  }
+  const auto &body = function.body;
+  return std::ranges::any_of(body.loans, [&](const auto &entry) {
+    const auto *formal = body.findPlace(entry.source);
+    return formal &&
+           (parameter
+                ? formal->root == MirPlaceRootKind::Binding &&
+                      *parameter < function.parameterBindings.size() &&
+                      formal->binding == function.parameterBindings[*parameter]
+                : formal->root == MirPlaceRootKind::This) &&
+           ownedContentEntry(body, entry, &program);
+  });
 }
 
 const MirInstruction *callResultReferenceAliases(const MirBody &body,

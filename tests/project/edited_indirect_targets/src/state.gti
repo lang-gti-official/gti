@@ -1,0 +1,9 @@
+export module app.state;
+import std.functional;
+export namespace state {
+mut int counter = 0;
+mut int other = 0;
+mut int fourth = 0;
+using Fn = std::function_ptr<int(int)>;
+using FnL = std::function_ptr<int(int64_t)>;
+}

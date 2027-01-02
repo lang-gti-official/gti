@@ -1,0 +1,9 @@
+// An edit binds a package's functions that take text from the package's object, as a whole build does.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 87
+$ python3 edit.py "? 1 : 0" "? 2 : 0"
+$ gti run --verbose
+? 97
+stderr: redid 1 and
+stderr: equal a whole build

@@ -1,0 +1,15 @@
+import std.functional;
+
+namespace tools {
+int helper(int value) { return value; }
+
+// Nothing calls it.
+std::function_ptr<int(int)> unused() {
+  return std::function_ptr<int(int)>(
+      [](int value) -> int { return helper(value); });
+}
+
+int used() { return 2; }
+}
+
+int main() { return tools::used(); }

@@ -1,0 +1,10 @@
+// A destructor calls a function that destroys another such object. The record
+// says that this stays inside the object, as each body that destroys one finds.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: 7
+$ python3 edit.py src/main.gti "width + 3" "width * 3"
+$ gti run --verbose
+stdout: 12
+stderr: redid 1 and
+stderr: 0 redone needlessly

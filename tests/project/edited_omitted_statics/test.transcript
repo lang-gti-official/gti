@@ -1,0 +1,40 @@
+// A function declares storage for itself. An edited program that omits the
+// function still knows of it, since other records name it.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: 25 26 label 2 2
+stdout: 14
+$ python3 edit.py src/main.gti "return value + 1;" "return value + 2;"
+$ gti run --verbose
+stdout: 25 26 label 2 3
+stdout: 15
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+// The storage moves with the code around it.
+$ python3 edit.py src/main.gti "    this.unit = made;" "    // How many.|    this.unit = made;"
+$ python3 edit.py src/main.gti "// And so does" "// Moved.|// And so does"
+$ python3 edit.py src/main.gti "return value + 2;" "return value + 3;"
+$ gti run --verbose
+stdout: 25 26 label 2 4
+stdout: 16
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "int now = second();" "int more = 1;|  int now = second() + more;"
+$ gti run --verbose
+stdout: 26 26 label 2 4
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+// The first call of `first` may change what is borrowed here, which only the
+// record of an omitted initializer says.
+$ python3 edit.py src/main.gti "use(total.value, plain(2))" "use(total.value, first())"
+$ gti build
+? 65
+$ python3 edit.py src/main.gti "use(total.value, first())" "use(total.value, plain(3))"
+$ gti run --verbose
+stdout: 26 26 label 2 4
+stdout: 17
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:

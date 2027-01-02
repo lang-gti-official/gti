@@ -1458,6 +1458,9 @@ private:
   // The lifecycle-dispatch contract MIR records for a source destructor of
   // a polymorphic class: it runs under its own class.
   bool recordedPhase(const MirDestructorInstance &destructor) const {
+    // One compiled elsewhere sets it itself.
+    if (program.packageDestructor(destructor.id))
+      return true;
     return destructor.definitionKind == MirDefinitionKind::Source &&
            destructor.dispatchState &&
            destructor.dispatchState->activeClass == destructor.owner;
@@ -1551,15 +1554,25 @@ private:
       const auto *destructor = program.findDestructorInstance(root.owner);
       const auto *owner =
           destructor ? program.findClassInstance(destructor->owner) : nullptr;
+      if (owner && !owner->polymorphic)
+        return false;
       const auto *row = plan.program().findBody(root);
       const auto *body = findMirBody(program, root);
       if (owner && row && row->role == LoweredBodyRole::SourceExecutable &&
-          body &&
-          (!owner->polymorphic || !receiverViewUsed(*body) ||
-           !derivedFrom(owner->id)))
+          body && (!receiverViewUsed(*body) || !derivedFrom(owner->id)))
         return false;
     }
     return reachesDispatch(root);
+  }
+  // One that this build compiles, or that the build which defines it did.
+  bool compiledConstructor(const MirConstructorInstance &target) {
+    if (program.packageConstructor(target.id))
+      return true;
+    const auto *compiled =
+        target.definitionKind == MirDefinitionKind::Source
+            ? this->body({MirBodyKind::Constructor, target.id})
+            : nullptr;
+    return compiled && compiled->shape;
   }
   // Whether any class of the sealed program has this class as a direct or
   // transitive base. A class nothing derives from is always destroyed as
@@ -2882,13 +2895,14 @@ private:
         if (observesDispatch(address) && !recordedPhase(target))
           return {};
         if (recordedPhase(target))
-          dispatch->preflightPhase(target.dispatchState->activeClass);
+          dispatch->preflightPhase(target.owner);
       }
       if (address.kind == MirBodyKind::Constructor && owner->polymorphic) {
         const auto &target = *program.findConstructorInstance(address.owner);
-        if (target.definitionKind != MirDefinitionKind::Source ||
-            !target.dispatchState ||
-            target.dispatchState->activeClass != owner->id)
+        if (!program.packageConstructor(target.id) &&
+            (target.definitionKind != MirDefinitionKind::Source ||
+             !target.dispatchState ||
+             target.dispatchState->activeClass != owner->id))
           return {};
         dispatch->preflightPhase(owner->id);
       }
@@ -3003,9 +3017,7 @@ private:
           const auto *target =
               program.findConstructorInstance(*stage.constructorTarget);
           if (!target || target->owner != instance(stage.info.type).id ||
-              target->definitionKind != MirDefinitionKind::Source ||
-              !this->body({MirBodyKind::Constructor, target->id}) ||
-              !this->body({MirBodyKind::Constructor, target->id})->shape)
+              !compiledConstructor(*target))
             return {};
         }
         return *storage == native_llvm::FreshObjectStorage::Local
@@ -3056,11 +3068,10 @@ private:
         else if (const auto *base =
                      program.findConstructorInstance(*stage.constructorTarget);
                  !base || base->owner != owner.id ||
-                 (base->definitionKind != MirDefinitionKind::Source &&
-                  !program.packageConstructor(base->id)) ||
-                 (contains(owner.type) &&
-                  (!this->body({MirBodyKind::Constructor, base->id}) ||
-                   !this->body({MirBodyKind::Constructor, base->id})->shape)))
+                 (contains(owner.type)
+                      ? !compiledConstructor(*base)
+                      : base->definitionKind != MirDefinitionKind::Source &&
+                            !program.packageConstructor(base->id)))
           return {};
         if (!session->layouts().findBaseSubobject(derived->type, owner.type))
           return {};
@@ -3099,9 +3110,7 @@ private:
           static_cast<void>(native_llvm::Lifetimes::preflightGeneratedEmpty(
               *session, *dispatch, body, stage));
         else if (!target || target->owner != object.id ||
-                 target->definitionKind != MirDefinitionKind::Source ||
-                 !this->body({MirBodyKind::Constructor, target->id}) ||
-                 !this->body({MirBodyKind::Constructor, target->id})->shape)
+                 !compiledConstructor(*target))
           return {};
         // Its descriptors publish this exact complete cleanup.
         dispatch->preflightState(object.id);

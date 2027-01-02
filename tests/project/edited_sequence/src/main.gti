@@ -1,0 +1,37 @@
+import std.vector;
+
+class Counter {
+  mut int total;
+
+public:
+  Counter(int start) : total(start) {}
+  ~Counter() {}
+  void add(int by) mut { this.total = this.total + by; }
+  int value() { return this.total; }
+};
+
+int first(int value) { return value + 1; }
+
+int second(int value) { return first(value) * 2; }
+
+T pick<T>(T one, T other) { return one; }
+
+int listed() {
+  mut std::vector<int> items{};
+  items.push_back(3);
+  items.push_back(4);
+  auto scale = [](int value) -> int { return value * 2; };
+  mut int sum = 0;
+  for (int item : items) { sum = sum + scale(item); }
+  return sum;
+}
+
+int divide(int a, int b) { return a / b; }
+
+int main() {
+  mut Counter counter{1};
+  counter.add(second(2));
+  counter.add(listed());
+  counter.add(pick(2, 3));
+  return counter.value();
+}

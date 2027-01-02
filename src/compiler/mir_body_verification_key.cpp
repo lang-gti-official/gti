@@ -217,11 +217,17 @@ public:
       stagedSymbol(id);
       return;
     }
-    if (!identities || !id || space == Space::Raw) {
+    if (space == Space::Symbol)
+      if (const auto local = bodyLocals.find(id); local != bodyLocals.end()) {
+        fields(3u, local->second);
+        return;
+      }
+    if ((!identities && bodyLocals.empty()) || !id || space == Space::Raw) {
       write(id);
       return;
     }
-    const auto name = identities->find(space, id);
+    const auto name =
+        identities ? identities->find(space, id) : std::string_view{};
     if (name.empty())
       fields(1u, id);
     else
@@ -243,6 +249,16 @@ public:
     }
   }
 
+  // How many bodies were analysed first decides the numbers of a body's own
+  // locals. A receipt numbers them by the places of the body.
+  std::unordered_map<SymbolId, std::size_t> bodyLocals;
+  void numberLocals(const MirBody &body) {
+    for (const auto &place : body.places)
+      if (place.root == MirPlaceRootKind::Binding && place.binding &&
+          place.symbol)
+        bodyLocals.emplace(place.symbol, bodyLocals.size());
+  }
+
   void stagedSymbol(SymbolId id) {
     const auto found = instanceSymbols.find(id);
     const auto *record =
@@ -250,8 +266,8 @@ public:
     const auto kind = found != instanceSymbols.end() ? found->second
                       : record                       ? record->kind
                                                      : SymbolKind::Field;
-    if (kind != SymbolKind::LocalVariable && kind != SymbolKind::Parameter &&
-        kind != SymbolKind::LambdaCapture) {
+    const bool function = record && StagedLocals::function(kind);
+    if (!function && !StagedLocals::local(kind)) {
       fields(1u, id);
       return;
     }
@@ -260,12 +276,18 @@ public:
     if (first)
       locals->symbols.push_back(id);
     fields(2u, number->second);
+    if (!first)
+      return;
+    if (function)
+      fields(record->sourceUnit, record->nameSpan.start, record->nameSpan.end,
+             record->qualifiedName);
+    else
+      ordered.push_back(number->second);
   }
   // Lowering may compare the numbers of two locals.
+  std::vector<std::size_t> ordered;
   void localOrder() {
-    std::vector<std::size_t> order(locals->symbols.size());
-    for (std::size_t i = 0; i < order.size(); ++i)
-      order[i] = i;
+    auto order = ordered;
     std::ranges::sort(order, {}, [&](auto i) { return locals->symbols[i]; });
     write(order);
   }
@@ -909,21 +931,26 @@ struct StagedProgramIdentity {
                  hostedStartupPlan, hostedStartupBody, moduleBody,
                  threadLocalStorage, payloadEnums, integralEnums, classes,
                  classesByType, unionMembers, noAmbientStorageImports,
-                 checkedPackageDefinitions, omitsApplicationDefinitions,
-                 hiddenImplementations, assumedPointerTargets,
+                 failureFreeImports, checkedPackageDefinitions,
+                 omitsApplicationDefinitions, omitsThreadStart,
+                 hiddenImplementations, assumedPointerTargets, omittedStatics,
                  packageRetentions, packageConstructors, regionRelations,
-                 packageDestructors, functions, nativeCallbacks, threadTasks,
-                 constructors, destructors, lambdas] = program;
+                 packageDestructors, packageLambdas, lifecycleStorage,
+                 functions, nativeCallbacks, threadTasks, constructors,
+                 destructors, lambdas] = program;
     // Derived lookup indexes, like the archive's.
     static_cast<void>(classesByType);
     static_cast<void>(unionMembers);
     // As for the archive, a unit never stands for a partial application:
     // its verification must not rest on assumptions about omitted code.
     // Staging binds no package definition either, so there is none to name.
-    if (omitsApplicationDefinitions || !hiddenImplementations.empty() ||
-        !assumedPointerTargets.empty() || !checkedPackageDefinitions.empty() ||
-        !packageRetentions.empty() || !packageConstructors.empty() ||
-        !packageDestructors.empty() || !incompleteBodies.empty())
+    if (omitsApplicationDefinitions || omitsThreadStart ||
+        hiddenImplementations != HirProgram::HiddenImplementations{} ||
+        !assumedPointerTargets.empty() || !omittedStatics.empty() ||
+        !checkedPackageDefinitions.empty() || !packageRetentions.empty() ||
+        !packageConstructors.empty() || !packageDestructors.empty() ||
+        !packageLambdas.empty() || !lifecycleStorage.empty() ||
+        !failureFreeImports.empty() || !incompleteBodies.empty())
       throw std::logic_error("Incomplete verified macro identity");
 
     // The program-wide native layout flag is not part of the identity: it can
@@ -1026,16 +1053,19 @@ struct StagedProgramIdentity {
     BodyKeyWriter w(hir, graph, model, locals);
     const auto &[FOREIGN, owners, native, valid, debug, execution, kind, seal,
                  enums, symbols, classes, classesByType, packageEntries,
-                 packageConstructors, packageDestructors, hidden, pointers,
-                 functions, adapters, tasks, ctors, dtors, lambdas,
-                 initialization, entry, embedding, module, tls, sourceValues] =
-        hir;
+                 packageConstructors, packageDestructors, packageLambdas,
+                 lambdaChecks, hidden, pointers, statics, functions, adapters,
+                 tasks, ctors, dtors, lambdas, initialization, entry, embedding,
+                 module, tls, sourceValues] = hir;
     // Staged programs have no linker or local package receipts, and no
     // previous application build.
     if (!packageEntries.empty() || !packageConstructors.empty() ||
-        !packageDestructors.empty() || !hidden.empty() || !pointers.empty())
+        !packageDestructors.empty() || !packageLambdas.empty() ||
+        hidden != HirProgram::HiddenImplementations{} || !pointers.empty() ||
+        !statics.empty())
       return {};
     static_cast<void>(classesByType);
+    static_cast<void>(lambdaChecks);
     // owners simply keep source nodes alive. The identity includes every
     // referenced node. The auxiliary lookup indices are not an input to
     // MIR construction. The analysis seal supplies target and source trust.
@@ -1210,6 +1240,7 @@ functionBodyVerificationKey(const MirBody &body, const MirProgram *program,
                             const FunctionReceiptIdentities *identities) {
   BodyKeyWriter writer(body, program);
   writer.identities = identities;
+  writer.numberLocals(body);
   // These optional tables use additional source anchors. Keep their raw
   // identities until their consuming verifiers support the same translation.
   writer.relativeSourceLabels = !body.sourceDebug.tables &&
@@ -1262,6 +1293,7 @@ functionLoanVerificationKey(std::string_view structuralKey, const MirBody &body,
                             const FunctionReceiptIdentities *identities) {
   BodyKeyWriter writer;
   writer.identities = identities;
+  writer.numberLocals(body);
   writer.fields(std::string_view("mir-loan-query-inputs-v2"), structuralKey,
                 carried);
   if (!writer.complete)

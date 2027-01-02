@@ -1,0 +1,29 @@
+// The lambdas of an edited function that the edit left alone are not done again, wherever it moves them.
+env GTI_EDIT_COMPARE=1
+env GTI_REDONE_FUNCTIONS=redone.tsv
+$ gti run
+stdout: 881 8 22 1 6 8
+// One that fails reports the line that it is on now.
+$ python3 edit.py src/main.gti "int from = 8;" "int unused = 0;@@  int from = 9;"
+$ gti run --verbose
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "fails(2));" "fails(0));"
+$ python3 edit.py src/main.gti "divide(from, value) + from / value;" "from / value;"
+$ gti run --verbose
+? 70
+stderr: redid 3 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+stderr: src/main.gti:51: runtime error[GTI-R0002]
+$ python3 edit.py src/main.gti "int unused = 0;" "// Two lines@@  // here."
+$ gti run --verbose
+? 70
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+stderr: src/main.gti:52: runtime error[GTI-R0002]
+$ gti run --no-cache
+? 70
+stderr: src/main.gti:52: runtime error[GTI-R0002]

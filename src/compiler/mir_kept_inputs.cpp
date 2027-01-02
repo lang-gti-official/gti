@@ -1,5 +1,6 @@
 #include "mir_kept_inputs.h"
 
+#include "mir_body_answers.h"
 #include "mir_text_contracts.h"
 #include "mir_verification_queries.h"
 #include "mir_verification_support.h"
@@ -280,7 +281,11 @@ std::optional<std::string>
 KeptInputs::packageRecord(const MirFunctionInstance &function,
                           const MirRetainingStoreEffects &effects) {
   auto record = packageRetention(program, function, effects);
-  if (!record || !effects.complete)
+  if (!record)
+    return record;
+  if (writesOwnedText(function.id))
+    markOwnedText(*record);
+  if (!effects.complete)
     return record;
   // As for an input that is lent. `lent` only adds views of the input's own
   // storage to what counts, and `direct` only leaves out calls that are given
@@ -305,6 +310,35 @@ KeptInputs::packageRecord(const MirFunctionInstance &function,
   return record;
 }
 
+bool KeptInputs::writesOwnedText(HirFunctionInstanceId function) {
+  if (!ownedText)
+    ownedText = ownedTextWriters(program);
+  return ownedText->contains(function);
+}
+
+std::optional<bool> KeptInputs::recorded(const Query &query,
+                                         const std::string &record) {
+  const auto [found, fresh] =
+      answered.try_emplace(std::pair{query.kind, query.callee});
+  if (fresh)
+    if (auto answers = BodyAnswers::read(record))
+      found->second = std::make_shared<const BodyAnswers>(*std::move(answers));
+  if (!found->second)
+    return std::nullopt;
+  return query.input == closure ||
+         found->second->keeps(query.input == receiver ? 0 : query.input + 1,
+                              query.how.lent, query.how.direct,
+                              query.how.routes);
+}
+
+bool KeptInputs::recordedLambda(const Query &query, const std::string &record) {
+  auto asked = query;
+  // The record counts its captures as the first input.
+  if (query.input == closure)
+    asked.input = receiver;
+  return recorded(asked, record).value_or(true);
+}
+
 std::optional<bool> KeptInputs::resolve(const Query &query, Callee &callee) {
   if (query.kind == MirBodyKind::Function) {
     const auto *function = program.findFunctionInstance(query.callee);
@@ -326,6 +360,9 @@ std::optional<bool> KeptInputs::resolve(const Query &query, Callee &callee) {
                      (query.how.routes & route(index)) != 0 &&
                      mirTypeMayCarryTextOrReference(program, type);
             });
+      if (const auto known =
+              recorded(query, program.checkedPackageRetention(query.callee)))
+        return known;
       const auto retained = analysis.retainingStores(query.callee);
       // The producer asked the body. What the named stores keep is known at
       // the call.
@@ -361,8 +398,8 @@ std::optional<bool> KeptInputs::resolve(const Query &query, Callee &callee) {
               &function->parameterBindings};
   } else if (query.kind == MirBodyKind::Constructor) {
     // A package supplies only constructors that write nothing but the object.
-    if (program.packageConstructor(query.callee))
-      return false;
+    if (const auto *record = program.packageConstructor(query.callee))
+      return recorded(query, *record).value_or(false);
     const auto *constructor = program.findConstructorInstance(query.callee);
     if (!constructor ||
         constructor->definitionKind != MirDefinitionKind::Source)
@@ -371,8 +408,8 @@ std::optional<bool> KeptInputs::resolve(const Query &query, Callee &callee) {
               &constructor->parameterBindings};
   } else if (query.kind == MirBodyKind::Destructor) {
     // A package supplies only destructors that write nothing but the object.
-    if (program.packageDestructor(query.callee))
-      return false;
+    if (const auto *record = program.packageDestructor(query.callee))
+      return recorded(query, *record).value_or(false);
     const auto *destructor = program.findDestructorInstance(query.callee);
     if (!destructor || destructor->definitionKind != MirDefinitionKind::Source)
       return true;
@@ -380,8 +417,10 @@ std::optional<bool> KeptInputs::resolve(const Query &query, Callee &callee) {
     static const std::vector<HirBindingId> noBindings;
     callee = {&destructor->body, &noTypes, &noBindings};
   } else {
+    if (const auto *record = program.packageLambda(query.callee))
+      return recordedLambda(query, *record);
     const auto *lambda = program.findLambda(query.callee);
-    if (!lambda)
+    if (!lambda || lambda->definitionKind != MirDefinitionKind::Source)
       return true;
     callee = {&lambda->body, &lambda->parameterTypes,
               &lambda->parameterBindings};
@@ -618,12 +657,76 @@ bool KeptInputs::cleanupKeeps(const MirBody &body,
     return true;
   how.routes = route(receiver);
   return std::any_of(recipes.begin(), recipes.end(), [&](const auto *recipe) {
-    const auto destructors = analysis.cleanupDestructors(*recipe);
-    return !destructors ||
-           std::any_of(destructors->begin(), destructors->end(), [&](auto id) {
-             return keeps({MirBodyKind::Destructor, id, receiver, how});
-           });
+    return cleanupKeeps(analysis.cleanupRuns(*recipe), how);
   });
+}
+
+bool KeptInputs::cleanupKeeps(const std::optional<MirCleanup> &cleanup,
+                              How how) {
+  return !cleanup ||
+         std::ranges::any_of(cleanup->omitted,
+                             [&](const auto record) {
+                               const auto answers = BodyAnswers::read(record);
+                               return answers &&
+                                      answers->keeps(0, how.lent, how.direct,
+                                                     how.routes);
+                             }) ||
+         std::ranges::any_of(cleanup->destructors, [&](const auto id) {
+           return keeps({MirBodyKind::Destructor, id, receiver, how});
+         });
+}
+
+std::string KeptInputs::cleanupRecord(HirClassInstanceId view) {
+  const auto cleanup = analysis.cleanupRuns(view);
+  if (!cleanup)
+    return "?";
+  BodyAnswers result{.outside = true};
+  std::set<std::size_t> targets;
+  bool known = true;
+  const auto add = [&](const BodyAnswers &answers) {
+    if (!answers.outside)
+      return;
+    known &= answers.targets.has_value();
+    if (answers.targets)
+      targets.insert(answers.targets->begin(), answers.targets->end());
+  };
+  for (const auto record : cleanup->omitted)
+    if (const auto answers = BodyAnswers::read(record))
+      add(*answers);
+  for (const auto id : cleanup->destructors) {
+    if (const auto *record = program.packageDestructor(id)) {
+      if (const auto answers = BodyAnswers::read(*record))
+        add(*answers);
+      continue;
+    }
+    if (analysis.packageDestructor(id))
+      continue;
+    const auto roots = analysis.destructorTargets(id);
+    known &= roots.has_value();
+    if (roots)
+      for (const auto root : *roots)
+        targets.insert(root == mirCallerReach ? BodyAnswers::reach : 0);
+  }
+  if (known)
+    result.targets.emplace(targets.begin(), targets.end());
+  for (const bool lent : {false, true})
+    for (const bool direct : {false, true}) {
+      const auto kept = [&](const std::optional<HirDestructorInstanceId> id,
+                            std::string_view record) {
+        if (id)
+          return keepsInput(MirBodyKind::Destructor, *id, receiver, lent,
+                            direct, route(receiver));
+        const auto answers = BodyAnswers::read(record);
+        return answers && answers->keeps(0, lent, direct, route(receiver));
+      };
+      if (std::ranges::any_of(
+              cleanup->omitted,
+              [&](const auto record) { return kept({}, record); }) ||
+          std::ranges::any_of(cleanup->destructors,
+                              [&](const auto id) { return kept(id, {}); }))
+        result.kept.push_back({0, lent, direct, route(receiver)});
+    }
+  return result.text();
 }
 
 bool KeptInputs::keeps(const Query &query) {
@@ -661,6 +764,12 @@ bool KeptInputs::ask(const Query &query) {
   }
   solving.clear();
   return answers.at(query).kept;
+}
+
+bool KeptInputs::keepsInput(MirBodyKind kind, std::size_t callee,
+                            std::size_t input, bool lent, bool direct,
+                            Routes routes) {
+  return ask({kind, callee, input, {lent, direct, routes}});
 }
 
 bool KeptInputs::functionKeeps(HirFunctionInstanceId function,

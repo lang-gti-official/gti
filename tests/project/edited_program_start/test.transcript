@@ -1,0 +1,28 @@
+// The code that initializes the program and starts it is redone with what it
+// calls, and nothing else is.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: 8
+$ python3 edit.py src/main.gti "return wanted;" "mut std::vector<int> rows{}; rows.push_back(wanted); return rows[0u64] + 1;"
+$ gti run --verbose
+stdout: 9
+stderr: redid 1 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "rows[0u64]" "rows[1u64]"
+$ gti run --verbose
+? 70
+stderr: ; 0 redone needlessly
+stderr: index_out_of_bounds
+$ python3 edit.py src/main.gti "mut std::vector<int> rows{}; rows.push_back(wanted); return rows[1u64] + 1;" "return wanted + 1;"
+$ gti run --verbose
+stdout: 9
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "std::println(seen + other(0));" "std::println(seen);"
+$ gti run --verbose
+stdout: 8
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ gti run --no-cache
+stdout: 8

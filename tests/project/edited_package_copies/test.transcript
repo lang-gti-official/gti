@@ -1,4 +1,5 @@
 // An edit build calls a function that cannot fail as the last whole build did, not through a copy from the package that compiled it too.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 env GTI_EDIT_COMPARE=1
 env GTI_TRACE_PACKAGE_SOURCE_RETRY=1
 $ gti run
@@ -8,4 +9,40 @@ $ python3 edit.py "int base = 1;" "int base = 2;"
 $ gti run --verbose
 ? 57
 stderr: compiled only 1 edited function
+stderr: equal a whole build
+// Nor does an edit call that copy while something borrows another part of what
+// it writes.
+$ python3 edit.py "  kit::replace_right();" "  kit::replace_right(); kit::replace_right();"
+$ gti run --verbose
+? 57
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+// Without what made the package's record too coarse, the kept functions still
+// are those that the last build compiled from source.
+$ python3 edit.py "int& left = " "int left = "
+$ gti run --verbose
+? 57
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py "  kit::replace_right(); kit::replace_right();" ""
+$ gti run --verbose
+? 57
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+
+// Here only one function has to come from source.
+$ rm -rf build
+$ python3 edit.py "int left = " "kit::replace_direct(); int& left = "
+$ python3 edit.py "  View view" "  kit::replace_direct(); View view"
+$ gti run
+? 57
+stderr: gti package source retry: selective bodies=1
+$ python3 edit.py "int& left = " "int left = "
+$ gti run --verbose
+? 57
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
 stderr: equal a whole build

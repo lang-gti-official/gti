@@ -1,0 +1,8 @@
+import words;
+int mixed(int start) {
+  return words::around!{first(1), second(2), third(3)} + start;
+}
+int main() { return mixed(0); }
+int first(int value) { return value; }
+int second(int value) { return value; }
+int third(int value) { return value; }

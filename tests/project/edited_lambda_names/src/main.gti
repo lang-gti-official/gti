@@ -1,0 +1,20 @@
+import std.format;
+
+int once<F>(int value, F change) { return change(value); }
+int through<F>(int value, F change) {
+  int changed = once(value, change);
+  return changed * 10;
+}
+
+int table() {
+  // Here.
+  int first = through(1, [](int value) -> int { return value + 1; });
+  int second = through(1, [](int value) -> int { return value + 2; });
+  int third = through(1, [](int value) -> int { return value + 3; });
+  return first + second * 100 + third * 10000;
+}
+
+int main() {
+  std::println("table {}", table());
+  return 0;
+}

@@ -1,5 +1,6 @@
 // A package and its consumer share objects, thread-local variables and cleanup, through interfaces and callbacks.
 // The package warns that its global is never destroyed. Its compiled code is used all the same.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ gti run --verbose
 stdout: 9 5
 stdout: events 15

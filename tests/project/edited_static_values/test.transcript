@@ -1,0 +1,32 @@
+// An edit can change the value of any kind of static.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 0
+// A constant table.
+$ python3 edit.py "{1, 2, 3}" "{7, 8, 9}"
+$ gti run --verbose
+? 0
+stdout: table 9
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+// A static that is not mutable.
+$ python3 edit.py "limit = 5;" "limit = 6;"
+$ gti run --verbose
+? 0
+stdout: fixed 6
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+// Two values trade places.
+$ python3 edit.py "first = 100;@@  static mut int second = 200;" "first = 200;@@  static mut int second = 100;"
+$ gti run --verbose
+? 0
+stdout: after 200100
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+// Text.
+$ python3 edit.py "old" "newer"
+$ gti run --verbose
+? 0
+stdout: label newer
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:

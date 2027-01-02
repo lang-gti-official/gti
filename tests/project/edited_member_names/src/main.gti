@@ -1,0 +1,22 @@
+import std.cthread;
+import std.io;
+
+int locks() {
+  mut std::mtx_t handle = 0;
+  unsafe {
+    if (std::mtx_init(handle, std::mtx_plain) == std::thrd_success) {
+      std::mtx_destroy(handle);
+      return 1;
+    }
+  }
+  return 0;
+}
+
+int invoke(int value) { return value; }
+int size(int value) { return invoke(value) + 10; }
+int other() { return locks() + 100; }
+
+int main() {
+  std::println(size(2) + other());
+  return 0;
+}

@@ -1,0 +1,19 @@
+export module kit;
+
+export namespace kit {
+  bool matches(std::string_view text, std::string_view prefix) {
+    if (prefix.size() > text.size()) {
+      return false;
+    }
+    for (mut std::size_t i = 0; i < prefix.size(); i++) {
+      if (text[i] != prefix[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  int score(std::string_view text) {
+    return matches(text, "ab") ? 7 : 2;
+  }
+}

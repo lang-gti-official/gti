@@ -1,0 +1,22 @@
+// The code of a lambda or function that an edit removes leaves the program, with what only it called.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 6
+$ python3 edit.py "value + 1" "[](int by) -> int { return by + int(same<int16_t>(1i16)); }(value)"
+$ gti run --verbose
+? 6
+stderr: equal a whole build
+$ python3 edit.py "[](int by) -> int { return by + int(same<int16_t>(1i16)); }(value)" "value + int(same<int16_t>(3i16))"
+$ gti run --verbose
+? 8
+stderr: equal a whole build
+$ python3 edit.py --remove
+$ gti run --verbose
+? 4
+stderr: 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py "value + 2" "value + 4"
+$ gti run --verbose
+? 6
+stderr: 0 redone needlessly
+stderr: equal a whole build

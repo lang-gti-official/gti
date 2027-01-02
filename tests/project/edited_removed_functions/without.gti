@@ -1,0 +1,9 @@
+import std.functional;
+
+namespace tools {
+int helper(int value) { return value; }
+
+int used() { return 2; }
+}
+
+int main() { return tools::used(); }

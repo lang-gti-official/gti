@@ -1,0 +1,38 @@
+import std.format;
+import std.string;
+
+int half(int value) { return value / 2; }
+int twice(int value) { return half(value) * 4; }
+constexpr int size() { return 4; }
+T same<T>(T value) { return value; }
+
+class Count {
+  mut int value;
+
+public:
+  Count(int value) : value(half(value)) {}
+  int get() { return this.value; }
+};
+
+int warned(int value) {
+  mut int kept = value;
+  return kept;
+}
+
+constexpr int near() { return 1; }
+int early() {
+  constexpr int held = near();
+  return held;
+}
+constexpr int later() { return 1; }
+int after() {
+  constexpr int held = near();
+  return held;
+}
+
+int main() {
+  constexpr int held = size();
+  auto next = [](int value) -> int { return twice(value); };
+  std::println("{} {} {}", next(held), Count(same(6)).get(), warned(1));
+  return early() - after();
+}

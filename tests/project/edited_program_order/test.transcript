@@ -1,0 +1,69 @@
+// The initializer of `start` runs `size`, and `later` comes after it.
+$ gti build
+// Through a function.
+$ python3 edit.py src/main.gti "return wanted;" "return wanted + middle();"
+$ gti build
+? 65
+stderr: error[GTI-S2068]
+// Through a method.
+$ python3 edit.py src/main.gti "return wanted + middle();" "return wanted + Table(1).count();"
+$ gti build
+? 65
+stderr: error[GTI-S2068]
+// Through a constructor.
+$ python3 edit.py src/main.gti "return wanted + Table(1).count();" "return wanted + Bad().x;"
+$ gti build
+? 65
+stderr: error[GTI-S2068]
+// Through a destructor.
+$ python3 edit.py src/main.gti "return wanted + Bad().x;" "{ Gone gone{}; } return wanted;"
+$ gti build
+? 65
+stderr: error[GTI-S2068]
+// Through a lambda.
+$ python3 edit.py src/main.gti "{ Gone gone{}; } return wanted;" "return wanted + read();"
+$ gti build
+? 65
+stderr: error[GTI-S2068]
+// Through code that never runs.
+$ python3 edit.py src/main.gti "return wanted + read();" "return wanted + unreached();"
+$ gti build
+? 65
+stderr: error[GTI-S2068]
+// What the edited function itself has not changed, but what it calls has.
+$ python3 edit.py src/main.gti "return wanted + unreached();" "return wanted;"
+$ gti build
+$ python3 edit.py src/main.gti "return 7;" "return late();"
+$ gti build
+? 65
+stderr: error[GTI-S2068]
+$ python3 edit.py src/main.gti "int inner() { return late(); }" "int inner() { return 8; }"
+env GTI_EDIT_COMPARE=1
+$ gti build --verbose
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+// These are initialized by then.
+$ python3 edit.py src/main.gti "return wanted;" "return wanted + Table(3).rows;"
+$ gti build --verbose
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "return wanted + Table(3).rows;" "return wanted + readFirst();"
+$ gti build --verbose
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "return wanted + readFirst();" "return wanted + one();"
+$ gti build --verbose
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+// A library function that the last build checked and did not compile is checked
+// with the initializer that reaches it, and no more of the library is.
+$ python3 edit.py src/main.gti "  all.push_back(3);" "  // Nothing."
+$ gti build
+$ python3 edit.py src/main.gti "return wanted + one();" "mut std::vector<uint32_t> all{}; all.push_back(3u32); return wanted;"
+$ gti build --verbose
+stderr: compiled only 1 edited function
+!stderr: the last build did not check it
+stderr: equal a whole build

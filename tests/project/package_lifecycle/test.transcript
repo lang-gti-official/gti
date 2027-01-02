@@ -1,7 +1,16 @@
 // An application binds a package's constructors and destructors. A fact about one that its callers see gives the same result as the package's source.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ cp lib/src/lib.gti library.gti
 $ gti run --verbose
 stderr: imported 5 checked package instances before body lowering
+
+// The package says what its constructor does, also to an edited build.
+env GTI_EDIT_COMPARE=1
+$ sh -c "sed 's/int source = 20;/int source = 10 + 10;/' src/main.gti > edit && mv edit src/main.gti"
+$ gti run --verbose
+stderr: compiled only 1 edited function
+stderr: 0 redone needlessly
+unset GTI_EDIT_COMPARE
 
 // Neither touches storage, keeps a borrow or keeps text.
 $ cp uses/storage.gti src/main.gti

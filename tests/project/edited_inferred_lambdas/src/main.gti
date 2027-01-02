@@ -1,0 +1,58 @@
+import std.format;
+import std.functional;
+import std.utility;
+
+int direct(int extra) {
+  int more = 2;
+  auto add = [more](value) -> int { return int(value) + more; };
+  return add(3) + extra;
+}
+
+int several(int extra) {
+  int more = 2;
+  auto twice = [more](value) -> int { return int(value) * more; };
+  return twice(3) + twice(2.5) + extra;
+}
+
+int wrapped(int extra) {
+  std::function<int(int)> run{[](value) { return value + 7; }};
+  return run(1) + extra;
+}
+
+struct Event {
+  int n;
+  Event(int v) : n(v) {}
+};
+struct Window {
+  mut int clicks;
+  Window(int v) : clicks(v) {}
+};
+concept Click<F> = requires(F& callback, Event event, mut Window& window) {
+  { callback(event, window) } -> void;
+};
+void click<F>(F callback, mut Window& window)
+  requires Click<F> {
+  Event event{42};
+  std::move_only_function<void(Event, mut Window&)> stored{std::move(callback)};
+  stored(event, window);
+}
+int clicks(int extra) {
+  mut Window window{0};
+  int each = 2;
+  click([each](event, mut &target) { target.clicks += event.n * each; }, window);
+  return window.clicks + extra;
+}
+
+// The only call is in a lambda that an edit leaves alone.
+int inside(int extra) {
+  int more = 2;
+  auto add = [more](value) -> int { return int(value) + more; };
+  auto call = [add]() -> int { return add(3); };
+  return call() + extra;
+}
+
+int main() {
+  std::println("{} {} {} {} {}", direct(0), several(0), wrapped(0), clicks(0),
+               inside(0));
+  return 0;
+}

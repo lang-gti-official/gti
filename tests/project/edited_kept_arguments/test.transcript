@@ -1,0 +1,25 @@
+// What uses a constructor relies on which of the arguments the object keeps.
+// An edit that keeps the same ones changes the constructor alone.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 48
+$ python3 edit.py src/main.gti "size()) + extra)" "size()) + extra + 1)"
+$ gti run --verbose
+? 50
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+// One that keeps another is checked wherever such an object is made, and nowhere else.
+$ python3 edit.py src/main.gti ": text(first), width(int(second.size())" ": text(second), width(int(first.size())"
+$ gti build
+? 65
+stderr: error[GTI-
+$ gti build --no-cache
+? 65
+stderr: error[GTI-
+$ python3 edit.py src/main.gti "Label label{fixed, name.view(), 1};" "Label label{name.view(), fixed, 1};"
+$ gti run --verbose
+? 50
+stderr: compiled only
+stderr: 0 redone needlessly;
+stderr: equal a whole build

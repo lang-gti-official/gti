@@ -1,0 +1,4 @@
+manifest-version = 1
+[package]
+name = "edited_storage_parts"
+version = "1.0.0"

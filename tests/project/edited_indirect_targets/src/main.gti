@@ -1,0 +1,22 @@
+import std.functional;
+import app.state;
+import app.glue;
+import deplambda;
+int through(state::Fn fn) { return fn(0); }
+int via_field(lib::Holder holder) { return holder.fn(0); }
+int via_global() { return lib::global_fn(0); }
+int via_lambda() {
+  mut int& held = state::other;
+  int result = through(lib::lambda_fn());
+  held = held + result;
+  return held;
+}
+int via_dep() { return through(dep::make_dep()); }
+int helper(int value) { return value; }
+int main() {
+  int a = through(lib::chosen(1));
+  int b = via_field(lib::holder());
+  int c = via_global();
+  int d = via_lambda();
+  return a + b + c + d + lib::glue_ptr()(0) + lib::count() + lib::has_long() + lib::long_user() + via_dep() + helper(0);
+}

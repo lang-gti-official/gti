@@ -1,0 +1,20 @@
+// An edit knows which part of static storage the functions that it reuses use, as a whole build does.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 19
+$ python3 edit.py "by + 1" "by + 2"
+$ gti run --verbose
+? 21
+stderr: redid 1 and
+stderr: equal a whole build
+// A function that uses another part is a change for all that call it.
+$ python3 edit.py "pair.a.right += 4" "pair.b.right += 4"
+$ gti run --verbose
+? 13
+stderr: 0 redone needlessly
+stderr: equal a whole build
+// A caller that keeps a loan of that part is checked again.
+$ python3 edit.py "pair.b.right += 4" "pair.a.left += 4"
+$ gti build --verbose
+? 65
+stderr: error[GTI-S2045]

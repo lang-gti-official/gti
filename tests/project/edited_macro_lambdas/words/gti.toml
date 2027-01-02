@@ -1,0 +1,5 @@
+manifest-version = 1
+
+[package]
+name = "words"
+version = "1.0.0"

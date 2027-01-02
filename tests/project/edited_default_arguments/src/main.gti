@@ -1,0 +1,13 @@
+import kit;
+import std.format;
+
+int shown(int value) {
+  kit::Box<int> box{value};
+  kit::Plain plain{value};
+  return box.total() * 1000 + box.through([](int count) -> int { return count + 1; }) * 10 + plain.get();
+}
+
+int main() {
+  std::println("{}", shown(1));
+  return 0;
+}

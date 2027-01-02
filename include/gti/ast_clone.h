@@ -47,6 +47,9 @@ struct AstCloneOptions {
   // Applied to each copied macro-argument capture after its tokens, for the
   // source facts a capture keeps beside them (origins and start).
   std::function<void(SyntaxCapture &)> capture;
+  // Applied to the extent of each copied statement and to where each copied
+  // expression was written.
+  std::function<void(SourceSpan &)> span;
 };
 
 // `expansion`, when nonzero, is stamped on every copied token

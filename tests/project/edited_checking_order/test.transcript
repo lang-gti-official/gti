@@ -1,0 +1,56 @@
+// What a check finds of a function can depend on which functions it checks first. An edited build checks few of them, and finds what the last build did.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 22
+$ python3 edit.py src/main.gti "{ return make(name); }" "{ Kept kept = make(name); return make(name); }"
+$ gti run --verbose
+? 22
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "+ extra;" "+ extra + 1;"
+$ gti run --verbose
+? 23
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "Kept(late(1), name)" "Kept(late(2), name)"
+$ gti run --verbose
+? 24
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "+ kept.slot;" "+ kept.slot + 1;"
+$ gti run --verbose
+? 26
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "{ return back(name, n); }" "{ return back(name, n - 0); }"
+$ gti run --verbose
+? 26
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+// An added call to a later function takes the check on to what is between them, which then reads a function that is not finished.
+$ python3 edit.py src/main.gti "int n) { return Kept(n, name); }" "int n) { return Kept(late(n), name); }"
+env GTI_REDONE_FUNCTIONS=redone.tsv
+$ gti run --verbose
+? 26
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ cat redone.tsv
+stdout: what is known of 'first' where it is checked changed	between
+stdout: what is known of 'first' where it is checked changed	in lambdas
+$ python3 edit.py src/main.gti "int n) { return Kept(late(n), name); }" "int n) { return Kept(n + 0, name); }"
+$ gti run --verbose
+? 26
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+// So does a lambda that a macro makes, which the edit of the function around it leaves alone.
+$ python3 edit.py src/main.gti "return both + start;" "return start + both;"
+$ gti run --verbose
+? 26
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build

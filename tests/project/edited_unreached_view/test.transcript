@@ -12,5 +12,5 @@ stderr: gti edit compare:
 $ python3 edit.py "Mine mine{};@@  return use(mine) + value;" "Plain plain{};@@  return use(plain) + value - 1;"
 $ gti run --verbose
 ? 3
-stderr: compiled only 2 edited functions
-stderr: gti edit compare: 1 edited bodies a whole build does not reach
+stderr: compiled only 1 edited function
+stderr: equal a whole build

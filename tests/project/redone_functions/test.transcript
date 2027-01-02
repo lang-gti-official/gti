@@ -1,0 +1,79 @@
+// An edited build says which functions it did again and why. Only an edit to a function, or a change to something it relies on, is a good reason.
+env GTI_EDIT_COMPARE=1
+$ gti run --verbose
+? 19
+!stderr: redid
+stderr: compiled every function, because no earlier build left a record
+$ python3 edit.py main.gti "value + 1" "value + 2"
+$ gti run --verbose
+? 20
+stderr: redid 1 and reused 1 functions; 0 redone needlessly;
+stderr: equal a whole build
+// Only what changed since the last build counts, not since the last complete one. A lambda in an edited function is one of its own, and a generic instance that runs it relies on what the lambda does, not on its caller.
+$ python3 edit.py main.gti "total + twice(4)" "total + twice(5)"
+env GTI_REDONE_FUNCTIONS=redone.tsv
+$ gti run --verbose
+? 22
+stderr: redid 1 and reused 7 functions; 0 redone needlessly;
+stderr: equal a whole build
+$ python3 show.py redone.tsv
+? 0
+stdout: yes function main: its own code changed
+!stdout: answer
+!stdout: lambda
+!stdout: apply
+!stdout: Counter
+// The same holds for a lambda that changes but does the same kind of thing.
+$ python3 edit.py main.gti "return value * 2" "return value * 3"
+$ gti run --verbose
+? 27
+stderr: redid 2 and reused 6 functions; 0 redone needlessly;
+stderr: equal a whole build
+// One that can no longer fail changes what its caller relies on.
+$ python3 edit.py main.gti "return value * 3" "return value"
+$ gti run --verbose
+? 17
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 show.py redone.tsv
+? 0
+stdout: yes function apply: what a lambda that it calls does changed
+// So does one with another layout.
+$ python3 edit.py main.gti "[](int value) { return value" "[total = counter.total()](int value) { return total * value"
+$ gti run --verbose
+? 37
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 show.py redone.tsv
+? 0
+stdout: yes function apply: what a lambda that it calls does changed
+$ python3 edit.py main.gti "[total = counter.total()](int value) { return total * value" "[](int value) { return value * 2"
+// A constructor and a destructor are done again alone, like a function.
+$ python3 edit.py parts.gti "this.start += 1;" "this.start += 2;"
+$ gti run --verbose
+? 24
+stderr: compiled only 2 edited functions
+stderr: equal a whole build
+$ python3 edit.py parts.gti "this.start = 0;" "this.start = 9;"
+$ gti run --verbose
+? 24
+stderr: compiled only 1 edited function
+stderr: equal a whole build
+// A comment changes no function.
+$ python3 edit.py parts.gti "// Never fails." "// It never fails."
+$ gti run --verbose
+? 24
+stderr: redid 0 and
+stderr: equal a whole build
+// Nor does another environment, which only native tools read.
+env SOURCE_DATE_EPOCH=1
+$ python3 edit.py parts.gti "// It never fails." "// It cannot fail."
+$ gti run --verbose
+? 24
+stderr: redid 0 and
+stderr: equal a whole build
+// A build that keeps no record says why.
+$ gti build --verbose -O2
+stderr: compiled every function, because it is optimized
+$ gti build --verbose --debug-info
+stderr: compiled every function, because it has debug information

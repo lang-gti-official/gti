@@ -8,6 +8,7 @@
 #include "gti/optimization/safety.h"
 #include "gti/optimization/sccp.h"
 #include "gti/support.h"
+#include "mir_body_answers.h"
 #include "mir_borrow_audits.h"
 #include "mir_carrier_flow.h"
 #include "mir_carrier_types.h"
@@ -27,6 +28,7 @@
 #include <map>
 
 #include <algorithm>
+#include <charconv>
 #include <deque>
 #include <functional>
 #include <iterator>
@@ -258,8 +260,7 @@ restorationProducer(const MirBody &body, MirLoanId loan,
 verifiedRestoreSummary(const MirProgram &program,
                        const MirFunctionInstance &function,
                        std::unordered_set<HirFunctionInstanceId> &visiting) {
-  if (!function.restoresReferenceResult ||
-      function.definitionKind != MirDefinitionKind::Source ||
+  if (!function.restoresReferenceResult || !program.definedFunction(function) ||
       function.returnType.kind != SemanticType::Reference ||
       function.returnType.arguments.size() != 1 ||
       function.returnBorrowOrigin != BorrowOriginKind::Argument ||
@@ -270,6 +271,11 @@ verifiedRestoreSummary(const MirProgram &program,
                                  function.restoredBorrowFields) ||
       !visiting.insert(function.id).second)
     return false;
+  // The build that recorded an omitted body proved it.
+  if (program.checkedPackageDefinition(function.id)) {
+    visiting.erase(function.id);
+    return true;
+  }
   const auto &body = function.body;
   bool returned = false;
   for (const auto &block : body.blocks) {
@@ -771,6 +777,8 @@ exactMutexSynchronization(IntrinsicKind intrinsic,
       contract->boundary != CallableBoundary::Confined) {
     return false;
   }
+  if (program.checkedPackageDefinition(function))
+    return contract->once;
   if (std::any_of(contract->signatures.begin(), contract->signatures.end(),
                   [](const MirCallableSignature &signature) {
                     return signature.requiredCapability ==
@@ -3067,7 +3075,7 @@ mirFieldTypeThroughBases(const MirProgram &program,
               functionTarget->parameterTypes[index] !=
                   argumentInput->info.type ||
               (!constantStopsAt(program, functionTarget) &&
-               (functionTarget->definitionKind != MirDefinitionKind::Source ||
+               (!program.definedFunction(*functionTarget) ||
                 contract == functionTarget->callableParameters.end() ||
                 (contract->boundary != CallableBoundary::Confined &&
                  !exactReturn) ||
@@ -3689,18 +3697,9 @@ ownedCallResultContents(const MirProgram &program, const MirBody &body,
                       physical.place == source->id;
   if (!direct && borrowSourceForOperand(body, *actual) != source->id)
     return std::nullopt;
-  const bool contract = std::any_of(
-      callee->body.loans.begin(), callee->body.loans.end(),
-      [&](const auto &entry) {
-        const auto *formal = callee->body.findPlace(entry.source);
-        return formal &&
-               (receiver
-                    ? formal->root == MirPlaceRootKind::This
-                    : formal->root == MirPlaceRootKind::Binding &&
-                          formal->binding ==
-                              callee->parameterBindings[call.borrowArgument]) &&
-               mir_detail::ownedContentEntry(callee->body, entry, &program);
-      });
+  const bool contract = mir_detail::readsOwnedContents(
+      program, *callee,
+      receiver ? std::nullopt : std::optional{call.borrowArgument});
   return contract ? liveResultContents(body, call.id, flow) : std::nullopt;
 }
 
@@ -8146,8 +8145,6 @@ projectedMirType(const MirProgram &program, SemanticType current,
             return false;
           const auto *callee =
               program.findFunctionInstance(*instruction.functionTarget);
-          // A package exports no function whose returned reference reads
-          // content an owner holds, so its body has no such entry loan.
           if (!callee || !program.definedFunction(*callee) ||
               (!receiverOrigin &&
                instruction.borrowArgument >= callee->parameterBindings.size()))
@@ -8160,20 +8157,10 @@ projectedMirType(const MirProgram &program, SemanticType current,
                 receiverAllowsMutation(callee->receiverMutability))
               return false;
           }
-          const bool contentContract = std::any_of(
-              callee->body.loans.begin(), callee->body.loans.end(),
-              [&](const auto &entry) {
-                const auto *formal = callee->body.findPlace(entry.source);
-                return formal &&
-                       (receiverOrigin
-                            ? formal->root == MirPlaceRootKind::This
-                            : formal->root == MirPlaceRootKind::Binding &&
-                                  formal->binding ==
-                                      callee->parameterBindings
-                                          [instruction.borrowArgument]) &&
-                       mir_detail::ownedContentEntry(callee->body, entry,
-                                                     &program);
-              });
+          const bool contentContract = mir_detail::readsOwnedContents(
+              program, *callee,
+              receiverOrigin ? std::nullopt
+                             : std::optional{instruction.borrowArgument});
           const auto &argument =
               receiverOrigin ? *instruction.receiver
                              : instruction.operands[instruction.borrowArgument];
@@ -11014,6 +11001,61 @@ forwardedBaseMutableEntry(const MirConstructorInstance &instance,
   return nullptr;
 }
 
+[[nodiscard]] std::optional<std::vector<MirStoredCarrierReference>>
+constructedReferences(const MirProgram &program,
+                      const MirConstructorInstance &instance) {
+  const auto *owner = program.findClassInstance(instance.owner);
+  return owner ? findStoredCarrierReferenceInventory(program, owner->type)
+               : std::nullopt;
+}
+
+// What `constructorBorrowRecord` wrote about one stored reference: the
+// parameter, and the reference within it.
+[[nodiscard]] std::optional<BorrowedFieldOrigin> recordedFieldOrigin(
+    const MirProgram &program, const MirConstructorInstance &instance,
+    const MirStoredCarrierReference &path, std::string_view record) {
+  const auto rows = mir_detail::recordPart(record, "f:");
+  const auto references = constructedReferences(program, instance);
+  if (!rows || !references)
+    return std::nullopt;
+  const auto reference =
+      std::ranges::find_if(*references, [&](const auto &candidate) {
+        return candidate.fields == path.fields &&
+               candidate.reference == path.reference;
+      });
+  auto rest = *rows;
+  for (auto skip = reference - references->begin(); skip != 0; --skip) {
+    const auto comma = rest.find(',');
+    if (comma == std::string_view::npos)
+      return std::nullopt;
+    rest.remove_prefix(comma + 1);
+  }
+  rest = rest.substr(0, rest.find(','));
+  std::size_t parameter = 0, source = 0;
+  const auto dot = rest.find('.');
+  const auto number = [](std::string_view text, std::size_t &value) {
+    const auto *end = text.data() + text.size();
+    return !text.empty() && std::from_chars(text.data(), end, value).ptr == end;
+  };
+  if (reference == references->end() ||
+      !number(rest.substr(0, dot), parameter) ||
+      parameter >= instance.parameterTypes.size())
+    return std::nullopt;
+  BorrowedFieldOrigin result{.resultFields = path.fields,
+                             .origin = BorrowOriginKind::Argument,
+                             .parameter = parameter,
+                             .access = path.reference.referenceAccess};
+  if (dot == std::string_view::npos)
+    return result;
+  const auto sources = findStoredCarrierReferenceInventory(
+      program, instance.parameterTypes[parameter]);
+  if (!sources || !number(rest.substr(dot + 1), source) ||
+      source >= sources->size())
+    return std::nullopt;
+  result.sourceFields = (*sources)[source].fields;
+  return result;
+}
+
 // Replay constructor dependency composition from executable child producers.
 // Caller/callee borrowFields alone are not proof: each recursive edge selects
 // an actual Construct SSA result and exact enclosing formal operand.
@@ -11022,6 +11064,8 @@ forwardedBaseMutableEntry(const MirConstructorInstance &instance,
     const MirStoredCarrierReference &path, std::size_t depth) {
   if (path.fields.empty() || depth > program.constructorInstances().size())
     return std::nullopt;
+  if (const auto *record = program.packageConstructor(instance.id))
+    return recordedFieldOrigin(program, instance, path, *record);
   const auto &body = instance.body;
   const auto initializer = std::find_if(
       instance.initializers.begin(), instance.initializers.end(),
@@ -14143,6 +14187,10 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
   case BorrowOriginKind::Global:
     return invalidSummary("constructor result cannot depend on global storage");
   }
+  // The program that defines it checked its initializers.
+  if (instance.definitionKind == MirDefinitionKind::Declaration &&
+      program.packageConstructor(instance.id))
+    return {};
 
   std::unordered_set<MirLoanId> initializerLoans;
   std::unordered_set<std::size_t> dependencyParameters;
@@ -16034,7 +16082,9 @@ mir_detail::debugEntryPlaces(const MirProgram &program,
     return result;
   }
   if ((function && function->definitionKind != MirDefinitionKind::Source) ||
-      (constructor && constructor->definitionKind != MirDefinitionKind::Source))
+      (constructor &&
+       constructor->definitionKind != MirDefinitionKind::Source) ||
+      (lambda && lambda->definitionKind != MirDefinitionKind::Source))
     return result;
   const auto *bindings = function      ? &function->parameterBindings
                          : constructor ? &constructor->parameterBindings
@@ -25974,8 +26024,7 @@ verifyOwnedPointeeProjection(const MirProgram &program,
        summary.borrowIntrinsic != IntrinsicKind::PolymorphicStorageRead) ||
       !function.owner || function.staticMember || function.virtualMethod ||
       function.pureVirtual || function.overrideMethod ||
-      !function.virtualRoots.empty() ||
-      function.definitionKind != MirDefinitionKind::Source ||
+      !function.virtualRoots.empty() || !program.definedFunction(function) ||
       !function.parameterTypes.empty() || !function.parameterBindings.empty() ||
       function.receiverMutability == ReceiverMutability::Consuming ||
       (mutableBorrow &&
@@ -26006,6 +26055,10 @@ verifyOwnedPointeeProjection(const MirProgram &program,
       field->type.arguments.size() != 1 ||
       field->type.arguments.front() != function.returnType.arguments.front())
     return reject();
+
+  // The build that recorded an omitted body proved the rest from it.
+  if (program.checkedPackageDefinition(function.id))
+    return {};
 
   // Deliberately bounded to the source single-return intrinsic accessor. The
   // only branch is the intrinsic's checked empty-owner failure; ordinary
@@ -28484,10 +28537,10 @@ verifyMirProgramContracts(const MirProgram &program,
     verifyCallableBodySignature(instance.body, MirBodyKind::Function,
                                 instance.returnType, instance.id);
     const auto &codegen = instance.codegenAttributes;
-    if (!validCodegenAttributes(
-            codegen, instance.linkage == LanguageLinkage::Gti &&
-                         instance.definitionKind == MirDefinitionKind::Source &&
-                         !instance.pureVirtual)) {
+    if (!validCodegenAttributes(codegen,
+                                instance.linkage == LanguageLinkage::Gti &&
+                                    program.definedFunction(instance) &&
+                                    !instance.pureVirtual)) {
       result.errors.push_back(
           {.bodyKind = MirBodyKind::Function,
            .owner = instance.id,
@@ -28561,7 +28614,11 @@ verifyMirProgramContracts(const MirProgram &program,
     }
     if (instance.definitionKind != MirDefinitionKind::Source &&
         !hasCanonicalBodylessDefinition(
-            instance.body, MirBodyKind::Function, instance.returnType,
+            instance.body, MirBodyKind::Function,
+            // An async body returns the result of the task that a call does.
+            instance.body.async && instance.returnType.arguments.size() == 1
+                ? instance.returnType.arguments.front()
+                : instance.returnType,
             instance.parameterTypes, instance.parameterBindings,
             instance.neverReturns)) {
       result.errors.push_back(
@@ -28612,6 +28669,8 @@ verifyMirProgramContracts(const MirProgram &program,
     };
     std::size_t previousCallableParameter = 0;
     bool firstCallableParameter = true;
+    // The body that uses the callables was checked where it was compiled.
+    const bool usesOmitted = program.checkedPackageDefinition(instance.id);
     for (const MirCallableParameter &parameter : instance.callableParameters) {
       const bool borrowed =
           parameter.callableType.kind == SemanticType::Reference &&
@@ -28647,8 +28706,8 @@ verifyMirProgramContracts(const MirProgram &program,
             (!exactReturn ||
              parameter.ownedTransport->destinationType ==
                  SemanticType::Unknown ||
-             parameter.signatures.empty() || !parameter.forwardings.empty() ||
-             !repeatableSignatures)) {
+             (parameter.signatures.empty() && !usesOmitted) ||
+             !parameter.forwardings.empty() || !repeatableSignatures)) {
           rejectCallableContract(
               "confined exact-return parameter contract is invalid");
         }
@@ -28665,7 +28724,7 @@ verifyMirProgramContracts(const MirProgram &program,
                   !exactReturn)) {
         rejectCallableContract("owned parameter contract is invalid");
       }
-      if (parameter.ownedTransport) {
+      if (parameter.ownedTransport && !usesOmitted) {
         if (const std::optional<std::string> failure =
                 ownedTransportFailure(program, instance, parameter)) {
           rejectCallableContract(*failure);
@@ -28984,10 +29043,11 @@ verifyMirProgramContracts(const MirProgram &program,
         program.constructorInstances()[index];
     verifyCallableBodySignature(instance.body, MirBodyKind::Constructor,
                                 SemanticType::Void, instance.id);
-    if (!validCodegenAttributes(instance.codegenAttributes,
-                                instance.definitionKind ==
-                                        MirDefinitionKind::Source &&
-                                    !instance.generatedDefault))
+    if (!validCodegenAttributes(
+            instance.codegenAttributes,
+            (instance.definitionKind == MirDefinitionKind::Source ||
+             program.packageConstructor(instance.id)) &&
+                !instance.generatedDefault))
       result.errors.push_back(
           {.bodyKind = MirBodyKind::Constructor,
            .owner = instance.id,
@@ -30319,7 +30379,8 @@ verifyMirProgramContracts(const MirProgram &program,
                                 SemanticType::Void, instance.id);
     if (!validCodegenAttributes(instance.codegenAttributes,
                                 instance.definitionKind ==
-                                    MirDefinitionKind::Source))
+                                        MirDefinitionKind::Source ||
+                                    program.packageDestructor(instance.id)))
       result.errors.push_back(
           {.bodyKind = MirBodyKind::Destructor,
            .owner = instance.id,
@@ -30400,6 +30461,17 @@ verifyMirProgramContracts(const MirProgram &program,
     const std::span<const SemanticType> exactCaptures =
         instance.type.lambdaCaptureTypes();
     const SemanticType *exactReturn = instance.type.lambdaReturnType();
+    if (instance.definitionKind != MirDefinitionKind::Source &&
+        (instance.definitionKind != MirDefinitionKind::Declaration ||
+         !program.packageLambda(instance.id) || instance.async ||
+         !hasCanonicalBodylessDefinition(
+             instance.body, MirBodyKind::Lambda, instance.returnType,
+             instance.parameterTypes, instance.parameterBindings)))
+      result.errors.push_back(
+          {.bodyKind = MirBodyKind::Lambda,
+           .owner = instance.id,
+           .message = "bodyless lambda declaration has no checked definition "
+                      "or a noncanonical MIR body"});
     if (instance.type.kind != SemanticType::Lambda ||
         instance.type.lambdaId != instance.declaration ||
         !instance.type.hasLambdaShape() || exactReturn == nullptr ||
@@ -30626,6 +30698,8 @@ verifyMirProgramContracts(const MirProgram &program,
                                             exactActiveCleanup, dropRecipes));
   }
   for (const MirLambdaInstance &instance : program.lambdaInstances()) {
+    if (instance.definitionKind != MirDefinitionKind::Source)
+      continue;
     appendVerification(result,
                        verifyMirDropTargets(program, instance.body, instance.id,
                                             exactActiveCleanup, dropRecipes));
@@ -30915,8 +30989,7 @@ MirVerificationResult mir_detail::verifyMirProgramWithVerifiedBodies(
           mir_detail::overrideKeepsRootBorrow(*target, *root) &&
           (!target->pureVirtual || instance.abstract) &&
           // A constant has only the signature of a function that it cannot run.
-          (target->pureVirtual ||
-           target->definitionKind == MirDefinitionKind::Source ||
+          (target->pureVirtual || program.definedFunction(*target) ||
            program.isStagedForNativeCheck()) &&
           std::find(target->virtualRoots.begin(), target->virtualRoots.end(),
                     root->declaration) != target->virtualRoots.end();
@@ -31925,5 +31998,48 @@ mir_detail::describeAsyncTaskContract(const MirProgram &program,
                            result,
                            std::move(*inputs)};
 }
+
+namespace mir_detail {
+bool callsParameterOnce(const MirProgram &program,
+                        HirFunctionInstanceId function,
+                        std::size_t parameterIndex) {
+  return callableContractRequiresOnce(program, function, parameterIndex);
+}
+std::optional<std::string>
+constructorBorrowRecord(const MirProgram &program,
+                        const MirConstructorInstance &constructor) {
+  if (constructor.borrowOrigin != BorrowOriginKind::Argument)
+    return "";
+  const auto references = constructedReferences(program, constructor);
+  if (!references)
+    return std::nullopt;
+  std::string result = " f:";
+  for (std::size_t index = 0; index < references->size(); ++index) {
+    if (index != 0)
+      result += ',';
+    // Its callers ask, and get no answer from the body either.
+    const auto origin =
+        constructorFieldOrigin(program, constructor, (*references)[index]);
+    if (!origin) {
+      result += '?';
+      continue;
+    }
+    result += std::to_string(origin->parameter);
+    if (origin->sourceFields.empty())
+      continue;
+    const auto sources = findStoredCarrierReferenceInventory(
+        program, constructor.parameterTypes[origin->parameter]);
+    if (!sources)
+      return std::nullopt;
+    const auto source = std::ranges::find_if(*sources, [&](const auto &row) {
+      return row.fields == origin->sourceFields;
+    });
+    if (source == sources->end())
+      return std::nullopt;
+    result += '.' + std::to_string(source - sources->begin());
+  }
+  return result;
+}
+} // namespace mir_detail
 
 } // namespace lang

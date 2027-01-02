@@ -1,0 +1,19 @@
+export module words;
+import std.string;
+import std.syntax;
+export namespace words {
+  struct Word { int slot; std::string_view name; constexpr Word(int slot, std::string_view name) : slot(slot), name(name) {} };
+  // Calls a function further down, so that the one between is checked first in a
+  // whole build. An edited one needs them in another order, to run the macro.
+  constexpr Word keyword(int style, std::string_view name) { return Word(later(style), name); }
+  constexpr Word styled(std::string_view style, std::string_view name) {
+    if (style == "solid") return keyword(1, name);
+    return keyword(2, name);
+  }
+  constexpr int later(int style) { return style + 1; }
+  #macro(proc) std::syntax::expr slot(std::syntax::tokens input) {
+    auto at = std::syntax::location(input, 0u64, 1u64);
+    if (styled("solid", "name").slot == 9) return std::syntax::parse(std::syntax::identifier("none", at));
+    return std::syntax::parse(std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
+  }
+}

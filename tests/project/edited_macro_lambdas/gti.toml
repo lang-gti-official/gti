@@ -1,0 +1,8 @@
+manifest-version = 1
+
+[package]
+name = "edited-macro-lambdas"
+version = "1.0.0"
+
+[dependencies]
+words = { path = "words" }

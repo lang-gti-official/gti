@@ -24,6 +24,19 @@ Token EmbeddedFile::storageName() const {
   return name;
 }
 
+std::optional<std::size_t>
+SourceUnit::embeddedStorage(std::string_view name) const {
+  std::set<std::size_t> offsets;
+  for (const auto &file : embeddedFiles)
+    offsets.insert(file.storageOffset);
+  for (std::size_t index = 0; const auto offset : offsets) {
+    if (EmbeddedFile::storageIdentifier(offset) == name)
+      return index;
+    ++index;
+  }
+  return std::nullopt;
+}
+
 void SourceGraph::attachCompiledTemplate(
     SourceUnitId id, std::shared_ptr<const CompiledTemplateModule> module) {
   auto *unit = findUnit(id);
@@ -234,8 +247,17 @@ void SourceGraph::attachApplicationEntries(
     std::shared_ptr<const CheckedPackageEntries> entries) {
   if (!entries || !entries->application || entries->scope.empty())
     throw std::invalid_argument("invalid application entries");
+  keptLambdaNames = entries->lambdaNames;
+  keptLambdas = entries->lambdas;
+  recorded = entries;
   for (auto &unit : units) {
     unit.packageEntries.push_back(entries);
+    if (const auto bodies = entries->bodies.find(unit.path.string());
+        bodies != entries->bodies.end())
+      unit.recordedChecks = bodies->second;
+    if (const auto statics = entries->statics.find(unit.path.string());
+        statics != entries->statics.end())
+      unit.recordedStatics = statics->second;
     if (const auto functions = entries->checked.find(unit.path.string());
         functions != entries->checked.end()) {
       unit.recordedBodies = true;
@@ -244,6 +266,8 @@ void SourceGraph::attachApplicationEntries(
   }
 }
 void SourceGraph::clearVerifiedPackageBodies(bool keepToolchainEntries) {
+  keptLambdas.reset();
+  recorded.reset();
   for (auto &unit : units) {
     unit.verifiedPackageBodies = false;
     unit.checkedPackageRecords.clear();
@@ -253,11 +277,30 @@ void SourceGraph::clearVerifiedPackageBodies(bool keepToolchainEntries) {
     });
     unit.checkedFunctions.reset();
     unit.checkedTypes.reset();
+    unit.recordedChecks.reset();
+    unit.recordedStatics.clear();
   }
 }
 bool SourceGraph::isCompilerTrusted(SourceUnitId id) const {
   const SourceUnit *unit = findUnit(id);
   return unit != nullptr && unit->role != SourceUnitRole::Application;
+}
+
+void SourceGraph::markPrebuilt(SourceUnitId id) {
+  if (auto *unit = findUnit(id))
+    unit->prebuilt = true;
+}
+
+bool SourceGraph::isEditable(const SourceUnit &unit) const {
+  const auto *own = findUnit(entryUnit());
+  if (!own || unit.role != SourceUnitRole::Application || unit.prebuilt)
+    return false;
+  if (unit.packageIdentity == own->packageIdentity)
+    return true;
+  const auto *owner = unit.packageIdentity && owners
+                          ? owners->find(*unit.packageIdentity)
+                          : nullptr;
+  return owner && owner->kind == SourceOwnerKind::Package && !owner->fetched;
 }
 
 std::unordered_set<SourceUnitId>
@@ -411,6 +454,9 @@ void SourceGraph::clear() {
   sourceImports.clear();
   owners.reset();
   macroInputSnapshot.reset();
+  keptLambdaNames.reset();
+  keptLambdas.reset();
+  recorded.reset();
   dependencies.clear();
   edgesBySource.clear();
   configuredPreludeRoots.clear();

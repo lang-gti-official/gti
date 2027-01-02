@@ -1,7 +1,15 @@
-// A direct write to a global cannot hide behind a ready TLS initializer.
+env GTI_EDIT_COMPARE=1
 $ gti run --verbose
 ? 11
-$ sh -c "sed 's@return slot / divisor;@global = 7; return slot / divisor;@' main.gti > edit && mv edit main.gti"
+// What the initializer writes is known apart from what a function writes itself, so that a caller which has used the slot relies on neither.
+$ sh -c "sed 's@slot / divisor@slot / divisor + 1@' main.gti > edit && mv edit main.gti"
+$ gti run --verbose
+? 12
+stderr: compiled only 1 edited function
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+// A direct write to a global cannot hide behind a ready TLS initializer.
+$ sh -c "sed 's@return slot@global = 7; return slot@' main.gti > edit && mv edit main.gti"
 $ gti build --verbose
 ? 65
 stderr: error[GTI-S2045]

@@ -1,0 +1,23 @@
+export module shapes;
+
+import std.memory;
+import std.vector;
+
+export struct Box {
+  int width;
+};
+
+export int boxes(int count) {
+  mut std::vector<Box> all = {};
+  for (mut int at = 0; at < count; ++at) {
+    Box made = {.width = at};
+    all.push_back(made);
+  }
+  mut int sum = 0;
+  for (auto& box : all) {
+    sum += box.width;
+  }
+  return sum;
+}
+
+export int kept(int value) { return value + 1; }

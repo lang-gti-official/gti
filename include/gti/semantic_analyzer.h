@@ -35,6 +35,11 @@ struct EditedFunctionBody {
 // Narrow mutable capability used only by HIR's concrete-instance discovery.
 // Consumers receive the immutable base SemanticModel separately and cannot
 // initiate a fresh program/expression analysis through this interface.
+struct DeclaredLambda {
+  const LambdaInfo *info = nullptr;
+  std::vector<BindingInfo> parameters;
+};
+
 class SemanticInstanceProvider {
 public:
   virtual ~SemanticInstanceProvider() = default;
@@ -78,12 +83,37 @@ public:
       const std::vector<CompileTimeValue> &classValueArguments,
       const std::vector<SemanticType> &functionTypeArguments,
       const std::vector<CompileTimeValue> &functionValueArguments) = 0;
+  // What the signature of an instance states with its types in place, for a
+  // caller that does not need its body.
+  [[nodiscard]] virtual std::optional<FunctionInfo>
+  functionInstanceSignature(FunctionId, const std::vector<SemanticType> &,
+                            const std::vector<CompileTimeValue> &,
+                            const std::vector<SemanticType> &,
+                            const std::vector<CompileTimeValue> &) {
+    return std::nullopt;
+  }
   [[nodiscard]] virtual SemanticInstanceAnalysis analyzeConstructorInstance(
       ConstructorId constructorId,
       const std::vector<SemanticType> &classTypeArguments,
       const std::vector<CompileTimeValue> &classValueArguments,
       const std::vector<SemanticType> &constructorTypeArguments,
       const std::vector<CompileTimeValue> &constructorValueArguments) = 0;
+  // An instance's default arguments alone, for a caller that leaves some of
+  // them to it. None if the provider can only check the whole instance.
+  [[nodiscard]] virtual std::optional<SemanticInstanceAnalysis>
+  analyzeFunctionDefaults(FunctionId, const std::vector<SemanticType> &,
+                          const std::vector<CompileTimeValue> &,
+                          const std::vector<SemanticType> &,
+                          const std::vector<CompileTimeValue> &) {
+    return std::nullopt;
+  }
+  [[nodiscard]] virtual std::optional<SemanticInstanceAnalysis>
+  analyzeConstructorDefaults(ConstructorId, const std::vector<SemanticType> &,
+                             const std::vector<CompileTimeValue> &,
+                             const std::vector<SemanticType> &,
+                             const std::vector<CompileTimeValue> &) {
+    return std::nullopt;
+  }
   [[nodiscard]] virtual SemanticInstanceAnalysis analyzeDestructorInstance(
       ClassId classId, const std::vector<SemanticType> &classTypeArguments,
       const std::vector<CompileTimeValue> &classValueArguments) = 0;
@@ -99,6 +129,12 @@ public:
   [[nodiscard]] virtual bool analyzeDemandedPrimaryBody(const FunctionDecl &) {
     return false;
   }
+
+  // Give a lambda whose function this build does not check a type in the base
+  // model. The caller supplies all that its record says; its identifiers and
+  // what follows from its types are filled in. Without `info` if the provider
+  // cannot.
+  [[nodiscard]] virtual DeclaredLambda declareLambda(LambdaInfo) { return {}; }
 
   // What the analysis has evaluated constants from so far, if it keeps that.
   [[nodiscard]] virtual const HirConstantInstances *constantInstances() const {
@@ -159,6 +195,11 @@ public:
   void setNativeBorrowCheck(bool native);
   [[nodiscard]] bool nativeBorrowCheck() const;
   [[nodiscard]] const HirConstantInstances *constantInstances() const override;
+  // Keep which of the application's functions each constant runs. A result that
+  // an earlier build saved is then used only if it can have run none of them.
+  // Set before check().
+  void recordConstantUses(std::shared_ptr<ConstantUses> uses);
+  [[nodiscard]] DeclaredLambda declareLambda(LambdaInfo info) override;
   [[nodiscard]] std::vector<GenericBody> genericBodies() const override;
   using MacroUnitObserver =
       std::function<void(std::shared_ptr<const VerifiedMacroUnit>)>;
@@ -204,6 +245,8 @@ public:
   // AST identities must belong to that same parsed program.
   void
   requireFunctionBodies(const std::unordered_set<const FunctionDecl *> &bodies);
+  void requireConstructorBodies(
+      const std::unordered_set<const ConstructorDecl *> &bodies);
   bool check(const Expr &expr);
   // Applies artifact-level entry/export policy after ordinary language
   // semantics have resolved every declaration.
@@ -242,7 +285,26 @@ public:
       const std::vector<CompileTimeValue> &classValueArguments,
       const std::vector<SemanticType> &functionTypeArguments,
       const std::vector<CompileTimeValue> &functionValueArguments) override;
+  [[nodiscard]] std::optional<FunctionInfo> functionInstanceSignature(
+      FunctionId functionId,
+      const std::vector<SemanticType> &classTypeArguments,
+      const std::vector<CompileTimeValue> &classValueArguments,
+      const std::vector<SemanticType> &functionTypeArguments,
+      const std::vector<CompileTimeValue> &functionValueArguments) override;
   [[nodiscard]] SemanticInstanceAnalysis analyzeConstructorInstance(
+      ConstructorId constructorId,
+      const std::vector<SemanticType> &classTypeArguments,
+      const std::vector<CompileTimeValue> &classValueArguments,
+      const std::vector<SemanticType> &constructorTypeArguments,
+      const std::vector<CompileTimeValue> &constructorValueArguments) override;
+  [[nodiscard]] std::optional<SemanticInstanceAnalysis> analyzeFunctionDefaults(
+      FunctionId functionId,
+      const std::vector<SemanticType> &classTypeArguments,
+      const std::vector<CompileTimeValue> &classValueArguments,
+      const std::vector<SemanticType> &functionTypeArguments,
+      const std::vector<CompileTimeValue> &functionValueArguments) override;
+  [[nodiscard]] std::optional<SemanticInstanceAnalysis>
+  analyzeConstructorDefaults(
       ConstructorId constructorId,
       const std::vector<SemanticType> &classTypeArguments,
       const std::vector<CompileTimeValue> &classValueArguments,
@@ -265,6 +327,10 @@ public:
   // Deferred bodies a compile-time path needed where they could not be made
   // available; a Reachable request repeats with them required (#398).
   [[nodiscard]] std::vector<const FunctionDecl *> unmetBodyDemands() const;
+  // The same, of constructors that an earlier build checked.
+  [[nodiscard]] std::unordered_set<const ConstructorDecl *>
+  unmetConstructorDemands() const;
+
   // The bodies that a constant lacked when the lifetime check refused it. The
   // refusal is an error only if the request can't be repeated with new ones.
   [[nodiscard]] std::vector<const FunctionDecl *>

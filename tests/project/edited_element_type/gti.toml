@@ -1,0 +1,9 @@
+manifest-version = 1
+
+[package]
+name = "edited_element_type"
+version = "1.0.0"
+
+[targets.edited_element_type]
+kind = "executable"
+root = "src/main.gti"

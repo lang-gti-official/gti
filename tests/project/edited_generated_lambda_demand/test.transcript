@@ -1,6 +1,6 @@
 // A newly called application helper can introduce a written lambda containing
-// a package-macro-generated lambda. Its known owner permits a diagnostic
-// demand closure proof while the unchanged implementation is rechecked.
+// a package-macro-generated lambda. The unchanged implementation is not
+// checked again.
 env GTI_EDIT_COMPARE=1
 env GTI_TRACE_HIR_DEMANDS=1
 $ gti run
@@ -9,14 +9,18 @@ stderr: closed=1 complete=1
 $ python3 edit.py "return plain.kind();" "return plain.kind() + helper();"
 $ gti run --verbose
 ? 6
-stderr: matched=1
-stderr: compiled only 1 edited function
+stderr: compiled only 2 edited functions
 stderr: gti edit compare:
+// The macro's saved result moves with its call, and so does each place in it.
+$ python3 edit.py "auto outer =" "int zero = 0; auto outer ="
+$ gti run --verbose
+? 6
+stderr: 0 redone needlessly
+stderr: equal a whole build
 // The creator is still known, but the executable now needs a previously
-// diagnostic-only concrete type. The full check must establish its effects.
+// diagnostic-only concrete type, which this program checks itself.
 $ python3 edit.py "return 4;" "Hidden hidden{}; return hidden.kind();"
 $ gti run --verbose
 ? 5
-stderr: matched=0
-stderr: compiled every function, because the diagnostic demand closure changed or lacks provenance
-!stderr: gti edit compare:
+stderr: compiled only
+stderr: gti edit compare:

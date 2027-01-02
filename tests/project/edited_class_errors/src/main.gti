@@ -1,0 +1,41 @@
+import std.format;
+import std.memory;
+import std.utility;
+
+mut int closed = 0;
+
+struct Held {
+  int value = 1;
+  Held() = default;
+};
+
+// What the constructor and the destructor do is known to their users, which
+// an edit with an error does not check.
+class Count {
+  mut int value;
+
+public:
+  constexpr Count(int value) : value(value) {}
+  ~Count() {}
+  int get() { return this.value; }
+};
+class Owner {
+  mut std::unique_ptr<Held> held;
+
+public:
+  Owner(std::unique_ptr<Held> held) : held(std::move(held)) {}
+  ~Owner() { closed += 1; }
+  int get() { return this.held->value; }
+};
+
+int other(int value) { return value + 1; }
+int user() {
+  mut Count count{other(1)};
+  Owner owner{std::make_unique<Held>()};
+  return count.get() + owner.get();
+}
+
+int main() {
+  std::println("{} {}", user(), closed);
+  return 0;
+}

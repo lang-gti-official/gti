@@ -1,6 +1,9 @@
 import std.source_location;
 
 int pad() { return 0; }
+int line(std::source_location location = std::source_location::current()) {
+  return int32_t(location.line());
+}
 int observed() {
   auto get = []() -> int {
     std::source_location location = std::source_location::current();
@@ -8,8 +11,19 @@ int observed() {
   };
   return get();
 }
+class Marker {
+  int first;
+public:
+  Marker() : first(line()) {}
+  int second() { return line(); }
+  int sum() { return first; }
+};
+int below<T>(T& value) {
+  return line();
+}
 
 int main() {
   if (pad() != 0) return 99;
-  return observed();
+  Marker marker = Marker();
+  return observed() + marker.sum() + marker.second() + below(marker);
 }

@@ -1,0 +1,10 @@
+export module library;
+import std.syntax;
+
+constexpr uint64_t first() { return 0u64; }
+constexpr uint64_t place() { return first() + 0u64; }
+
+export #macro(proc) std::syntax::expr digit(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, place(), 1u64);
+  return std::syntax::parse(std::syntax::literal("5", at));
+}

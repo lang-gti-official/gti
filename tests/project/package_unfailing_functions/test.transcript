@@ -1,4 +1,5 @@
 // A package's copy of a function that cannot fail is not used: its caller would need a failure path, on which the borrow check rejects this program. The one that can fail and takes no object with text is used.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 env GTI_TRACE_PACKAGE_SOURCE_RETRY=1
 $ gti run --verbose
 ? 42

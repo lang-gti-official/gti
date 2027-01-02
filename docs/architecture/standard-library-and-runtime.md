@@ -673,19 +673,18 @@ checked strong-count increment as `clone()`. Unsafe adoption must preserve
 this exact-type contract in addition to the cleanup and concurrency contracts.
 
 The private memory capability `object_type_identity<T>` folds to static
-counted text in semantics before executable HIR. A length-delimited recipe
-identifies the declaration by source owner and unit, declaration site and
-qualified name, then encodes the complete concrete arguments. It includes
-array extents, access modes and native scalar distinctions. Concrete
-closures use the bracket's owning source unit and byte position. Semantic
-analysis records the path of lexical macro invocations and compile-time
-iteration indices while those contexts exist. It keeps these sites on
-the lambda call record across concrete analysis, independent of request-local
-lambda and expansion numbers. The recipe also encodes the enclosing
-class and function arguments, parameter and capture counts and the full
-type list. Missing origins and unsupported arguments fail closed. The empty
-result for an unsupported type is never evidence of equality. Display
-names and hashes cannot establish the required identity. No executable
+counted text. Semantic analysis decides whether a type has an identity.
+Lowering then puts its text in the code, once every body that makes a lambda is
+lowered. `typeIdentities` writes the text from the persistent names that also
+name compiled functions: a length-delimited recipe of the declaration's
+package, module, file and qualified name and of the complete concrete
+arguments. It includes array extents, access modes and native scalar
+distinctions. A closure is named by the function that makes it and by its
+number there. Nothing in the recipe is a position, because an edited build
+keeps code that names a type which the edit moved, and such code has to agree
+with new code about it. Missing origins, ambiguous names and unsupported
+arguments fail closed. The empty result for an unsupported type is never
+evidence of equality, and neither is a display name. No executable
 reflection primitive, registration table or runtime string allocation
 is required. The checked call, reference counts and cleanup use ordinary
 verified MIR and LLVM function-pointer execution.

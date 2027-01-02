@@ -9,7 +9,6 @@ stderr: closed=1 complete=1
 $ python3 edit.py
 $ gti run --verbose
 ? 8
-stderr: matched=1
 stderr: compiled only 1 edited function
 stderr: gti edit compare:
 // A real borrow carrier in Inner must keep the conservative fact. Changing
@@ -21,11 +20,10 @@ stderr: closed=1 complete=1
 $ python3 edit.py
 $ gti run --verbose
 ? 8
-stderr: matched=1
 stderr: compiled only 1 edited function
 stderr: gti edit compare:
-// Removing the last executable Inner implementation leaves no diagnostic
-// suffix proof to justify a borrow-free assumption for Outer.
+// Removing the last executable Inner implementation keeps what is assumed of
+// the one that is gone, which no body may take for more than it was.
 $ cp drop_plain.gti src/main.gti
 $ gti run --verbose
 ? 9
@@ -33,5 +31,5 @@ stderr: closed=1 complete=1
 $ python3 remove_inner.py
 $ gti run --verbose
 ? 7
-stderr: compiled every function, because the dynamic call targets could not be proved unchanged
-!stderr: gti edit compare:
+stderr: compiled only
+stderr: gti edit compare:

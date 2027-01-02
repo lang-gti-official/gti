@@ -1,0 +1,22 @@
+// A macro can make several lambdas at one place. What the check of each asks for is its own.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 6
+$ python3 edit.py src/main.gti "+ start;" "+ start + 1;"
+$ gti run --verbose
+? 7
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "third(3)" "third(4)"
+$ gti run --verbose
+? 8
+stderr: redid 2 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "first(1)" "first(5)"
+$ gti run --verbose
+? 12
+stderr: redid 2 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build

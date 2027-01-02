@@ -103,6 +103,20 @@ struct MovedSource {
   std::ptrdiff_t bytes = 0;
 };
 
+[[nodiscard]] inline FailureSiteDescriptor
+movedFailureSite(FailureSiteDescriptor site,
+                 const std::vector<MovedSource> &moved) {
+  for (const auto &source : moved)
+    if (source.logicalSource == site.logicalSource &&
+        site.start >= source.start && site.start < source.end) {
+      site.line += static_cast<int>(source.lines);
+      site.start += static_cast<std::size_t>(source.bytes);
+      site.end += static_cast<std::size_t>(source.bytes);
+      break;
+    }
+  return site;
+}
+
 class FailureMetadata {
 public:
   [[nodiscard]] const FailureArtifactIdentity &artifactIdentity() const {

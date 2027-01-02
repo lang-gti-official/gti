@@ -1,0 +1,48 @@
+import std.string;
+import std.vector;
+
+class Origin {
+  uint64_t ordinal;
+  std::string_view<static> source;
+
+public:
+  Origin(std::string_view<static> source, uint64_t ordinal) : ordinal(ordinal), source(source) {}
+  uint64_t size() { return this.source.size() + this.ordinal; }
+};
+class Rules {
+  mut std::vector<Origin> rows{};
+
+public:
+  Rules() = default;
+  void add(std::string_view<static> source) mut { this.rows.push_back(Origin(source, this.rows.size())); }
+  uint64_t size() { return this.rows.size(); }
+};
+
+// Of text that it is passed: whether a caller may keep what these return
+// depends on what their bodies do with it.
+uint64_t length(std::string_view text) { return text.size(); }
+T labelled<T>(std::string_view label, T value) {
+  return label.empty() ? value : value;
+}
+int applied<F>(std::string_view label, F run) { return run(int(label.size())); }
+
+struct Label {
+  std::string_view text;
+  Label(std::string_view text) : text(text) {}
+};
+// These keep it in what they return.
+Label label(std::string_view text) { return Label(text); }
+Label either<T>(std::string_view text, T value) { return Label(text); }
+
+int count(int extra) {
+  std::string owned = std::string("four");
+  Label kept = label(owned.view());
+  Label other = either(owned.view(), 1);
+  mut Rules rules{};
+  rules.add("one");
+  rules.add("two");
+  auto twice = [](int value) -> int { return value * 2; };
+  return int(rules.size() + length("three")) + labelled("n", 4) + applied("ab", twice) + int(kept.text.size() - other.text.size()) + extra;
+}
+
+int main() { return count(1); }

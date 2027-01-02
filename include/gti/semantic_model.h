@@ -9,9 +9,11 @@
 #include "gti/source_debug.h"
 
 #include <functional>
+#include <set>
 #include <span>
 
 namespace lang {
+struct LambdaNames;
 
 // What one binding retains, as semantic analysis summarizes it for its own
 // borrow-origin rules. It is not a loan: MIR derives every loan, and no later
@@ -220,6 +222,12 @@ callableCapabilitySatisfies(CallableInvocationCapability provided,
   return false;
 }
 
+// What selecting an overload reads of an argument beyond its type.
+struct CallableArgumentPlace {
+  ValueCategory category = ValueCategory::Value;
+  AccessMode access = AccessMode::ReadOnly;
+};
+
 struct CallableSignatureRequirement {
   const Call *source = nullptr;
   SemanticType returnType = SemanticType::Void;
@@ -229,12 +237,23 @@ struct CallableSignatureRequirement {
   // values may defer their result. Concrete semantics resolves an exact
   // non-void, non-borrowing value before HIR.
   bool inferResultFromInstantiation = false;
+  // Of a call that this program did not check, which has no source here.
+  std::vector<std::optional<CallableArgumentPlace>> places;
+};
+
+// The part of a resolved call that says which instance it selects.
+struct CallableForwardingInstance {
+  SemanticType dispatchOwner = SemanticType::Unknown;
+  std::vector<SemanticType> typeArguments;
+  std::vector<CompileTimeValue> valueArguments;
 };
 
 struct CallableForwardingRequirement {
   const Call *source = nullptr;
   FunctionId function = 0;
   std::size_t parameterIndex = 0;
+  // Of a call that this program did not check, which has no source here.
+  std::shared_ptr<const CallableForwardingInstance> recorded;
 };
 
 enum class CallableBoundary {
@@ -1146,7 +1165,43 @@ struct LambdaCaptureInfo {
   LambdaCaptureMode mode = LambdaCaptureMode::Copy;
   SymbolId sourceSymbol = 0;
   SymbolId bindingSymbol = 0;
+  // It holds only text that nothing owns.
+  bool ownerlessText = false;
 };
+
+// What the check of a lambda's body reads of the function that it is written
+// in. A build that finds the same has nothing new to check, wherever the
+// lambda now is. What the captures are is part of the lambda's own type.
+struct WrittenLambda {
+  // Of all that the parser and the macros made of it.
+  std::string digest;
+  // The names in it.
+  std::set<std::string> names;
+  // By capture, whether it holds only text that nothing owns.
+  std::vector<bool> ownerless;
+  // Where it is.
+  std::string path;
+  std::size_t start = 0, end = 0;
+  int line = 0;
+  // Where each token of it in that file is. Those of two lambdas with one
+  // digest are the same, in order, with other space and comments around them.
+  struct Token {
+    std::size_t start = 0, size = 0;
+    int line = 0;
+    bool operator==(const Token &) const = default;
+  };
+  std::vector<Token> tokens;
+  // The lines of the macro calls that made parts of it.
+  std::vector<int> callLines;
+  // It is written in another lambda.
+  bool nested = false;
+  bool operator==(const WrittenLambda &) const = default;
+};
+// Whether code in them that asks for its line finds the same, if the two have
+// one digest.
+[[nodiscard]] bool sameLines(const WrittenLambda &, const WrittenLambda &);
+// What a build found in such a body. See application_functions.h.
+struct CheckedLambda;
 
 // Lexical identity independent of the order in which bodies are checked.
 // Position is a byte offset in the identified source unit. A constexpr
@@ -1158,6 +1213,18 @@ struct LambdaSite {
   std::size_t position;
   std::size_t copy = 0;
 };
+
+struct LambdaInfo;
+// Those of a lambda's captures, and then of its inferred parameters.
+std::vector<SemanticType> openTypes(const LambdaInfo &);
+// The arguments of the generic code that a lambda is written in, as those of
+// one instance. Nothing if no code around it is generic.
+struct LambdaSurroundings {
+  std::vector<SemanticType> types;
+  std::vector<CompileTimeValue> values;
+  bool operator==(const LambdaSurroundings &) const = default;
+};
+std::optional<LambdaSurroundings> surroundings(const SemanticType &lambda);
 
 struct LambdaInfo {
   LambdaId id = 0;
@@ -1213,6 +1280,25 @@ struct LambdaInfo {
   // form names a lifetime.
   std::vector<LambdaCaptureMode> captureModes;
   bool writesLifetimes = false;
+  // Nothing if another build cannot tell that it has the same lambda.
+  std::shared_ptr<const WrittenLambda> written;
+  // The last build's check of the body, which stands for one by this build.
+  std::shared_ptr<const CheckedLambda> kept;
+  // What the check of this one asked for, without one. See BodyAsks.
+  std::vector<BodyAsk> asks{};
+  // Stand for the written captures of a lambda that is only declared from that
+  // build's record, so that each still has a field of its own.
+  std::shared_ptr<const std::vector<LambdaCapture>> declaredCaptures;
+  // The captures that name the fields of its closure. Nothing if it has
+  // neither.
+  [[nodiscard]] std::span<const LambdaCapture> captureFields() const;
+  // The functions that the body calls which may need the native thread
+  // runtime, for the next build.
+  std::vector<const FunctionDecl *> threadCallees;
+  // Whether a lambda in the body, which was not checked again, needs it.
+  bool keepsThreadLambda = false;
+  bool rawAccessFree = false;
+  bool capturedText = false;
 };
 
 // Project the checked instance type. Only the invocation capability comes
@@ -2449,6 +2535,7 @@ struct SemanticAnalysisSeal {
   TargetInfo target;
   std::vector<const Stmt *> activeStatements;
   SemanticSourceGraphSeal sourceGraph;
+  std::shared_ptr<const LambdaNames> lambdaNames;
 
   [[nodiscard]] bool matchesTarget(const TargetInfo &candidate) const {
     return target.os == candidate.os && target.vendor == candidate.vendor &&
@@ -2780,6 +2867,31 @@ struct SemanticSourceDebugModelTables {
   std::vector<SemanticSourceDebugBody> bodies;
 };
 
+// Each constant that one analysis worked out, by where it is, and a constexpr
+// function that it ran, by its name. Both are a file and a position in it. A
+// constant that generated code asks for is where the name of the function
+// around it is, or at the start of the file.
+struct ConstantUses {
+  using Place = std::pair<std::string, std::size_t>;
+  std::set<std::pair<Place, Place>> functions;
+  // One of them needed a function that was not there yet. How that is reported
+  // says in which order the bodies were checked.
+  bool outOfOrder = false;
+  // The same for a declaration whose line the constant depends on.
+  std::set<std::pair<Place, Place>> lines;
+};
+
+// What the constant of a reflection query takes from the place of a
+// declaration, and not from the declaration itself.
+struct DeclarationQuery {
+  // The line of the declaration with its name here, a file and a position.
+  std::optional<ConstantUses::Place> line;
+  // The identity of this type. The constant is only a placeholder for it: see
+  // `typeIdentities`.
+  std::optional<SemanticType> identity;
+  bool operator==(const DeclarationQuery &) const = default;
+};
+
 // Private comparison evidence for one freshly analyzed assignment. These are
 // exact source places, not a borrow permission, a region scheme, or a durable
 // HIR/MIR contract. Canonical region mapping is a separate post-analysis
@@ -2877,6 +2989,12 @@ public:
   callerLocationProof(const Expr &expression) const;
   [[nodiscard]] std::optional<SemanticOwnerlessTextContractProof>
   ownerlessTextContractProof(const FunctionDecl &function) const;
+  // For an instance of `function` with these parameters whose recorded contract
+  // says that its body publishes these text fields.
+  [[nodiscard]] std::optional<SemanticOwnerlessTextContractProof>
+  recordedTextContractProof(const FunctionDecl &function,
+                            std::vector<SemanticType> parameters,
+                            std::vector<PublishedTextField> published) const;
   [[nodiscard]] std::optional<SemanticNoNormalBorrowResultProof>
   noNormalBorrowResultProof(const Call &call) const;
   [[nodiscard]] std::optional<SemanticIntrinsicCallContractProof>
@@ -2916,6 +3034,8 @@ public:
 
   [[nodiscard]] bool
   isProgramConstantSubstitution(const Expr &expression) const;
+  [[nodiscard]] const DeclarationQuery *
+  findDeclarationQuery(const Expr &expression) const;
 
   [[nodiscard]] const PlaceKey *findPlace(const Expr &expression) const;
 
@@ -3145,6 +3265,56 @@ public:
     const auto found = reflectedBodies.find(&function);
     return found == reflectedBodies.end() ? nullptr : found->second;
   }
+  // A destructor that an earlier build checked. Only its concrete analyses
+  // have facts.
+  void recordOmittedDestructorBody(const DestructorDecl &body) {
+    omittedDestructorBodies.insert(&body);
+  }
+  [[nodiscard]] bool omitsDestructorBody(const DestructorDecl &body) const {
+    return omittedDestructorBodies.contains(&body);
+  }
+  // A body whose signature, and the parameter that every return moves out,
+  // state all that a caller takes from it (see CheckedBody).
+  void recordSignatureBody(const FunctionDecl &body,
+                           std::optional<std::size_t> movedParameter) {
+    signatureBodies.insert_or_assign(&body, movedParameter);
+  }
+  // A constructor or destructor body.
+  void recordCheckedLifecycle(const Token &name) {
+    checkedLifecycles.emplace(name.source.text(), name.position);
+  }
+  [[nodiscard]] bool checkedLifecycle(const Token &name) const {
+    return checkedLifecycles.contains(
+        {std::string(name.source.text()), name.position});
+  }
+  // Each body that this analysis checked and a later build of the unedited
+  // source need not, by file and the position of its name.
+  // `callables` writes a function's callable parameters.
+  using CallablesWriter = std::function<std::optional<std::vector<std::string>>(
+      const FunctionInfo &)>;
+  [[nodiscard]] std::map<std::string, CheckedBodies>
+  checkedBodies(const CallablesWriter &callables) const;
+  // The variables that functions declare for as long as the program runs, by
+  // file, and one that the last build recorded. Its type is known only if the
+  // body is checked.
+  [[nodiscard]] std::map<std::string,
+                         std::vector<std::pair<SymbolId, DeclaredStatic>>>
+  declaredStatics() const;
+  void declareRecordedStatic(SourceUnitId unit, const std::string &path,
+                             const DeclaredStatic &variable);
+  // Whether it is known only from the record.
+  [[nodiscard]] bool isRecordedStatic(SymbolId id) const;
+  // The function whose body declares a variable that outlives its calls, with
+  // its parameter types. Nothing for any other symbol.
+  void recordStaticOwner(SymbolId id, std::string function);
+  // See CheckedPackageEntries.
+  void recordBodyAsks(BodyAsks asks) { bodyAsks_ = std::move(asks); }
+  [[nodiscard]] const BodyAsks &bodyAsks() const { return bodyAsks_; }
+  [[nodiscard]] std::string_view staticOwner(SymbolId id) const;
+  [[nodiscard]] const std::map<SymbolId, DeclaredStatic> &
+  recordedStaticRows() const {
+    return recordedStatics;
+  }
   void recordAnalyzedFunctionBody(const FunctionDecl &body) {
     analyzedFunctionBodies.insert(&body);
   }
@@ -3163,6 +3333,7 @@ public:
   // withdraws its bodies, so concrete discovery requests them instead.
   void forgetAnalyzedFunctionBody(const FunctionDecl &body) {
     analyzedFunctionBodies.erase(&body);
+    signatureBodies.erase(&body);
   }
 
   // While a journal is set, every recorded call resolution records its call.
@@ -3445,6 +3616,7 @@ private:
   void setEmbeddingPlan(std::optional<SemanticEmbeddingPlan> plan);
 
   void recordProgramConstantSubstitution(const Expr &expression);
+  void recordDeclarationQuery(const Expr &expression, DeclarationQuery query);
   void clearProgramConstantSubstitution(const Expr &expression);
 
   // Turns this model into an instance-analysis delta over baseModel: reads
@@ -3617,6 +3789,8 @@ private:
   // Callable type discovery carries no analyzed executable body. Only ID
   // lookup sees these shapes; AST lookup requires ordinary lambda analysis.
   void recordLambdaTypeDiscovery(LambdaInfo info);
+  // One of a function that this build does not check, from its record.
+  void declareLambda(LambdaInfo info);
 
   void recordClassType(const ClassDecl &declaration, ClassTypeInfo info);
   void classifySyntaxRecords();
@@ -3849,6 +4023,7 @@ private:
   ProgramKind programKind_ = ProgramKind::Executable;
   std::optional<SemanticEmbeddingPlan> embeddingPlan_;
   std::unordered_set<const Expr *> programConstantSubstitutions;
+  std::unordered_map<const Expr *, DeclarationQuery> declarationQueries;
   ExpressionFacts<PlaceKey> places;
   ExpressionFacts<OwnershipEvent> ownershipEvents;
   std::unordered_map<const Expr *, ImplicitReturnMoveInfo> implicitReturnMoves;
@@ -3984,7 +4159,14 @@ private:
   // Instance-delta base; see beginInstanceDelta.
   const SemanticModel *base = nullptr;
   std::unordered_set<const FunctionDecl *> analyzedFunctionBodies;
+  std::unordered_map<const FunctionDecl *, std::optional<std::size_t>>
+      signatureBodies;
+  std::set<std::pair<std::string, std::size_t>> checkedLifecycles;
+  std::unordered_set<const DestructorDecl *> omittedDestructorBodies;
   std::unordered_map<SymbolId, const FunctionDecl *> preambleRecoveryLocals;
+  std::map<SymbolId, DeclaredStatic> recordedStatics;
+  std::map<SymbolId, std::string> staticOwners;
+  BodyAsks bodyAsks_;
   mutable std::unordered_set<FunctionId> *functionDemandSink = nullptr;
   mutable const LentFunction *lentFunction = nullptr;
   bool baseDemandSilenced = false;

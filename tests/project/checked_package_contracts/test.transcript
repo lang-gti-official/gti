@@ -1,4 +1,5 @@
 // Changing only a library body invalidates its compiled text-borrow contract and rechecks its unedited caller.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ cd app
 $ gti run --verbose
 stderr: loaded checked body contracts for

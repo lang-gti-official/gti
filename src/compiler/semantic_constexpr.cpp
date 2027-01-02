@@ -32,10 +32,13 @@ struct DependencyBindings {
   const SemanticModel &model;
   const StagedDependencyCache &cache;
   std::string identity;
+  // Whether an edit can change what one of them runs.
+  bool editable = false;
 
   bool bind(SourceUnitId unit, std::size_t offset, std::size_t id) {
     if (!cache.fixed(unit))
       return false;
+    editable |= !cache.uneditable(unit);
     identity += std::to_string(unit) + ":" + std::to_string(offset) + ":" +
                 std::to_string(id) + ";";
     return true;
@@ -1129,6 +1132,8 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   }
 
   std::unique_ptr<const StagedMirProgram> staged;
+  // What ConstantUses keeps of it. Null where nothing asks.
+  std::shared_ptr<const ConstantRuns> runs;
   std::shared_ptr<const VerifiedMacroUnit> macro;
   const MirProgram &program() const {
     return macro ? macro->program() : staged->program();
@@ -1521,6 +1526,7 @@ auto SemanticVisitor::Impl::stagedWorkerFor(
                                          workMetrics, sources, rawPointerAudit,
                                          false, TrustedBodyAnalysis::Complete,
                                          sourceDebugProfile, compileLimits);
+    worker.impl->readsRecords = readsRecords;
     worker.impl->nativeBorrowCheck = nativeConstants();
     auto idle = takeIdleQueryCatalog();
     const PhaseTimeScope catalogScope(idle ? "constexpr-staged-catalog-reuse"
@@ -1702,6 +1708,55 @@ bool stagedClosureRequiresMir(const MirProgram &program) {
 
 } // namespace
 
+void SemanticVisitor::Impl::noteConstantUses(const ConstantRuns &runs,
+                                             const Token &callSite) {
+  const auto &uses = requestSession.stagedConstants
+                         ? requestSession.stagedConstants->uses
+                         : constantUses;
+  if (!uses || !sourceGraph)
+    return;
+  const auto place = [](const Token &name) {
+    return std::pair(std::string(name.source.text()), name.position);
+  };
+  std::optional<ConstantUses::Place> at;
+  const auto note = [&](auto &rows, ConstantUses::Place used) {
+    const auto *unit =
+        std::as_const(*sourceGraph)
+            .findUnit(sourceGraph->sourceUnitForPath(used.first));
+    if (!unit || !sourceGraph->isEditable(*unit))
+      return;
+    if (!at) {
+      const Token *around = currentFunctionDeclaration
+                                ? &currentFunctionDeclaration->name()
+                            : currentConstructorDeclaration
+                                ? &currentConstructorDeclaration->name()
+                                : nullptr;
+      at = place(callSite);
+      if (callSite.generated ||
+          (around && around->source.text() != callSite.source.text()))
+        at = around ? place(*around)
+                    : std::pair(std::string(callSite.source.text()),
+                                std::size_t{0});
+    }
+    rows.emplace(*at, std::move(used));
+  };
+  for (const auto *function : runs.functions)
+    if (function->isConstexpr() && !function->name().generated)
+      note(uses->functions, place(function->name()));
+  for (const auto &line : runs.lines)
+    note(uses->lines, line);
+}
+
+void SemanticVisitor::Impl::noteOutOfOrder(const FunctionDecl *callee) const {
+  const auto &uses = requestSession.stagedConstants
+                         ? requestSession.stagedConstants->uses
+                         : constantUses;
+  // One whose body can still come has another attempt.
+  const auto &bodies = requestSession.bodyContext;
+  if (uses && callee && !(bodies && bodies->pending(callee)))
+    uses->outOfOrder = true;
+}
+
 // What the lifetime check asks about the declarations while the analysis still
 // runs. Schemes of declarations that are not complete yet must not stay, so
 // each check has its own. What it looks up is no demand for a body.
@@ -1815,6 +1870,11 @@ auto SemanticVisitor::Impl::executeStagedConstexpr(
     const std::optional<ConstantValue> &receiver, const Token &callSite,
     ConstexprInterpreter &context, const Expr *expressionRoot)
     -> std::optional<ConstexprEvaluation> {
+  // Also where it is not run as verified MIR. A macro says in no record what
+  // its own program uses.
+  if (const auto *function = std::get_if<const FunctionDecl *>(&selected);
+      function && *function && !context.procedural)
+    noteConstantUses({.functions = {*function}}, callSite);
   // The evaluation charges its interpreter's budget, which is not always the
   // request's (see AttemptCheckpoint): a repeat starts from what the first
   // attempt found.
@@ -2117,6 +2177,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       (construction && !construction->generatedDefault &&
        (!constexprConstructorsAnalyzed.contains(construction->declaration) ||
         !declaredBeforeCurrent(construction->declaration)))) {
+    if (function)
+      noteOutOfOrder(*function);
     return std::nullopt;
   }
   const std::size_t enclosingDepth = context.work->stagingDepth;
@@ -2262,6 +2324,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
     requestSession.stagedConstants->enabled = reuseConstantEvaluations;
     requestSession.stagedConstants->instances = constantInstances;
+    requestSession.stagedConstants->uses = constantUses;
     requestSession.stagedConstants->nativeBorrowCheck = nativeBorrowCheck;
     requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
     requestSession.stagedConstants->proceduralVerificationCache =
@@ -2368,6 +2431,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       context.work->steps += reused->steps;
       headroom.restrictTo(reused->ceilings.above(depth, nesting));
       appendStagedWarnings(reused->warnings);
+      if (reused->runs)
+        noteConstantUses(*reused->runs, callSite);
       stagedConstants->noteEffects(reused->effects, true);
       stagedConstants->noteResident(resultIdentity, reused->depth);
       if (reused->nativeObjectLayout)
@@ -2384,6 +2449,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   // invocation already ran. A nested staging request can depend on the
   // enclosing execution, so it stays on the ordinary path.
   const bool resultResident = restoredResident(resultIdentity);
+  bool mayRunEditable = true;
   const auto dependencyKey = [&]() -> std::string {
     if (resultResident || !cache || !stagedConstants->enabled || !reuseKey ||
         context.procedural || enclosingDepth || !storageDependencies.empty() ||
@@ -2430,6 +2496,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         return {};
     if (k.receiver && !bindings.value(*k.receiver))
       return {};
+    mayRunEditable = bindings.editable || !cache->uneditable(unit);
     return stagedQueryIdentity({unit,
                                 name->position,
                                 k.function,
@@ -2452,8 +2519,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                                 std::move(bindings.identity)});
   }();
   if (!dependencyKey.empty()) {
-    const auto saved = stagedConstants->instances ? std::string_view()
-                                                  : cache->find(dependencyKey);
+    // It does not say which functions it ran.
+    const auto saved =
+        stagedConstants->instances || (stagedConstants->uses && mayRunEditable)
+            ? std::string_view()
+            : cache->find(dependencyKey);
     auto answer = decodeStagedConstant(saved);
     DependencyBindings bindings{stagingModel, *cache, {}};
     if (answer && answer->depth >= depth &&
@@ -2874,6 +2944,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     } else {
       headroom.restrictTo(closure->ceilings.above(depth, nesting));
     }
+    if (closure->runs)
+      noteConstantUses(*closure->runs, callSite);
     appendStagedWarnings(closure->warnings);
     stagedConstants->noteEffects(closure->effects, !restoredProducer);
     stagedConstants->noteResident(closureIdentity, closure->depth,
@@ -3105,6 +3177,26 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
               (body->isConstexpr() || body->isProceduralMacro()))
             noteBodyNeed(body);
     };
+    std::shared_ptr<ConstantRuns> runs;
+    if (stagedConstants->uses && !context.procedural) {
+      runs = std::make_shared<ConstantRuns>();
+      for (const auto &instance : hir.program.functionInstances())
+        if (instance.source && instance.source->isConstexpr() &&
+            (!expressionEntry || instance.source != &*expressionEntry))
+          runs->functions.push_back(instance.source);
+      const auto lines = [&](const HirBody &body) {
+        for (const auto &value : body.values)
+          if (value.declarationQuery && value.declarationQuery->line)
+            runs->lines.push_back(*value.declarationQuery->line);
+      };
+      for (const auto &instance : hir.program.functionInstances())
+        lines(instance.body);
+      for (const auto &instance : hir.program.constructorInstances())
+        lines(instance.body);
+      for (const auto &instance : hir.program.destructorInstances())
+        lines(instance.body);
+      noteConstantUses(*runs, callSite);
+    }
     if (!hir.valid()) {
       needPendingCallees();
       if (hasErrorDiagnostics(hir.diagnostics)) {
@@ -3216,6 +3308,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         context.procedural
             ? std::make_shared<StagedConstantResults::Closure>()
             : std::make_shared<StagedConstantResults::Closure>(hir.program);
+    lowered->runs = std::move(runs);
     // Declared outside of `prepare`, for what it says about a refusal.
     std::vector<Diagnostic> regionErrors;
     bool resultEscapes = false;
@@ -3786,7 +3879,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                                 .ceilings = ceilings(),
                                 .warnings = closure->warnings,
                                 .nativeObjectLayout = nativeObjectLayout,
-                                .effects = closure->effects}]() mutable {
+                                .effects = closure->effects,
+                                .runs = closure->runs}]() mutable {
             stagedConstants->record(std::move(recorded));
           });
     if (recordable)
@@ -3895,7 +3989,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                                 .ceilings = ceilings(),
                                 .warnings = closure->warnings,
                                 .nativeObjectLayout = nativeObjectLayout,
-                                .effects = closure->effects}]() mutable {
+                                .effects = closure->effects,
+                                .runs = closure->runs}]() mutable {
             stagedConstants->record(std::move(recorded));
           });
       stagedConstants->noteResident(resultIdentity, depth);
@@ -3916,8 +4011,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     }();
     // A constexpr callee whose body is still pending is a need, not a
     // runtime-only call.
-    if (target != nullptr && target->constexprFunction)
+    if (target != nullptr && target->constexprFunction) {
       noteBodyNeed(target->bodyDeclaration());
+      noteOutOfOrder(target->bodyDeclaration());
+    }
     std::string called = target != nullptr ? target->qualifiedName : "";
     // A conformance has no name in the source, so only the member's is shown.
     if (const auto scope = called.find("__gti_conformance_");

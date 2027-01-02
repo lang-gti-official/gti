@@ -1,0 +1,20 @@
+import std.span;
+
+int before(int value) {
+  return value + 1;
+}
+
+uint64_t first() {
+  auto bytes = embed_bytes("first.txt");
+  return bytes.size();
+}
+
+uint64_t second() {
+  auto bytes = embed_bytes("second.txt");
+  auto again = embed_bytes("first.txt");
+  return bytes.size() * 10u64 + again.size();
+}
+
+int main() {
+  return before(0) + int(first()) + int(second());
+}

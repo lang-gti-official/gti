@@ -1,0 +1,23 @@
+// A comment changes no function, so an edited build compiles none. Lines that
+// a failure reports still move.
+env GTI_EDIT_COMPARE=1
+$ gti run -- x
+? 70
+stderr: main.gti:3
+$ python3 edit.py src/main.gti "int divide" "// One.|// Two.|int divide"
+$ gti run --verbose -- x
+? 70
+stderr: main.gti:5
+stderr: redid 0 and reused
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "// Two." "// 2."
+$ gti run --verbose
+? 4
+stderr: redid 0 and reused
+stderr: equal a whole build
+// The next edit starts from there.
+$ python3 edit.py src/main.gti "return divide(4, argc);" "return divide(6, argc);"
+$ gti run --verbose
+? 6
+stderr: redid 1 and reused
+stderr: 0 redone needlessly

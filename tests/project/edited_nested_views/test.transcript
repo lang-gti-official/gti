@@ -1,0 +1,25 @@
+// A class that implements one interface holds an object by another, and only
+// code that the edit leaves out creates that object. The program has no unused
+// code. What the last build recorded of the two is enough, so the edit changes
+// nothing for the users of the first.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: 4
+$ python3 edit.py src/main.gti "return use(route) + plan()->run();" "return use(route) + plan()->run() + 1;"
+$ gti run --verbose
+stdout: 5
+stderr: compiled only 1 edited function;
+stderr: redid 1 and
+stderr: ; 0 redone needlessly
+// Nor does a comment, or an edit of the function that creates the other object,
+// which here is the first to use six instances of library code.
+$ python3 edit.py src/main.gti "int shown() {" "int shown() {|  // A comment."
+$ gti run --verbose
+stdout: 5
+stderr: compiled only 0 edited functions;
+$ python3 edit.py src/main.gti "std::make_shared<Plain>());" "std::make_shared<Plain>(Plain()));"
+$ gti run --verbose
+stdout: 5
+stderr: compiled only 1 edited function;
+stderr: redid 7 and
+stderr: ; 6 redone needlessly: 6 (the last build did not compile it)

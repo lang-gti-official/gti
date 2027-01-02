@@ -9,11 +9,11 @@ $ gti build --verbose
 stderr: compiled only 1 edited function
 stderr: region-check reused: main (
 stderr: region-check record: accepted unchanged (
-// The new implementation stores a callable behind a mutable pointer.
-// Dynamic target validation must discard the partial analysis.
+// The new implementation stores a callable behind a mutable pointer. The
+// callers of what it implements are checked against it.
 $ python3 edit.py "  {}" "  Indirect<V<_>> other{};"
 $ gti build --verbose
-stderr: compiled every function, because the dynamic call targets could not be proved unchanged
+stderr: redid 7 and reused 3 functions
 stderr: region-check record: rejected unchanged (
 stderr: region-check record: unsupported main (
 !stderr: region-check record: accepted main (
