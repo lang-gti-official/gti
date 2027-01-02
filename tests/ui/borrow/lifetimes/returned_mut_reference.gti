@@ -1,0 +1,41 @@
+// A function returns the reference that it was given, a part of it, or one of two. The
+// result is lent on, and the variable behind it changes.
+//@ run-pass
+struct Box {
+  mut int n;
+  mut int m;
+  Box(int n, int m) : n(n), m(m) {}
+};
+void bump(mut int& number) { number += 1; }
+mut int& same(mut int& number) { return number; }
+mut Box& same_box(mut Box& box) { return box; }
+T& same_of<T>(T& object) { return object; }
+mut int& smaller(mut Box& box) {
+  mut Box& here = box;
+  if (here.m < here.n) { return here.m; }
+  return here.n;
+}
+mut int&<l> chosen<lifetime l>(mut int&<l> a, mut int&<l> b, bool first) {
+  if (first) { return a; }
+  return b;
+}
+int main() {
+  mut int number = 1;
+  mut int& lent = number;
+  bump(same(same(lent)));
+  {
+    mut int& result = same(lent);
+    bump(result);
+  }
+  if (same_of(same_of(lent)) != 3) { return 1; }
+
+  mut Box box{1, 5};
+  mut Box& lent_box = box;
+  bump(same_box(lent_box).n);
+  bump(smaller(lent_box));
+  {
+    mut int& result = chosen(lent_box.n, lent_box.m, false);
+    bump(result);
+  }
+  return box.n * 10 + box.m - 36;
+}

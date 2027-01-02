@@ -348,7 +348,8 @@ int main() {
       },
       "is not borrowed from the loan of its value");
   // The address is the one of the borrowed place, and the judgment follows the
-  // place that the return or the variable names.
+  // place that the variable names. The input of a call and a returned borrow
+  // have one place only, which both read.
   const auto otherField = [](MirBody &body) {
     for (auto &block : body.blocks)
       for (auto &instruction : block.instructions) {
@@ -371,16 +372,12 @@ int main() {
     return false;
   };
   const std::string fields = R"(
-struct Two { int first; int second; };
+struct Two {
+  int first;
+  int second;
+  Two(int a, int b) : first(a), second(b) {}
+};
 )";
-  failures += refused("another-returned-field", fields + R"(
-int& through(Two& two) {
-  int other = two.second;
-  return two.first;
-}
-int main() { Two two{1, 2}; return through(two) - 1; }
-)",
-                      otherField, "does not borrow the place that its users");
   failures += refused("another-kept-field", fields + R"(
 int main() {
   Two two{1, 2};

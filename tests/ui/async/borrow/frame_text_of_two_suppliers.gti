@@ -1,0 +1,60 @@
+// A call or a `?:` takes one of two texts. Their result needs the frame storage of
+// the owner that it chose, whatever becomes of it in between.
+//@ run-pass
+import std.async;
+import std.memory;
+import std.string_view;
+import std.vector;
+
+// It has no destructor, so nothing names it after its last use.
+class Word {
+  mut char bytes[8] = {' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
+public:
+  Word(char c) {
+    for (mut int i = 0; i < 8; i += 1) { this.bytes[i] = c; }
+  }
+  std::string_view view() {
+    unsafe { return std::assume_string_view(&this.bytes[0], uint64_t(8), this); }
+  }
+};
+int32_t wrong(std::string_view text) { return text == "xxxxxxxx" ? 0 : 1; }
+std::string_view<l> chosen<lifetime l>(std::string_view<l> a, std::string_view<l> b, bool first) {
+  if (first) { return a; }
+  return b;
+}
+async int32_t a_call() {
+  Word word{'x'};
+  Word other{'y'};
+  std::string_view kept = chosen(word.view(), other.view(), other.view().size() == 8u64);
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(kept) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+async int32_t a_conditional() {
+  Word word{'x'};
+  Word other{'y'};
+  std::string_view kept = other.view().size() == 8u64 ? word.view() : other.view();
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(kept) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+async int32_t a_call_into_a_list() {
+  Word word{'x'};
+  mut std::vector<std::string_view> list{};
+  Word other{'y'};
+  list.push_back(chosen(other.view(), word.view(), other.view().empty()));
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(list[0u64]) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+int main() {
+  return std::async::run(a_call()) +
+         std::async::run(a_conditional()) +
+         std::async::run(a_call_into_a_list());
+}

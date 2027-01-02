@@ -1,0 +1,46 @@
+// A local `mut` reference is given to a function that takes one. The borrow in the
+// call has to be the one of the variable behind the reference.
+//@ run-pass
+import std.string;
+import std.vector;
+class Ref<lifetime l> {
+public:
+  int&<l> to;
+  Ref(int&<l> to) : to(to) {}
+};
+void set(mut int& to, int& from) { to = from; }
+void look<lifetime l>(mut Ref<l>& ref, int&<l> number) { ref = Ref<l>(number); }
+void add(mut std::vector<int>& list, int number) { list.push_back(number); }
+void keep<lifetime l>(mut std::vector<std::string_view<l>>& list, std::string_view<l> text) { list.push_back(text); }
+void store<lifetime l>(mut std::vector<Ref<l>>& list, int&<l> number) { list.push_back(Ref<l>(number)); }
+int main() {
+  int seven = 7;
+  mut int number = 1;
+  mut int& same_number = number;
+  set(same_number, seven);
+  if (number != 7) { return 1; }
+
+  int nine = 9;
+  mut Ref<_> ref{nine};
+  mut Ref<_>& same_ref = ref;
+  look(same_ref, seven);
+  if (ref.to != 7) { return 2; }
+
+  mut std::vector<int> numbers{};
+  mut std::vector<int>& same_numbers = numbers;
+  add(same_numbers, 7);
+  if (numbers[0u64] != 7) { return 3; }
+
+  std::string owner = "seven";
+  mut std::vector<std::string_view> texts{};
+  mut std::vector<std::string_view>& same_texts = texts;
+  keep(same_texts, owner.view());
+  if (texts[0u64] != "seven") { return 4; }
+
+  mut std::vector<Ref> refs{};
+  {
+    mut std::vector<Ref>& same_refs = refs;
+    store(same_refs, seven);
+  }
+  return refs[0u64].to - 7;
+}

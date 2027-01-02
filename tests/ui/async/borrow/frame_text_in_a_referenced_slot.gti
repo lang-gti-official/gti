@@ -1,0 +1,87 @@
+// An object refers to a text variable and puts text into it. The object is gone when
+// the variable is read, and the text still needs the frame storage of its owner.
+//@ run-pass
+import std.async;
+import std.memory;
+import std.string_view;
+import std.vector;
+
+// It has no destructor, so nothing names it after its last use.
+class Word {
+  mut char bytes[8] = {' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
+public:
+  Word(char c) {
+    for (mut int i = 0; i < 8; i += 1) { this.bytes[i] = c; }
+  }
+  std::string_view view() {
+    unsafe { return std::assume_string_view(&this.bytes[0], uint64_t(8), this); }
+  }
+};
+class Slot<lifetime m, lifetime l> {
+  mut std::string_view<l>&<m> text;
+public:
+  Slot(mut std::string_view<l>&<m> text) : text(text) {}
+  void put(std::string_view<l> text) mut { this.text = text; }
+};
+int32_t wrong(std::string_view text) { return text == "xxxxxxxx" ? 0 : 1; }
+async int32_t a_local() {
+  Word word{'x'};
+  mut std::string_view kept = "";
+  {
+    mut Slot<_, _> slot{kept};
+    slot.put(word.view());
+  }
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(kept) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+async int32_t an_element() {
+  Word word{'x'};
+  mut std::vector<std::string_view> list{};
+  list.push_back("");
+  {
+    mut Slot<_, _> slot{list[0u64]};
+    slot.put(word.view());
+  }
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(list[0u64]) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+async int32_t across_an_await() {
+  Word word{'x'};
+  mut std::string_view kept = "";
+  {
+    mut Slot<_, _> slot{kept};
+    await std::async::yield_now();
+    slot.put(word.view());
+  }
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(kept) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+async int32_t two_references() {
+  Word word{'x'};
+  mut std::string_view kept = "";
+  {
+    mut std::string_view& first = kept;
+    mut std::string_view& second = first;
+    second = word.view();
+  }
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(kept) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+int main() {
+  return std::async::run(a_local()) +
+         std::async::run(an_element()) +
+         std::async::run(across_an_await()) +
+         std::async::run(two_references());
+}

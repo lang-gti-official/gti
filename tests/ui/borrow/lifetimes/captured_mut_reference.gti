@@ -1,0 +1,35 @@
+// A closure captures a reference variable, not the object behind it. Both the closure
+// and the variable lend that object on.
+//@ run-pass
+struct Box {
+  mut int n;
+  Box(int n) : n(n) {}
+};
+void bump(mut int& number) { number += 1; }
+void grow(mut Box& box) { bump(box.n); }
+void apply<T, F>(mut T& object, mut F call) {
+  mut T& same = object;
+  call(same);
+  call(object);
+}
+int main() {
+  mut int number = 1;
+  mut Box box{1};
+  mut int& lent = number;
+  mut Box& lent_box = box;
+  {
+    mut auto both = [mut &lent, mut &lent_box]() -> void {
+      bump(lent);
+      mut int& again = lent;
+      bump(again);
+      grow(lent_box);
+      bump(lent_box.n);
+    };
+    both();
+    both();
+  }
+  bump(lent);
+  if (number != 6) { return 1; }
+  apply(lent_box, [](mut Box& object) -> void { grow(object); });
+  return box.n - 7;
+}
