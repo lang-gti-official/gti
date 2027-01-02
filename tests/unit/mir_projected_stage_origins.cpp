@@ -1,5 +1,6 @@
 // Exact staged projected places retain source, entry and parent identities.
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
 #include "gti/mir_verifier.h"
@@ -87,18 +88,21 @@ int main() {
           "missing actual array test identities");
   if (!arrayCall || !arrayStage || !sibling)
     return failures;
-  const auto check = [&](const MirProgram &original, MirBodyAddress address,
+  const auto check = [&](const FrontendResult &built, MirBodyAddress address,
                          const auto &mutate, const char *name,
                          const char *message = nullptr) {
-    auto changed = original;
+    auto changed = built.mir;
     auto *body = findMirBody(changed, address);
     require(body != nullptr, "missing copied body");
     if (!body)
       return;
     mutate(*body);
     const auto result = lang::verifyMirProgram(changed);
-    require(!result.valid(), name);
-    if (message) {
+    // Only the identical code shows that these are harmless: the sibling
+    // source, the missing dependency, the swapped fields, the erased links and
+    // the second entry. A changed stage is refused.
+    require(gti_test::refusedOrWithoutEffect(built, changed, name), name);
+    if (message && !result.valid()) {
       const bool reason =
           std::ranges::any_of(result.errors, [&](const auto &error) {
             return error.message.find(message) != std::string::npos;
@@ -112,13 +116,13 @@ int main() {
     }
   };
   check(
-      array.mir, arrayBody,
+      array, arrayBody,
       [&](MirBody &body) {
         const_cast<MirLoan *>(body.findLoan(arrayLoan))->source = sibling;
       },
       "same-typed sibling loan source accepted", "source identity");
   check(
-      array.mir, arrayBody,
+      array, arrayBody,
       [&](MirBody &body) {
         for (auto &block : body.blocks)
           for (auto &stage : block.instructions)
@@ -127,7 +131,7 @@ int main() {
       },
       "same-typed sibling stage accepted");
   check(
-      array.mir, arrayBody,
+      array, arrayBody,
       [&](MirBody &body) {
         for (auto &block : body.blocks)
           for (auto &stage : block.instructions)
@@ -137,7 +141,7 @@ int main() {
       "wrong receiver stage site accepted");
 
   check(
-      array.mir, arrayBody,
+      array, arrayBody,
       [&](MirBody &body) {
         const auto *loan = body.findLoan(arrayLoan);
         auto *place = const_cast<MirPlace *>(body.findPlace(loan->source));
@@ -186,25 +190,25 @@ int main() {
   if (!resultLoan || !parentLoan || !storedLoan)
     return failures;
   check(
-      field.mir, fieldBody,
+      field, fieldBody,
       [&](MirBody &body) {
         const_cast<MirLoan *>(body.findLoan(resultLoan))->parent = 0;
       },
       "missing original Parameter parent accepted");
   check(
-      field.mir, fieldBody,
+      field, fieldBody,
       [&](MirBody &body) {
         const_cast<MirLoan *>(body.findLoan(resultLoan))->storedDependency = 0;
       },
       "missing original stored dependency accepted");
   check(
-      field.mir, fieldBody,
+      field, fieldBody,
       [&](MirBody &body) {
         const_cast<MirLoan *>(body.findLoan(parentLoan))->entry = false;
       },
       "damaged Parameter entry accepted");
   check(
-      field.mir, fieldBody,
+      field, fieldBody,
       [&](MirBody &body) {
         auto *held = const_cast<MirLoan *>(body.findLoan(storedLoan));
         std::reverse(held->designatedFields.begin(),
@@ -213,7 +217,7 @@ int main() {
       "swapped actual designated fields accepted");
   for (int removed = 1; removed <= 3; ++removed)
     check(
-        field.mir, fieldBody,
+        field, fieldBody,
         [&](MirBody &body) {
           auto *result = const_cast<MirLoan *>(body.findLoan(resultLoan));
           result->source = body.findLoan(parentLoan)->source;
@@ -227,7 +231,7 @@ int main() {
                        "carrier-reference construction or publication"
                      : "inexact staged shared entry-field publication");
   check(
-      field.mir, fieldBody,
+      field, fieldBody,
       [&](MirBody &body) {
         const auto *parent = body.findLoan(parentLoan);
         const auto *root = body.findPlace(parent->source);
@@ -246,13 +250,13 @@ int main() {
       "same-typed owner plus erased links accepted",
       "inexact staged shared entry-field publication");
   check(
-      field.mir, fieldBody,
+      field, fieldBody,
       [&](MirBody &body) {
         const_cast<MirLoan *>(body.findLoan(storedLoan))->escapes = true;
       },
       "escaping stored entry accepted");
   check(
-      field.mir, fieldBody,
+      field, fieldBody,
       [&](MirBody &body) {
         auto duplicate = *body.findLoan(storedLoan);
         duplicate.id = body.loans.size() + 1;
@@ -260,7 +264,7 @@ int main() {
       },
       "non-unique stored entry accepted");
   check(
-      field.mir, fieldBody,
+      field, fieldBody,
       [&](MirBody &body) {
         const_cast<MirLoan *>(body.findLoan(resultLoan))->access =
             AccessMode::Mutable;

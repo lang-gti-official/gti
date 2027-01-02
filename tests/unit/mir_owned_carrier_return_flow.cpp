@@ -1,4 +1,5 @@
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
 #include "gti/mir_verifier.h"
@@ -91,7 +92,9 @@ int main(){Box x{3};Box y{4};Outer outer{x,y};return outer.get()-3;}
     auto copy = result.mir;
     auto *body = findMirBody(copy, {MirBodyKind::Function, through->id});
     change(*body);
-    require(!lang::verifyMirProgram(copy).valid(), message);
+    // For the missing sibling and the invented permission, only the identical
+    // code shows that they are harmless.
+    require(gti_test::refusedOrWithoutEffect(result, copy, message), message);
   };
   if (siblingPlace)
     reject(

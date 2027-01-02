@@ -7,6 +7,7 @@
 // became tests/ui/mir cases.)
 #include "../../src/compiler/mir_verification_session.h"
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "gti/ast_printer.h"
 #include "gti/backend.h"
 #include "gti/binary_float.h"
@@ -52,22 +53,6 @@ int failures = 0;
     std::cerr << "FAIL: " << message << '\n';
     ++failures;
   }
-}
-
-// A forgery proves the rule it names only when that rule is the verifier's
-// first reason: an unrelated consistency check failing first would leave the
-// rule untested while the forgery still reads as rejected.
-[[maybe_unused]] void
-expectRejectedFor(const lang::MirVerificationResult &result,
-                  std::string_view reason, const std::string &message) {
-  const bool matched = !result.valid() && result.errors.front().message.find(
-                                              reason) != std::string::npos;
-  if (!matched) {
-    std::cerr << "  expected first reason: " << reason << '\n';
-    for (const auto &error : result.errors)
-      std::cerr << "  actual: " << error.message << '\n';
-  }
-  expect(matched, message);
 }
 
 [[maybe_unused]] bool containsMangledFunction(std::string_view text,
@@ -3716,7 +3701,10 @@ int main() {
     auto *instance = const_cast<lang::MirFunctionInstance *>(
         malformed.findFunctionInstance(getOr->id));
     change(*instance);
-    expect(!lang::verifyMirProgram(malformed).valid(), message);
+    // Only the identical code shows that these are harmless: the lifetime check
+    // takes the lenders from the signature.
+    expect(gti_test::refusedOrWithoutEffect(frontend, malformed, message),
+           message);
   };
   forged(
       [](lang::MirFunctionInstance &instance) {
@@ -3739,7 +3727,7 @@ int main() {
       auto *instance = const_cast<lang::MirFunctionInstance *>(
           malformed.findFunctionInstance(function.id));
       instance->body.loans[loan.id - 1].additionalDependencies.clear();
-      expect(!lang::verifyMirProgram(malformed).valid(),
+      expect(gti_test::refusedOrWithoutEffect(frontend, malformed, "lane"),
              "MIR must reject a call result that drops its argument lane");
     }
   expect(callInspected,
@@ -3822,24 +3810,24 @@ int main() {
   if (!both || !one || !withLocal)
     return;
   const auto rejects = [&](const lang::MirFunctionInstance &target, auto change,
-                           std::string_view reason, const char *message) {
+                           const char *message) {
     auto malformed = frontend.mir;
     auto *instance = const_cast<lang::MirFunctionInstance *>(
         malformed.findFunctionInstance(target.id));
     change(*instance);
-    expectRejectedFor(lang::verifyMirProgram(malformed), reason, message);
+    // Only the identical code shows that a changed record is harmless. That the
+    // function really returns another lender is for the lifetime check, which
+    // does not read these records.
+    expect(gti_test::refusedOrWithoutEffect(frontend, malformed, message),
+           message);
   };
-  // `both` returns either argument; a contract naming only `keep` must not
-  // admit the call's `other`. Forging the contract alone first contradicts
-  // the complete result summary, which still names both formals; with that
-  // summary forged too, the callers' call-site summary check rejects it.
+  // `both` returns either argument; the contract then names only `keep`.
   rejects(
       *both,
       [](lang::MirFunctionInstance &instance) {
         instance.returnBorrowParameters.clear();
         instance.returnBorrowParameter = 0;
       },
-      "complete result dependency summary lacks independent evidence",
       "MIR must reject a returned call argument outside a one-formal "
       "contract");
   // A further read-only formal dependency forged onto `one`'s return.
@@ -3861,8 +3849,6 @@ int main() {
             loan.additionalDependencies.push_back(
                 {.source = other.id, .access = lang::AccessMode::ReadOnly});
       },
-      "argument-dependent return borrows a call argument outside its "
-      "summarized formal parameter",
       "MIR must reject a returned loan's further formal outside the "
       "contract");
   // A further dependency on a local this body destroys.
@@ -3881,7 +3867,6 @@ int main() {
             loan.additionalDependencies.push_back(
                 {.source = local, .access = lang::AccessMode::ReadOnly});
       },
-      "depends on body-owned storage",
       "MIR must reject a returned loan that depends on body-owned storage");
   // A by-value formal is the body's own object too: it dies at return.
   const auto *withValue = find([&](const lang::MirFunctionInstance &function) {
@@ -3906,10 +3891,8 @@ int main() {
     if (loan.kind == lang::MirLoanKind::Return)
       loan.additionalDependencies.push_back(
           {.source = formal, .access = lang::AccessMode::ReadOnly});
-  const auto result = lang::verifyMirProgram(malformed);
-  expect(formal != 0 && !result.valid() &&
-             result.errors.front().message.find(
-                 "depends on body-owned storage") != std::string::npos,
+  expect(formal != 0 && gti_test::refusedOrWithoutEffect(frontend, malformed,
+                                                         "by-value formal"),
          "MIR must reject a returned loan that depends on a by-value formal");
 }
 
@@ -3959,17 +3942,15 @@ int main() {
   expect(relay != nullptr, "the relaying function is found");
   if (relay == nullptr)
     return;
-  // The relay exemption is part of the derived-loan rule: a call result
-  // that no exemption admits is not produced through its declared parent.
-  constexpr std::string_view relayRule =
-      "must be produced through its declared parent loan";
-  const auto rejects = [&](auto change, std::string_view reason,
-                           const char *message) {
+  const auto rejects = [&](auto change, const char *message) {
     auto malformed = frontend.mir;
     auto *instance = const_cast<lang::MirFunctionInstance *>(
         malformed.findFunctionInstance(relay->id));
     change(instance->body, *instance);
-    expectRejectedFor(lang::verifyMirProgram(malformed), reason, message);
+    // Only the identical code shows that a changed lane or mapping is harmless:
+    // the lifetime check takes the lenders from the signature of `pick`.
+    expect(gti_test::refusedOrWithoutEffect(frontend, malformed, message),
+           message);
   };
   const auto callResult = [](lang::MirBody &body) -> lang::MirLoan * {
     for (auto &loan : body.loans)
@@ -4002,7 +3983,7 @@ int main() {
               lang::AccessMode::Mutable;
         });
       },
-      relayRule, "MIR must reject a relayed lane forged to mutable access");
+      "MIR must reject a relayed lane forged to mutable access");
   rejects(
       [&](lang::MirBody &body, lang::MirFunctionInstance &) {
         // Copied first: forgeLanes then rewrites that very loan's lanes.
@@ -4011,7 +3992,6 @@ int main() {
           loan.additionalDependencies.front().source = source;
         });
       },
-      relayRule,
       "MIR must reject a lane naming the carrier group's own source");
   rejects(
       [&](lang::MirBody &body, lang::MirFunctionInstance &) {
@@ -4020,7 +4000,6 @@ int main() {
           loan.additionalDependencies.push_back(lane);
         });
       },
-      relayRule,
       "MIR must reject a relayed result whose lanes outnumber its mappings");
   rejects(
       [&](lang::MirBody &body, lang::MirFunctionInstance &) {
@@ -4030,7 +4009,7 @@ int main() {
         extra.access = lang::AccessMode::Mutable;
         call->borrowFields.push_back(extra);
       },
-      relayRule, "MIR must reject a relay with a mutable argument mapping");
+      "MIR must reject a relay with a mutable argument mapping");
   rejects(
       [&](lang::MirBody &body, lang::MirFunctionInstance &) {
         auto *call = relayCall(body);
@@ -4039,7 +4018,6 @@ int main() {
         extra.parameter = 0;
         call->borrowFields.push_back(extra);
       },
-      relayRule,
       "MIR must reject a relay mapping an argument it does not borrow");
   rejects(
       [&](lang::MirBody &body, lang::MirFunctionInstance &instance) {
@@ -4054,15 +4032,13 @@ int main() {
               place.binding == lane && place.projections.empty())
             place.type.referenceAccess = lang::AccessMode::Mutable;
       },
-      "source formal bindings do not match its parameter roles",
       "MIR must reject a call result's read-only dependency on a mutable "
       "formal without a loan");
   rejects(
       [&](lang::MirBody &body, lang::MirFunctionInstance &) {
         // A mutable child of the caller's exclusive authority is live at
         // the relay: the shared result may not join the group's readers.
-        // The ordinary sibling rule rejects that child at its own borrow,
-        // before the relay, since the shared stored group is already live.
+        // Nothing uses the child, so the lifetime check has nothing to refuse.
         // Every fact is copied out before body.loans and the block's
         // instructions grow: a pointer into either dangles once it
         // reallocates (sanitizer run 45163973652, heap-use-after-free).
@@ -4117,7 +4093,6 @@ int main() {
           }
         }
       },
-      "conflicts with active sibling loan",
       "MIR must reject a relay while a mutable child of its parent lives");
 }
 

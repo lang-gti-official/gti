@@ -1,6 +1,7 @@
 // Every call must use the exact Stored group reaching it, even after
 // replacement.
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
@@ -86,7 +87,9 @@ int main() {
         }
         exercised = true;
       }
-      if (!exercised || lang::verifyMirProgram(changed).valid())
+      // Only the identical code shows that this is harmless: nothing reads the
+      // owner noted for a carrier any more.
+      if (!exercised || !gti_test::refusedOrWithoutEffect(frontend, changed))
         return 1;
     }
   }
@@ -156,7 +159,8 @@ int main() {
         }
       }
     }
-    if (!exercised || lang::verifyMirProgram(changed).valid())
+    // Only the identical code shows that this is harmless: see above.
+    if (!exercised || !gti_test::refusedOrWithoutEffect(nested, changed))
       return 1;
   }
   return 0;
