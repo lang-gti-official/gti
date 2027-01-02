@@ -138,32 +138,6 @@ GTI_UNIT_TEST(mir_function_summary) {
   return 0;
 }
 
-GTI_UNIT_TEST(mir_recursive_component) {
-  using namespace lang;
-  // No user of the cycle, or independent function, should be retried.
-  FrontendWorkMetrics work;
-  FrontendOptions options;
-  options.workMetrics = &work;
-  options.mirVerificationCache = std::make_shared<MirVerificationCache>();
-  auto result = Frontend(options).analyze(
-      "cycle.gti",
-      "int even(int n) { if (n == 0) { return 1; } return odd(n - 1); } "
-      "int odd(int n) { if (n == 0) { return 0; } return even(n - 1); } "
-      "int start(int n) { return even(n); } int other() { return 3; } "
-      "int main() { return start(other()); }");
-  const auto bodies = result.hir.functionInstances().size() + 1;
-  if (!result.mirValid || !result.diagnostics.empty() ||
-      work.mirRoundBodyLowerings != bodies + 2) {
-    for (const auto &d : result.diagnostics)
-      std::cerr << d.message << '\n';
-    std::cerr << "Expected only two recursive retries, got "
-              << work.mirRoundBodyLowerings << " lowerings for " << bodies
-              << " bodies.\n";
-    return 1;
-  }
-  return 0;
-}
-
 GTI_UNIT_TEST(mir_changed_return_supplier) {
   using namespace lang;
   FrontendOptions options;

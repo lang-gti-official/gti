@@ -2,6 +2,7 @@
 // contract changes as a full verification, with the same diagnostics.
 #include "../../src/compiler/mir_verification_support.h"
 #include "../lowered_program_test_support.h"
+#include "../mir_proof_mark.h"
 #include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/mir_lowering.h"
@@ -70,16 +71,17 @@ GTI_UNIT_TEST(mir_optimizer_owns_verified_input) {
       Frontend().analyze("source.gti", "int main() { return 0; }");
   if (!frontend.canGenerateCode())
     return 1;
+  const MirProgram source = gti_test::needingNoProof(frontend.mir);
   auto optimize = [&](MirProgram input) {
     return OptimizationPipeline().run(
         OptimizationRequest{.hir = frontend.hir,
                             .mir = std::move(input),
                             .level = OptimizationLevel::O3});
   };
-  MirProgram input = frontend.mir;
+  MirProgram input = source;
   const auto *functions = input.functionInstances().data();
   const auto accepted = optimize(std::move(input));
-  if (!accepted.valid() || accepted.sourceMir() != frontend.mir ||
+  if (!accepted.valid() || accepted.sourceMir() != source ||
       accepted.sourceMir().functionInstances().data() != functions ||
       accepted.mir.functionInstances().data() == functions) {
     std::cerr
@@ -87,7 +89,7 @@ GTI_UNIT_TEST(mir_optimizer_owns_verified_input) {
     return 1;
   }
 
-  MirProgram forged = frontend.mir;
+  MirProgram forged = source;
   const auto address = MirBodyAddress{MirBodyKind::Function,
                                       forged.functionInstances().front().id};
   findMirBody(forged, address)->entry = 0;
@@ -159,8 +161,7 @@ GTI_UNIT_TEST(mir_diagnostic_lowering_releases_program) {
         !mir_detail::verifyMirOptimizationInput(frontend.mir).valid())
       return 1;
     lifetime = trackCopies(frontend.hir.classInstances().front().type);
-    auto lowered = MirLowerer().lowerForDiagnostics(frontend.hir,
-                                                    frontend.failureMetadata);
+    const auto lowered = gti_test::lowerAgain(frontend);
     if (!lowered.valid() || lowered.program != frontend.mir)
       return 1;
   }

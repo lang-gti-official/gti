@@ -1,5 +1,6 @@
 // Final native authority is required after erasure and restoration.
 #include "gti/frontend.h"
+#include "gti/lowered_program_builder.h"
 #include "gti/native_region_proof.h"
 #include "unit_test.h"
 #include <filesystem>
@@ -36,11 +37,15 @@ GTI_UNIT_TEST(native_erased_reference_admission) {
     const auto proof = result.nativeRegionProof();
     const bool valid =
         !source.empty() &&
-        (positive ? result.canGenerateCode() && proof &&
-                        result.mir.requiresNativeBorrowProof() &&
-                        proof->verifyOptimized(result.mir, {}).valid() &&
-                        !verifyMirProgram(result.mir).valid()
-                  : !result.canGenerateCode() && !proof);
+        (positive
+             ? result.canGenerateCode() && proof &&
+                   result.mir.requiresNativeBorrowProof() &&
+                   proof->verifyOptimized(result.mir, {}).valid() &&
+                   !LoweredProgramBuilder()
+                        .build(result.program, result.semantics, result.hir,
+                               result.mir, result.mir, {}, TargetInfo::host())
+                        .valid()
+             : !result.canGenerateCode() && !proof);
     if (!valid) {
       ++failures;
       std::cerr << name << ": native authority boundary failed\n";

@@ -1,9 +1,9 @@
 // What a constant or a macro runs is judged before it runs (RFC 0021).
-#include "../../src/compiler/staged_region_check.h"
 #include "../../src/compiler/verified_macro_unit.h"
 #include "../../src/lsp/staged_macro_store.h"
 #include "gti/frontend.h"
 #include "gti/region_check.h"
+#include "staged_check_access.h"
 #include "unit_test.h"
 
 #include <algorithm>
@@ -14,25 +14,6 @@
 #include <random>
 #include <string>
 #include <string_view>
-
-namespace lang {
-struct StagedRegionCheckTestAccess {
-  // The decision about a program that has no message from the checker.
-  static std::vector<Diagnostic> decide(RegionSchemeProvider &schemes,
-                                        const RegionCheckReport &report,
-                                        const HirProgram &hir,
-                                        const MirProgram &mir) {
-    const SourceManager sources;
-    StagedRegionCheck check(schemes, sources, "main.gti");
-    const bool accepted = check.decide(report, {}, hir, mir);
-    auto errors = check.errors();
-    // A refusal without a message, or a message without a refusal.
-    if (accepted != errors.empty())
-      errors.push_back({});
-    return errors;
-  }
-};
-} // namespace lang
 
 using namespace lang;
 

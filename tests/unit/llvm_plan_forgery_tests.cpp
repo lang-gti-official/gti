@@ -11,6 +11,7 @@
 #include "../../src/compiler/llvm/parameter_packs.h"
 #include "../../src/compiler/llvm/placement.h"
 #include "../../src/compiler/mir_verification_queries.h"
+#include "../mir_proof_mark.h"
 #include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/llvm_admission.h"
@@ -1083,9 +1084,10 @@ int main() { Message message = Message::item(E::first); return read(message) == 
       enums.clear();
     else
       enums.front().underlyingType = SemanticType::Unknown;
+    mir = gti_test::needingNoProof(std::move(mir));
     auto build = LoweredProgramBuilder().build(
         frontend.program, frontend.semantics, frontend.hir, mir, mir, {},
-        TargetInfo::host(), {}, frontend.nativeRegionProof());
+        TargetInfo::host());
     bool rejected = !build.valid();
     if (build.valid()) {
       std::vector<LoweredProgramIssue> issues;
@@ -1134,9 +1136,10 @@ int main() { Message message = Message::item(E::first); return read(message) == 
         .effectSummary = summaries.functions[index];
   expect(lang::verifyMirProgram(rawMir).valid(),
          "conservative relay effect does not change verified loan authority");
+  rawMir = gti_test::needingNoProof(std::move(rawMir));
   auto rawBuild = LoweredProgramBuilder().build(
       rawFrontend.program, rawFrontend.semantics, rawFrontend.hir, rawMir,
-      rawMir, {}, TargetInfo::host(), {}, rawFrontend.nativeRegionProof());
+      rawMir, {}, TargetInfo::host());
   if (!rawBuild.valid())
     throw std::runtime_error(rawBuild.issues.front().detail);
   std::vector<LoweredProgramIssue> issues;
@@ -1322,9 +1325,10 @@ int main(){mut int x=42;View<_> v{x};return read(&v)-42;}
     if (mutation == 0) {
       // MIR's raw-field check proves the projected type. The backend must
       // independently reject an access upgrade along that well-typed path.
+      mir = gti_test::needingNoProof(std::move(mir));
       auto built = LoweredProgramBuilder().build(
           frontend.program, frontend.semantics, frontend.hir, mir, mir, {},
-          TargetInfo::host(), {}, frontend.nativeRegionProof());
+          TargetInfo::host());
       std::vector<LoweredProgramIssue> issues;
       auto verified =
           built.program

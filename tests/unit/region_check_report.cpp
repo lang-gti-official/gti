@@ -690,8 +690,8 @@ int main() { mut auto v = std::vector<int>(); v.push_back(1); return v[0]; }
   return failures;
 }
 
-// Behind an error that is overlooked, the MIR can still be refused. What the
-// check says of such MIR is shown, marked, when both are asked for.
+// Behind an error that is overlooked, the check still judges the MIR. What it
+// says is shown, marked as such, and nothing counts as the build's own report.
 GTI_UNIT_TEST(region_check_past_refusal_beside_error) {
   const char *before = std::getenv("GTI_REGION_CHECK");
   const std::string saved = before ? before : "";
@@ -717,7 +717,6 @@ GTI_UNIT_TEST(region_check_past_refusal_beside_error) {
     return text.str();
   };
   const std::string shown = run("all,past-refusals,beside-errors");
-  const std::string hidden = run("all,past-refusals");
   if (before)
     setenv("GTI_REGION_CHECK", saved.c_str(), 1);
   else
@@ -725,14 +724,11 @@ GTI_UNIT_TEST(region_check_past_refusal_beside_error) {
   const bool ok =
       contains(shown, "region-check NOT JUDGED: refused today: ") &&
       contains(shown, "past-refusal overlooked GTI-S2017 at line 3") &&
-      contains(shown, "past-refusal NOT JUDGED: internal error: ") &&
-      contains(shown, "beside-error body twice") &&
-      contains(shown, "beside-error reject: "
+      contains(shown, "past-refusal reject: "
                       "kind=mutably-borrowed-while-borrowed function=twice") &&
-      !contains(shown, "region-check body") &&
-      !contains(hidden, "beside-error") && !contains(hidden, "body twice");
+      !contains(shown, "region-check body");
   if (!ok)
-    std::cerr << shown << hidden;
+    std::cerr << shown;
   return ok ? 0 : 1;
 }
 

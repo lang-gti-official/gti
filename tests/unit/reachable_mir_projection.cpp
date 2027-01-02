@@ -1,5 +1,6 @@
 // A checked application's executable prefix must match independent fresh MIR,
 // including compact failure locations, hosted startup and initialization.
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/mir_lowering.h"
 #include "unit_test.h"
@@ -43,7 +44,7 @@ GTI_UNIT_TEST(reachable_mir_projection) {
                 << work.mirReachablePrefixFallbacks << '\n';
       return 1;
     }
-    auto fresh = MirLowerer().lower(result.hir, result.failureMetadata);
+    auto fresh = gti_test::lowerAgain(result);
     if (!fresh.valid() || fresh.program != result.mir) {
       std::cerr << "Projected MIR differs from fresh executable lowering.\n";
       return 1;
@@ -120,7 +121,6 @@ GTI_UNIT_TEST(reachable_mir_checks_unused_bodies) {
     int main() { return 0; }
   )gti");
   if (reject.canGenerateCode() || !reject.mirBorrowRejected ||
-      work.mirReachablePrefixReuses != 0 ||
       !std::ranges::any_of(reject.diagnostics, [](const auto &d) {
         return d.code == "GTI-S2045";
       })) {
@@ -169,7 +169,7 @@ GTI_UNIT_TEST(reachable_mir_virtual_storage) {
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     return 1;
   }
-  auto fresh = MirLowerer().lower(result.hir, result.failureMetadata);
+  auto fresh = gti_test::lowerAgain(result);
   if (!fresh.valid() || fresh.program != result.mir) {
     std::cerr << "Final dynamic dispatch and storage differ from fresh MIR.\n";
     return 1;

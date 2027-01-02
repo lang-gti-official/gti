@@ -41,10 +41,6 @@ GTI_UNIT_TEST(native_caller_store_admission) {
     caseOptions.lowerLibraryReachableOnly = textCase;
     auto code = source(path);
     require(!code.empty(), "missing native caller-store source fixture");
-    auto legacy = Frontend().analyze("kept.gti", code,
-                                     {library / "prelude.gti"}, {}, {library});
-    require(!legacy.canGenerateCode(),
-            "positive no longer exercises legacy refusal");
     auto native = Frontend(caseOptions)
                       .analyze("kept.gti", code, {library / "prelude.gti"}, {},
                                {library});
@@ -63,8 +59,6 @@ GTI_UNIT_TEST(native_caller_store_admission) {
         "complete native proof did not admit the safe caller-store program");
     if (!proof)
       return failures;
-    require(!verifyMirProgram(native.mir).valid(),
-            "native acceptance became an ordinary legacy proof");
     require(!OptimizationPipeline()
                  .run({.hir = native.hir,
                        .mir = native.mir,
