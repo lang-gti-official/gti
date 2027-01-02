@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <sstream>
 #include <system_error>
 
@@ -216,7 +217,8 @@ struct PublicationIssue {
 };
 
 std::vector<PackageArchiveEntry>
-trackedFiles(const std::filesystem::path &root) {
+trackedFiles(const std::filesystem::path &root,
+             const std::vector<std::string> &excluded) {
   const auto process = invokeProcess(
       {discoverGitExecutable(), "-c", "core.fsmonitor=false", "-C",
        root.string(), "ls-files", "--stage", "-z", "--", "."},
@@ -246,8 +248,14 @@ trackedFiles(const std::filesystem::path &root) {
                           "conflict or unsupported file mode.");
     }
     const auto name = record.substr(tab + 1);
+    // Exclude nested development packages before reading their contents.
+    const auto portable = portableProjectNameKey(name);
+    if (std::any_of(excluded.begin(), excluded.end(), [&](const auto &prefix) {
+          return portable.starts_with(prefix);
+        }))
+      continue;
     const auto path = root / name;
-    if (portableProjectNameKey(name) == "gti.lock")
+    if (portable == "gti.lock")
       throw PublicationIssue{
           "",
           "The Git-tracked lockfile cannot be included in a package archive.",
@@ -674,12 +682,79 @@ void checkPackageName(std::string_view registry, const std::string &name) {
           ? "Use '" + lower + "' as the [package] name."
           : ""};
 }
+struct LocalPublication {
+  RegistryDependency edge;
+  std::string canonicalName;
+  SourceSpan declaration;
+};
+
+// Edit only the archive snapshot. Dependencies may be inline, dotted or
+// declared under their own headers, including in the build graph.
+void stripLocalPaths(std::vector<PackageArchiveEntry> &entries,
+                     const std::vector<LocalPublication> &locals) {
+  if (locals.empty())
+    return;
+  auto entry =
+      std::find_if(entries.begin(), entries.end(),
+                   [](const auto &file) { return file.path == "gti.toml"; });
+  if (entry == entries.end())
+    throw RegistryError("GTI-B1718", "Track gti.toml before packaging.");
+  auto parsed = toml::parse(entry->contents);
+  if (!parsed)
+    throw RegistryError("GTI-B1718", "Invalid package manifest.");
+  for (const auto &local : locals) {
+    const auto &edge = local.edge;
+    auto *table = parsed
+                      .table()[edge.build ? "build-dependencies"
+                                          : "dependencies"][edge.alias]
+                      .as_table();
+    if (!table || !table->erase("path"))
+      throw RegistryError("GTI-B1718",
+                          "Dependency changed while staging the package.");
+  }
+  std::ostringstream output;
+  output << parsed.table() << '\n';
+  entry->contents = output.str();
+}
+
 struct PreparedPackage {
   RegistryPackageMetadata metadata;
   std::string archive;
   std::string metadataText;
   std::size_t files;
+  std::vector<LocalPublication> locals;
 };
+
+// Resolve as a fresh consumer, without the developer's lock or path overrides.
+void verifyPublishedSources(const PreparedPackage &package,
+                            RegistryProvider &registries) {
+  if (package.locals.empty())
+    return;
+  const auto selected = resolveRegistryPackages(
+      package.metadata.dependencies, {}, registries, false, false, std::nullopt,
+      {package.metadata.name});
+  std::set<RegistryPackageKey> checked;
+  for (const auto &local : package.locals) {
+    const auto &key = local.edge.key;
+    const auto &release = selected.at(key).metadata;
+    if (release.name != local.canonicalName)
+      throw PublicationIssue{"",
+                             "Registry dependency '" + key.identity() +
+                                 "' provides '" + release.name +
+                                 "', but path dependency '" + local.edge.alias +
+                                 "' provides '" + local.canonicalName + "'.",
+                             {},
+                             local.declaration};
+    if (!checked.insert(key).second)
+      continue;
+    auto archive = registries.get(key.registry)
+                       .archive(key.package, release.version, release.archive);
+    if (packageChecksum(archive) != release.checksum)
+      throw RegistryError("GTI-B1714", "Archive checksum mismatch for " +
+                                           key.identity() + ".");
+    detail::validateRegistryArchive(archive, release);
+  }
+}
 PreparedPackage preparePackage(const ProjectManifest &manifest,
                                std::string_view registry,
                                std::string_view publicName) {
@@ -734,15 +809,18 @@ PreparedPackage preparePackage(const ProjectManifest &manifest,
                            "[build-dependencies], not a command.",
                            {},
                            manifest.buildDependencies().front().declaration};
+  std::vector<LocalPublication> locals;
+  std::vector<std::string> excluded;
   for (bool build : {false, true})
     for (const auto &dep :
          build ? manifest.buildDependencies() : manifest.dependencies()) {
-      if (!dep.registry)
+      const auto &source = dep.registry ? dep.registry : dep.publishRegistry;
+      if (!source)
         throw PublicationIssue{
-            "",
-            "Published packages require registry-only dependencies; replace "
-            "path/Git sources with registry requirements first.",
-            {},
+            "", "Published packages require registry-only dependencies.",
+            dep.git ? "Replace the Git source with a registry requirement."
+                    : "Keep 'path' and add a 'version' requirement for the "
+                      "published package.",
             dep.declaration};
       if (metadata.dependencies.size() >= 256)
         throw PublicationIssue{"",
@@ -750,13 +828,36 @@ PreparedPackage preparePackage(const ProjectManifest &manifest,
                                "ordinary and build dependencies combined.",
                                {},
                                dep.declaration};
-      metadata.dependencies.push_back(
-          {dep.alias,
-           {dep.registry->registry, dep.registry->package},
-           dep.registry->requirement,
-           build});
+      metadata.dependencies.push_back({dep.alias,
+                                       {source->registry, source->package},
+                                       source->requirement,
+                                       build});
+      if (!dep.publishRegistry)
+        continue;
+      if (dep.packageRoot == manifest.packageRoot())
+        throw PublicationIssue{
+            "", "A package cannot depend on itself.", {}, dep.declaration};
+      const auto local = loadProjectManifest(dep.packageRoot / "gti.toml");
+      if (!local.succeeded() ||
+          local.manifest->packageRoot() != dep.packageRoot)
+        throw PublicationIssue{
+            "",
+            "Cannot validate the local manifest of path dependency '" +
+                dep.alias + "'.",
+            {},
+            dep.declaration};
+      if (auto issue = dep.localVersionError(local.manifest->package()))
+        throw PublicationIssue{"", *issue, {}, dep.declaration};
+      locals.push_back({metadata.dependencies.back(),
+                        local.manifest->package().name, dep.declaration});
+      const auto relative =
+          dep.packageRoot.lexically_relative(manifest.packageRoot());
+      if (!relative.empty() && *relative.begin() != "..")
+        excluded.push_back(portableProjectNameKey(relative.generic_string()) +
+                           "/");
     }
-  auto entries = trackedFiles(manifest.packageRoot());
+  auto entries = trackedFiles(manifest.packageRoot(), excluded);
+  stripLocalPaths(entries, locals);
   if (package.licenseFile &&
       std::none_of(entries.begin(), entries.end(), [&](const auto &entry) {
         return entry.path == *package.licenseFile &&
@@ -772,7 +873,8 @@ PreparedPackage preparePackage(const ProjectManifest &manifest,
   metadata.checksum = packageChecksum(archive);
   const auto text = renderRegistryMetadata(metadata);
   (void)parseRegistryMetadata(text, metadata.key, metadata.version);
-  return {std::move(metadata), std::move(archive), text, count};
+  return {std::move(metadata), std::move(archive), text, count,
+          std::move(locals)};
 }
 } // namespace
 
@@ -918,8 +1020,12 @@ publishRegistryPackage(const std::filesystem::path &start,
                        " (" + std::to_string(files) + " tracked files, " +
                        std::to_string(archive.size()) + " archive bytes, " +
                        metadata.checksum + "); nothing uploaded.";
+      if (!prepared.locals.empty())
+        result.summary += "\nLocal paths were removed. Registry availability "
+                          "is checked on upload.";
     } else {
       auto registries = configuredRegistries();
+      verifyPublishedSources(prepared, *registries);
       auto &backend = registries->get(registry);
       if (registry == "shelf")
         publishShelf(backend, name, metadata.version, archive, text,

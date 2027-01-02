@@ -116,8 +116,14 @@ struct ProjectDependency {
   std::filesystem::path packageRoot;
   std::optional<ProjectGitDependencySource> git;
   std::optional<ProjectRegistryDependencySource> registry;
+  // A path remains the only development source, even on fetch. The second
+  // identity is used only when exporting a registry-only manifest.
+  std::optional<ProjectRegistryDependencySource> publishRegistry;
   SourceSpan declaration;
   SourceSpan pathDeclaration;
+
+  [[nodiscard]] std::optional<std::string>
+  localVersionError(const ProjectPackage &local) const;
 };
 
 struct ProjectWorkspaceManifest {

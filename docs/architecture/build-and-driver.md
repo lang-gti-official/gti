@@ -3784,8 +3784,39 @@ complete extracted sources; they neither perform registry HTTP requests nor
 create cache files/directories. Existing Git acquisition
 policy is unchanged. Registry versions are unified per logical registry/package;
 the existing unique canonical package-name and acyclic workspace rules remain
-authoritative. Published registry packages currently require registry-only
-dependencies; root projects may mix registry, path and pinned-Git sources.
+authoritative. Published packages require registry-only dependencies.
+Root projects may mix registry, path and pinned-Git sources.
+
+For a package developed alongside its dependencies, specify a local path
+and the SemVer requirement to publish on the same entry. Both dependency
+tables accept this form.
+
+```toml
+[dependencies]
+theme = { path = "packages/tailwind", registry = "shelf", package = "acme/tailwind", version = "^0.15.1" }
+
+[build-dependencies.codegen]
+path = "../codegen"
+version = "=1.2.0"
+```
+
+Development commands, including `fetch`, use only the path for this edge.
+The local package version must satisfy the requirement. A missing directory
+is an error. Mutable tags and Git sources cannot be combined with a path.
+Registry and package default to `official` and the alias, as for other
+version requirements.
+
+Publish the dependency first. `gti package` and `gti publish` remove the
+path from the archived manifest and omit the nested dependency directory
+from the file inventory. The archived TOML may be reformatted. The source
+manifest, Git index and lockfile are untouched. The tracked lockfile
+restriction still applies. A dry run validates this projection offline.
+Before upload GTI resolves the complete registry graph without the local
+lock and checks the selected dual-source releases against the local
+canonical names, registry checksums and archive metadata. Consumers may
+resolve other compatible versions. Pin with `=x.y.z` for an exact release.
+These checks do not compare local edits with published code or compile
+dependencies.
 
 The default logical mapping is owned by one configuration layer:
 `official -> gitea-generic -> https://git.internal.howetotech.dev -> gti-lang`.

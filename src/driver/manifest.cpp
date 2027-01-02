@@ -194,6 +194,20 @@ requiredString(const toml::table &table, std::string_view name,
 
 } // namespace
 
+std::optional<std::string>
+ProjectDependency::localVersionError(const ProjectPackage &local) const {
+  if (!publishRegistry)
+    return std::nullopt;
+  const auto requirement =
+      PackageVersionRequirement::parse(publishRegistry->requirement);
+  const auto version = parsePackageVersion(local.version);
+  if (version && requirement && requirement->accepts(*version))
+    return std::nullopt;
+  return "Path dependency '" + alias + "' resolves to " + local.name + "@" +
+         local.version + ", which does not satisfy publication requirement '" +
+         publishRegistry->requirement + "'.";
+}
+
 std::string portableProjectNameKey(std::string_view name) {
   std::string key(name);
   std::transform(key.begin(), key.end(), key.begin(), [](char character) {
@@ -1034,6 +1048,8 @@ parseDependencies(const toml::table &document,
     const toml::table *dependencyTable = dependencyNode.as_table();
     const auto range = dependencyNode.value<std::string>();
     const bool hasRange = dependencyTable && dependencyTable->get("version");
+    const bool hasPath = dependencyTable && dependencyTable->get("path");
+    std::optional<ProjectRegistryDependencySource> publication;
     if (range || hasRange) {
       const auto requirement =
           range ? range : dependencyTable->get("version")->value<std::string>();
@@ -1044,7 +1060,8 @@ parseDependencies(const toml::table &document,
           (PackageVersionRequirement::parse(*requirement).has_value() ||
            validRegistryTag(*requirement));
       if (dependencyTable) {
-        validateFields(*dependencyTable, {"version", "registry", "package"},
+        validateFields(*dependencyTable,
+                       {"version", "registry", "package", "path"},
                        "registry dependency", sourceName, source, diagnostics);
         for (auto field : {"registry", "package"}) {
           if (const auto *value = dependencyTable->get(field)) {
@@ -1068,15 +1085,25 @@ parseDependencies(const toml::table &document,
                 "or package tag (for example '^0.2.1' or 'latest-beta')."));
         continue;
       }
-      dependencies.push_back(
-          {.alias = alias,
-           .registry =
-               ProjectRegistryDependencySource{.registry = registry,
-                                               .package = package,
-                                               .requirement = *requirement},
-           .declaration = aliasSpan,
-           .pathDeclaration = span});
-      continue;
+      ProjectRegistryDependencySource sourceSpec{.registry = registry,
+                                                 .package = package,
+                                                 .requirement = *requirement};
+      if (!hasPath) {
+        dependencies.push_back({.alias = alias,
+                                .registry = std::move(sourceSpec),
+                                .declaration = aliasSpan,
+                                .pathDeclaration = span});
+        continue;
+      }
+      if (!PackageVersionRequirement::parse(*requirement)) {
+        diagnostics.push_back(
+            buildDiagnostic("GTI-B1710", span,
+                            "Path dependency '" + alias +
+                                "' needs a SemVer publication requirement, not "
+                                "a mutable tag."));
+        continue;
+      }
+      publication = std::move(sourceSpec);
     }
     if (dependencyTable == nullptr) {
       diagnostics.push_back(buildDiagnostic(
@@ -1086,9 +1113,9 @@ parseDependencies(const toml::table &document,
               "'git' with 'rev'."));
       continue;
     }
-    validateFields(*dependencyTable, {"path", "git", "rev"}, "dependency",
-                   sourceName, source, diagnostics);
-    const bool hasPath = dependencyTable->get("path") != nullptr;
+    if (!publication)
+      validateFields(*dependencyTable, {"path", "git", "rev"}, "dependency",
+                     sourceName, source, diagnostics);
     const bool hasGit = dependencyTable->get("git") != nullptr;
     const bool hasRevision = dependencyTable->get("rev") != nullptr;
     if (hasPath && (hasGit || hasRevision)) {
@@ -1196,6 +1223,7 @@ parseDependencies(const toml::table &document,
     }
     dependencies.push_back({.alias = alias,
                             .packageRoot = *resolved,
+                            .publishRegistry = std::move(publication),
                             .declaration = aliasSpan,
                             .pathDeclaration = pathSpan});
   }
