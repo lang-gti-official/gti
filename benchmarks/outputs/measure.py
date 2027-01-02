@@ -3,7 +3,6 @@ import concurrent.futures
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,7 +15,7 @@ def prepare(root, count, tracked):
     (generator / "src").mkdir(parents=True)
     names = [f"out/{i:03}.txt" for i in range(count)]
     (generator / "data.txt").write_text("a" * 64)
-    shutil.copyfile(Path(__file__).with_name("emit.gti"), generator / "src/files.gti")
+    (generator / "src/files.gti").write_bytes(Path(__file__).with_name("emit.gti").read_bytes())
     (generator / "gti.toml").write_text('''manifest-version = 1
 [package]
 name = "encoder"
@@ -85,7 +84,15 @@ if __name__ == "__main__":
         for name in sys.argv[4:]:
             dest = Path(sys.argv[3]) / name
             dest.parent.mkdir(exist_ok=True)
-            shutil.copyfile(sys.argv[2], dest)
+            # Competing exporters must never expose a truncated file. The
+            # standalone baseline replaces each file independently.
+            with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as handle:
+                handle.write(Path(sys.argv[2]).read_bytes())
+            staged = Path(handle.name)
+            try:
+                staged.replace(dest)
+            finally:
+                staged.unlink(missing_ok=True)
     else:
         compiler = Path(sys.argv[1]).resolve()
         for count in (1, 64):
