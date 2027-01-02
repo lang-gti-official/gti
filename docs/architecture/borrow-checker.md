@@ -485,6 +485,7 @@ question and were not tried like this.
 | `semantic_macro.cpp` | `executeProceduralMacro` | 1 | New: uses no stored expansion | only a cache | New, as for `setProceduralVerificationCache`. That function already leaves the store away, so a difference shows only without both | `region_constants_from_no_saved_expansion` |
 | `semantic_macro.cpp` | `makeMacroProbe` | 2 | Hands the flag on | nothing by itself | Goes | the rows above |
 | `semantic_ownership_analysis.cpp` | `completeBorrowQueryOnce` | 2 | Hands the flag on | nothing by itself | Goes | the rows above |
+| `semantic_ownership_analysis.cpp` | `textWithoutOwner` | 1 | New: the text of a call has no owner if the signature says `static` or no input can supply it. Old: only a literal has none | accepted programs | New | `text_of_a_call_in_an_optional` |
 | `semantic_preamble.cpp` | `adoptPreambleState` | 2 | Hands the flag on | nothing by itself | Goes | the rows above |
 | `semantic_preamble.cpp` | `checkResumed` | 1 | New: analyses the required bodies of a reused library before the program, for a constant that was refused without them | accepted programs | New | none found: `region_constants_missing_body_preamble` came with it and passes either way |
 | `semantic_requirement_expressions.cpp` | `unevaluatedExpressionWorker` | 2 | Hands the flag on | nothing by itself | Goes | the rows above |
@@ -515,6 +516,8 @@ question and were not tried like this.
 | `mir_body_lowering.cpp` | `placeForValue` | 1 | New: the receiver of `pointer->method` is what the pointer names. Old: no valid MIR | only the MIR | New | `raw_method_keeps_argument` |
 | `mir_body_lowering.cpp` | `placeForValue` | 1 | New: a reference field behind a raw pointer is read. Old: refused, because nothing would notice a borrow that ended | only the MIR | New | `reference_field_through_a_raw_pointer` |
 | `mir_body_lowering.cpp` | `argumentOperand` | 1 | New: a closure lends a field of a captured object through a loan of its own | only the MIR | New | `closure_lends_field_of_capture` |
+| `mir_body_lowering.cpp` | `prepareCallInput` | 1 | New: a temporary made from text that no loan names may be the receiver of a call. Old: no valid MIR | only the MIR | New | `text_of_a_getter_in_an_optional` |
+| `mir_body_lowering.cpp` | `temporaryBorrowOperand` | 1 | The same for the borrow of that receiver | only the MIR | New | `text_of_a_getter_in_an_optional` |
 | `mir_body_lowering.cpp` | `temporaryFieldOwner` | 1 | New: also finds the single owner of a temporary whose type is not the one of the place | only the MIR | New | `method_of_temporary_reference_field` |
 | `mir_body_lowering.cpp` | `canonicalBorrowSource` | 1 | New: a field of a temporary is its own storage, not a part of what it borrows | only the MIR | New | `field_of_temporary_as_argument` |
 | `mir_body_lowering.cpp` | `projectBorrowFields` | 1 | New: a closure only reads through a `mut` reference in an object that it captured to read | only the MIR | New | `closure_reads_captured_mut_payload` |
@@ -566,8 +569,8 @@ above say what stays of them.
 
 | File | Count | What asks | What stays |
 | --- | --- | --- | --- |
-| `mir.cpp` | 59 | Whether the loan checks of a body run, which forms of a loan are allowed, and that marked MIR is verified only by who holds the proof | The loan checks go, and the structural checks stay. Then no function takes the answer |
-| `mir_program_verifier.cpp` | 45 | The same for the whole program: of the questions to a program, 7 allow a form that only the new lowering writes, 3 leave out loan checks, 2 choose how failure edges are checked, 4 ask for the proof, and 4 allow a signature alone in a program that was lowered for a constant | A form that is allowed stays without the question, a loan check goes. The 4 for a constant stay |
+| `mir.cpp` | 61 | Whether the loan checks of a body run, which forms of a loan are allowed, and that marked MIR is verified only by who holds the proof | The loan checks go, and the structural checks stay. Then no function takes the answer |
+| `mir_program_verifier.cpp` | 46 | The same for the whole program: of the questions to a program, 8 allow a form that only the new lowering writes, 3 leave out loan checks, 2 choose how failure edges are checked, 4 ask for the proof, and 4 allow a signature alone in a program that was lowered for a constant | A form that is allowed stays without the question, a loan check goes. The 4 for a constant stay |
 | `mir_native_verification.h` | 14 | The type that stands for the answer, and the functions that take it | Goes, with `delegateBorrowRejections` |
 | `mir_storage_effects.cpp` | 21 | Judges stores to persistent storage in both modes, for marked MIR only with the proof | Stays without the question |
 | `mir_storage_effects.h` | 9 | Parameters for that | Go |
