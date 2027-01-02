@@ -1,0 +1,16 @@
+// A shared worker owning a thread handle is still ineligible for transfer.
+//@ execution-profile: concurrent
+import std.memory;
+import std.thread;
+
+struct Worker {
+  mut std::unique_ptr<std::thread> task{};
+  Worker() = default;
+};
+
+int main() {
+  auto worker = std::make_shared<Worker>();
+  auto copy = worker.clone();
+  auto task = std::thread::start([owned = std::move(copy)]() -> void {});  //~ ERROR GTI-S2084
+  return 0;
+}

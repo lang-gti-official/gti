@@ -2139,6 +2139,9 @@ bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
       case CompilerCapabilityTypeKind::OptionalStorage:
       case CompilerCapabilityTypeKind::AtomicStorage:
       case CompilerCapabilityTypeKind::MutexStorage:
+      // As in computeHoldsNoBorrow, an unscoped worker owns its task.
+      // Still visit a result handle's type argument and all sibling fields.
+      case CompilerCapabilityTypeKind::ThreadHandle:
       case CompilerCapabilityTypeKind::SharedOwner:
       case CompilerCapabilityTypeKind::UninitializedStorage:
       case CompilerCapabilityTypeKind::NativeCScalar:
