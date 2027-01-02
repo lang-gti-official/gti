@@ -277,7 +277,8 @@ crossingValues(const MirBody &body, const std::vector<MirBlockId> &resumes) {
 //   there protect, whatever owners the loan itself notes;
 // - an instruction can store one of its inputs in another without an output to
 //   show for it, such as `cell.set(view)`. So every storage that it reads or
-//   reaches through a loan, and that can hold a borrow, covers all the others;
+//   reaches, through a loan or through what it covers, and that can hold a
+//   borrow, covers all the others;
 // - an argument of a CFG edge and its block parameter share a storage class;
 // - an address formed from a root (`Address` operand) escapes the analysis:
 //   its class is resident in a suspending body and shares no storage.
@@ -839,16 +840,6 @@ analyzeStorage(const std::vector<HirBindingId> &parameters, const MirBody &body,
       changed = changed || owners.size() != before;
     }
   }
-  for (const Given &at : given) {
-    std::set<std::size_t> reached(at.inputs.begin(), at.inputs.end());
-    for (const MirLoanId passed : at.loans)
-      if (passed <= loans)
-        reached.insert(protecting[passed].begin(), protecting[passed].end());
-    for (const std::size_t holder : reached)
-      if (!scalarEntity[holder])
-        for (const std::size_t content : reached)
-          coveredBy[result.classOf[holder]].insert(result.classOf[content]);
-  }
   for (const MirLoan &loan : body.loans) {
     if (loan.id == 0 || loan.id > loans || body.findLoan(loan.id) != &loan)
       continue;
@@ -866,6 +857,39 @@ analyzeStorage(const std::vector<HirBindingId> &parameters, const MirBody &body,
     if (loan != 0 && loan <= loans)
       for (const std::size_t source : protecting[loan])
         coveredBy[result.classOf[entity]].insert(result.classOf[source]);
+
+  // What an instruction is given may end up in everything that it reaches: in
+  // `holder.add(view)` also in the list that `holder` refers to.
+  std::vector<char> holds(classes, 0);
+  for (std::size_t entity = 0; entity < entities; ++entity)
+    if (!scalarEntity[entity])
+      holds[result.classOf[entity]] = 1;
+  std::vector<std::set<std::size_t>> reaches(given.size());
+  for (std::size_t index = 0; index < given.size(); ++index) {
+    for (const std::size_t input : given[index].inputs)
+      reaches[index].insert(result.classOf[input]);
+    for (const MirLoanId passed : given[index].loans)
+      if (passed <= loans)
+        for (const std::size_t source : protecting[passed])
+          reaches[index].insert(result.classOf[source]);
+  }
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (std::set<std::size_t> &reached : reaches) {
+      std::vector<std::size_t> pending(reached.begin(), reached.end());
+      while (!pending.empty()) {
+        const std::size_t current = pending.back();
+        pending.pop_back();
+        for (const std::size_t next : coveredBy[current])
+          if (reached.insert(next).second)
+            pending.push_back(next);
+      }
+      for (const std::size_t holder : reached)
+        if (holds[holder])
+          for (const std::size_t content : reached)
+            changed = coveredBy[holder].insert(content).second || changed;
+    }
+  }
 
   // Every class whose lifetime includes each class's mentions: itself and
   // every class that covers it, transitively.
