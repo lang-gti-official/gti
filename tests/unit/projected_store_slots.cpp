@@ -118,11 +118,6 @@ int check(std::string_view what, const std::string &function,
   FrontendOptions options;
   options.stopAfter = FrontendPhase::Semantics;
   options.recordProjectedStores = true;
-  // The mapping is inspectable for a known lifetime rejection too. This is not
-  // an acceptance test: all ordinary diagnostics and borrow checks stay owed.
-  options.overlook = [](const Diagnostic &error) {
-    return error.code == "GTI-S2045" || error.code == "GTI-S2127";
-  };
   std::size_t found = 0;
   options.inspectSemantics = [&](SemanticVisitor &semantics,
                                  const FrontendResult &) {
@@ -342,8 +337,11 @@ int check(std::string_view what, const std::string &function,
       std::filesystem::current_path() / "projected_store_slots.gti",
       declarations + function + "\nint main() { return 0; }\n",
       {root / "prelude.gti"}, {}, {root});
-  if (!result.semanticValid)
+  if (!result.semanticValid) {
     fail("unexpected semantic refusal before inspection");
+    for (const auto &one : result.diagnostics)
+      std::cerr << "  " << one.code << ": " << one.message << '\n';
+  }
   if (found != expectedObservations)
     fail("wrong number of store observations");
   return failures;
@@ -419,7 +417,8 @@ void store<lifetime a, lifetime b>(mut View<a>& out, Pair<a,b>& input)
 })",
                     {}, {}, {});
   failures += check("mutable local retains every possible source", R"(
-void store<lifetime a, lifetime b>(mut View<a>& out, Pair<a,b>& input) {
+void store<lifetime a, lifetime b>(mut View<a>& out, Pair<a,b>& input)
+    requires outlives<b,a> {
   mut View<_> temporary = View<_>(input.first.value);
   temporary = View<_>(input.second.value);
   out = temporary;

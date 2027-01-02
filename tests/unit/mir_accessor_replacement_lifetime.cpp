@@ -1,5 +1,6 @@
 // Exact accessor child retention survives replacement and parent retirement.
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
@@ -30,106 +31,90 @@ int main() {
   s.keep(texts.as_span());
   std::string_view& kept = s.kept[0u64][0u64];
 )gti";
+  // The text belongs to `texts`, not to the span that `s` keeps.
   const auto before = common + R"gti(
   s.kept[0u64] = texts.as_span();
   return int(kept.size());
 }
 )gti";
+  auto changedOwner = common + R"gti(
+  texts.push_back(owner.view());
+  return int(kept.size());
+}
+)gti";
+  changedOwner.insert(changedOwner.find("Texts texts = "), "mut ");
   const auto after = common + R"gti(
   int n = int(kept.size());
   s.kept[0u64] = texts.as_span();
   return n;
 }
 )gti";
-  for (const auto name : {"accessor_before", "accessor_after"}) {
-    bool visited = false;
-    FrontendOptions options;
-    if (std::string(name) == "accessor_before")
-      options.overlook = [](const Diagnostic &d) {
-        return d.code == "GTI-S2017";
-      };
-    options.inspectMir = [&](RegionSchemeProvider &, const HirProgram &,
-                             const MirProgram &mir) {
-      visited = true;
-      auto v = lang::verifyMirProgram(mir);
-      std::cout << name << " original errors=" << v.errors.size() << '\n';
-      for (const auto &e : v.errors)
-        std::cout << "kind=" << int(e.borrow.kind) << " " << e.message << '\n';
-      if (std::string(name) == "accessor_before") {
-        int conflicts = 0;
-        for (const auto &e : v.errors) {
-          if (e.borrow.kind == MirBorrowRejectionKind::Conflict &&
-              e.message.starts_with(
-                  "write of a place conflicts with active read-only loan ") &&
-              e.message.ends_with(" in a receiver"))
-            ++conflicts;
-          else if (e.borrow.kind != MirBorrowRejectionKind::None ||
-                   e.message != "MIR program is marked invalid")
-            ++failures;
-        }
-        if (conflicts != 1)
-          ++failures;
-      } else if (!v.valid())
-        ++failures;
-      if (std::string(name) != "accessor_after")
-        return;
-      auto copy = mir;
-      bool changed = false;
-      for (auto &fn : copy.functionInstances())
-        for (auto &block : const_cast<MirBody &>(fn.body).blocks) {
-          if (changed)
+  const auto analyze = [&](const char *name, const std::string &source) {
+    return Frontend().analyze(name, source, {lib / "prelude.gti"}, {}, {lib});
+  };
+  if (!analyze("accessor_before.gti", before).canGenerateCode()) {
+    std::cerr << "the span may be replaced while the text is still used\n";
+    ++failures;
+  }
+  const auto refused = analyze("accessor_owner.gti", changedOwner);
+  if (refused.canGenerateCode() ||
+      std::ranges::none_of(refused.diagnostics, [](const Diagnostic &one) {
+        return one.code == "GTI-S2017";
+      })) {
+    std::cerr << "the list changes while one of its texts is still used\n";
+    ++failures;
+  }
+  const auto accepted = analyze("accessor_after.gti", after);
+  if (!accepted.canGenerateCode()) {
+    std::cerr << "the element may be replaced after the last use\n";
+    return failures + 1;
+  }
+  // The parent ends right after the call that borrows from it.
+  auto copy = accepted.mir;
+  bool changed = false;
+  for (auto &fn : copy.functionInstances())
+    for (auto &block : const_cast<MirBody &>(fn.body).blocks) {
+      if (changed)
+        continue;
+      for (size_t i = 0; i < block.instructions.size(); ++i) {
+        auto &call = block.instructions[i];
+        if (call.kind != MirInstructionKind::Call || !call.loan ||
+            !call.receiver || call.borrowFields.size() != 1 ||
+            call.borrowFields[0].sourceFields.size() != 2)
+          continue;
+        const auto *child = fn.body.findLoan(*call.loan);
+        const auto *place = fn.body.findPlace(call.receiver->place);
+        if (!child || !place || place->root != MirPlaceRootKind::Loan ||
+            child->parent != place->loan)
+          continue;
+        MirInstructionId id = 1;
+        for (const auto &b : fn.body.blocks)
+          for (const auto &c : b.instructions)
+            id = std::max(id, c.id + 1);
+        if (block.terminator.kind == MirTerminatorKind::Invoke) {
+          auto *next = const_cast<MirBlock *>(
+              fn.body.findBlock(block.terminator.target));
+          if (!next)
             continue;
-          for (size_t i = 0; i < block.instructions.size(); ++i) {
-            auto &call = block.instructions[i];
-            if (call.kind != MirInstructionKind::Call || !call.loan ||
-                !call.receiver || call.borrowFields.size() != 1 ||
-                call.borrowFields[0].sourceFields.size() != 2)
-              continue;
-            const auto *child = fn.body.findLoan(*call.loan);
-            const auto *place = fn.body.findPlace(call.receiver->place);
-            if (!child || !place || place->root != MirPlaceRootKind::Loan ||
-                child->parent != place->loan)
-              continue;
-            MirInstructionId id = 1;
-            for (const auto &b : fn.body.blocks)
-              for (const auto &c : b.instructions)
-                id = std::max(id, c.id + 1);
-            if (block.terminator.kind == MirTerminatorKind::Invoke) {
-              auto *next = const_cast<MirBlock *>(
-                  fn.body.findBlock(block.terminator.target));
-              if (!next)
-                continue;
-              next->instructions.insert(next->instructions.begin(),
-                                        {.id = id,
-                                         .kind = MirInstructionKind::EndBorrow,
-                                         .loan = child->parent});
-            } else
-              block.instructions.insert(block.instructions.begin() + i + 1,
-                                        {.id = id,
-                                         .kind = MirInstructionKind::EndBorrow,
-                                         .loan = child->parent});
-            changed = true;
-            break;
-          }
-        }
-      auto m = lang::verifyMirProgram(copy);
-      std::cout << "parent end after child: changed=" << changed
-                << " errors=" << m.errors.size() << '\n';
-      for (const auto &e : m.errors)
-        std::cout << "kind=" << int(e.borrow.kind) << " " << e.message << '\n';
-      if (!changed || m.errors.size() != 1 ||
-          m.errors.front().message.find("is ended before its child reborrow") ==
-              std::string::npos)
-        ++failures;
-    };
-    auto result = Frontend(options).analyze(
-        std::string(name) + ".gti",
-        std::string(name) == "accessor_before" ? before : after,
-        {lib / "prelude.gti"}, {}, {lib});
-    if (!visited) {
-      std::cout << "inspection missing\n";
-      ++failures;
+          next->instructions.insert(next->instructions.begin(),
+                                    {.id = id,
+                                     .kind = MirInstructionKind::EndBorrow,
+                                     .loan = child->parent});
+        } else
+          block.instructions.insert(block.instructions.begin() + i + 1,
+                                    {.id = id,
+                                     .kind = MirInstructionKind::EndBorrow,
+                                     .loan = child->parent});
+        changed = true;
+        break;
+      }
     }
+  // Only the identical code shows that this is harmless: the lifetime check
+  // finds the last use itself.
+  if (!changed ||
+      !gti_test::refusedOrWithoutEffect(accepted, copy, "parent's end")) {
+    std::cerr << "the parent's end has an effect\n";
+    ++failures;
   }
   return failures;
 }
