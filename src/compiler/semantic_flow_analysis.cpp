@@ -1,4 +1,3 @@
-#include "gti/application_functions.h"
 #include "semantic_analyzer_impl.h"
 
 #include <array>

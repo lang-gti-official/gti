@@ -5,6 +5,7 @@
 
 #include "application_body_cache.h"
 #include "diagnostic_registry.h"
+#include "gti/application_functions.h"
 #include "gti/ast_clone.h"
 #include "gti/compiled_scalar_signature.h"
 #include "gti/failure_metadata.h"
@@ -12,6 +13,7 @@
 #include "gti/generic_instantiation_limits.h"
 #include "gti/instance_analysis_cache.h"
 #include "gti/instance_identities.h"
+#include "gti/instance_requests.h"
 #include "gti/lowered_program.h"
 #include "gti/object_layout.h"
 #include "gti/standard_library.h"
