@@ -292,7 +292,7 @@ enum_loop: pointer
 enum_generic: pointer
 optional_copy: string cleanup optional optional_text vector unique
 optional_value_or: text_static text string pointer cleanup array texts optional optional_text vector unique
-optional_rvalue: text_static text
+optional_rvalue: text
 conditional: string cleanup optional optional_text vector unique
 conditional_text_call: text_static text pointer array texts
 return_twice: pointer array texts

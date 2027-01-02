@@ -1,9 +1,5 @@
-// A cached executable cannot stand in for a judgment on an uncalled body.
-// The legacy checker accepts a constructor whose outlives proof runs backwards.
-// These programs are wrong on purpose: only the reporting mode lets them build.
-env GTI_NATIVE_BORROW_CHECK=0
-$ gti build
-env GTI_REQUIRE_REGIONS=1
+// A constructor whose outlives proof runs backwards is an error, also in a body
+// that nothing calls.
 $ gti build
 ? 65
 stderr: GTI-S2127

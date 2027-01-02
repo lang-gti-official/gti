@@ -1,0 +1,27 @@
+import std.async;
+import std.vector;
+
+int before(std::vector<int>& v) {
+  mut int t = 0;
+  for (auto e : v) t = t + e;
+  return t;
+}
+
+async int step(int a, int b) {
+  mut int t = 3;
+  await std::async::yield_now();
+  for (mut int i = 0; i < b; i = i + 1) t = t + a;
+  return t;
+}
+
+async int whole(int n) {
+  int x = await step(n, 2);
+  int y = await step(x, 3);
+  return x + y;
+}
+
+int main() {
+  mut std::vector<int> v{};
+  v.push_back(4);
+  return before(v) + std::async::run(whole(5));
+}

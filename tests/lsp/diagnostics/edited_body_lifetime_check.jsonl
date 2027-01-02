@@ -1,5 +1,4 @@
 // With the lifetime check of RFC 0021 in force, an edit that only the earlier borrow checker refuses shows no error at any time.
-//@ env: GTI_NATIVE_BORROW_CHECK=1
 {"send": {"jsonrpc": "2.0", "method": "initialize", "params": {"capabilities": {}, "initializationOptions": {"openFileDiagnostics": true}}, "id": 1}}
 {"expect": {"id": 1, "result": {}}}
 {"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}

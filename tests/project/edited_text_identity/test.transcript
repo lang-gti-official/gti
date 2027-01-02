@@ -1,0 +1,6 @@
+// An edited function's counted text shares native storage with equal fixed C literals, including after resizing.
+$ gti run --incremental
+? 11
+$ python3 -c "from pathlib import Path; p = Path('main.gti'); p.write_text(p.read_text().replace('inspect(\"one\")', 'inspect(\"second\")'))"
+$ gti run --incremental
+? 22

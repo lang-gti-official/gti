@@ -1,0 +1,9 @@
+// An edited async function: an await, a parameter used after it, and a loop.
+$ gti run
+? 59
+$ python3 edit.py main.gti "mut int t = 3;" "mut int t = 9;"
+$ gti run
+? 89
+$ python3 edit.py main.gti "return x + y;" "return x + y + n;"
+$ gti run
+? 94

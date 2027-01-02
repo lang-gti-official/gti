@@ -130,16 +130,13 @@ def main():
                   "auto first = value.lock(); auto second = value.lock();")
         # lock() takes a shared receiver, so the lifetime checker accepts a
         # second lock, as Rust does. The runtime's mutex has to block there, so
-        # the value is never given out twice. The earlier checker refuses it.
-        if os.environ.get("GTI_NATIVE_BORROW_CHECK") != "0":
-            source = output / "accept-relock.gti"
-            source.write_text("import std.mutex;\nint main() { " + relock +
-                              " return 0; }\n", encoding="utf-8")
-            run("accept-relock", [args.public_gti.resolve(), "--backend", "llvm",
-                "--execution-profile", "concurrent", source, "-o",
-                output / "accepted-relock"])
-        else:
-            rejections["relock"] = (relock, "GTI-S2017")
+        # the value is never given out twice.
+        source = output / "accept-relock.gti"
+        source.write_text("import std.mutex;\nint main() { " + relock +
+                          " return 0; }\n", encoding="utf-8")
+        run("accept-relock", [args.public_gti.resolve(), "--backend", "llvm",
+            "--execution-profile", "concurrent", source, "-o",
+            output / "accepted-relock"])
         for name, (body, diagnostic) in rejections.items():
             source = output / f"reject-{name}.gti"
             source.write_text("import std.mutex;\nint main() { " + body +

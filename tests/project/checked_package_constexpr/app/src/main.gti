@@ -1,0 +1,2 @@
+import ui;
+int main() { return ui::initial() + ui::triple(5); }

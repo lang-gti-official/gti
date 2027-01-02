@@ -3439,33 +3439,7 @@ def test_copy_constructible_carrier_provenance_tooling(executable, root):
                 for diagnostic in message["params"]["diagnostics"]
             )
         )["params"]
-        if os.environ.get("GTI_NATIVE_BORROW_CHECK") != "0":
-            check_escape(publication, invalid_source, "carrier.shell", "carrier")
-        else:
-            diagnostic = next(
-                item
-                for item in publication["diagnostics"]
-                if item.get("code") == "GTI-S2085"
-            )
-            shell = invalid_source.index("carrier.shell") + len("carrier.")
-            assert diagnostic["range"] == {
-                "start": lsp_position(invalid_source, shell),
-                "end": lsp_position(invalid_source, shell + len("shell")),
-            }, diagnostic
-            assert diagnostic["data"]["phase"] == "semantics", diagnostic
-            assert diagnostic["data"]["hints"] == [
-                "Return the carrier value itself, or return its one exact stored "
-                "referent with the same type; ordinary carrier fields and shell "
-                "projections cannot escape."
-            ], diagnostic
-            assert (
-                "projection of the by-value carrier shell"
-                in diagnostic["message"]
-            ), diagnostic
-            assert any(
-                related["message"] == "Stored owner dependency enters here."
-                for related in diagnostic["relatedInformation"]
-            ), diagnostic
+        check_escape(publication, invalid_source, "carrier.shell", "carrier")
 
         laundered_source = valid_source.replace(
             "int& exact_relay(ReadCarrier carrier) {\n"
@@ -7845,33 +7819,8 @@ def test_global_borrow_return_diagnostics(executable, root):
             and message["params"]["uri"] == uri
             and message["params"].get("version") == 2
         )["params"]
-        if os.environ.get("GTI_NATIVE_BORROW_CHECK") != "0":
-            # The unsafe block answers for what the pointer lends, as in Rust.
-            assert publication["diagnostics"] == [], publication
-        else:
-            # RFC 0004: the persistent-storage effect check reports the second
-            # exclusive access to the global through Get().
-            conflicts = [
-                diagnostic
-                for diagnostic in publication["diagnostics"]
-                if diagnostic.get("code") == "GTI-S2045"
-                and "persistent storage through an overlapping path"
-                in diagnostic.get("message", "")
-            ]
-            assert len(conflicts) == 1, publication
-            assert len(publication["diagnostics"]) == 1, publication
-            conflict = conflicts[0]
-            second_call = invalid_source.rindex("Application::Get()") + len(
-                "Application::Get("
-            )
-            assert conflict["range"]["start"] == lsp_position(
-                invalid_source, second_call
-            ), conflict
-            assert conflict["data"]["phase"] == "semantics", conflict
-            messages = [item["message"] for item in conflict["relatedInformation"]]
-            assert "The protected borrow originates here." in messages, conflict
-            assert any("conflicting transitive storage access" in message
-                       for message in messages), conflict
+        # The unsafe block answers for what the pointer lends, as in Rust.
+        assert publication["diagnostics"] == [], publication
 
         session.send(
             {
@@ -10235,9 +10184,8 @@ def test_instance_reuse_across_snapshots(executable, root):
             time.sleep(0.05)
         raise AssertionError(f"timed out waiting for {count} analyses: {root_analyses()}")
 
-    # The new borrow checker takes nothing from the session: it has to judge
-    # every body itself. Only the repeated requests of one analysis share a result.
-    judges_all = os.environ.get("GTI_NATIVE_BORROW_CHECK") != "0"
+    # The borrow checker takes nothing from the session: it has to judge every
+    # body itself. Only the repeated requests of one analysis share a result.
 
     def check_only_local_reuse(record):
         assert record["instanceSessionHits"] == 0, record
@@ -10285,10 +10233,7 @@ def test_instance_reuse_across_snapshots(executable, root):
         initialize_session(session)
         open_document(session, uri, source)
         first = wait_for_analyses(1)[-1]
-        if judges_all:
-            check_only_local_reuse(first)
-        else:
-            assert first["instanceReuseHits"] == 0, first
+        check_only_local_reuse(first)
         assert first["instanceReuseStores"] > 0, first
         tokens, hover, definition = queries()
         assert tokens, tokens
@@ -10305,12 +10250,7 @@ def test_instance_reuse_across_snapshots(executable, root):
         diagnostics = publication_for(session, uri, 2)
         assert not any(item.get("severity", 1) == 1 for item in diagnostics)
         second = wait_for_analyses(2)[-1]
-        if judges_all:
-            check_only_local_reuse(second)
-        else:
-            assert second["instanceReuseHits"] == first["instanceReuseStores"], second
-            assert second["instanceReuseMisses"] == 0, second
-            assert second["instanceCache"]["entries"] > 0, second
+        check_only_local_reuse(second)
         assert queries() == (tokens, hover, definition)
 
         # Editing a library unit selects another library generation.
@@ -10322,10 +10262,7 @@ def test_instance_reuse_across_snapshots(executable, root):
             expect_clean=False,
         )
         third = wait_for_analyses(3)[-1]
-        if judges_all:
-            check_only_local_reuse(third)
-        else:
-            assert third["instanceReuseHits"] == 0, third
+        check_only_local_reuse(third)
         assert third["instanceReuseStores"] > 0, third
         assert queries() == (tokens, hover, definition)
     finally:
@@ -13674,18 +13611,7 @@ def test_owner_dependent_span_tooling(executable, root):
                 for diagnostic in message["params"]["diagnostics"]
             )
         )["params"]
-        if os.environ.get("GTI_NATIVE_BORROW_CHECK") != "0":
-            check_escape(escaped, escaped_source, "values.as_span()", "values")
-        else:
-            # RFC 0004: no input supplies the result, so it is implicitly
-            # 'static'; MIR reports the local escape at the returned value.
-            returned = escaped_source.index(")", escaped_source.index("as_span"))
-            assert any(
-                "implicitly 'static'" in item["message"]
-                and item["range"]["start"] == lsp_position(escaped_source, returned)
-                for item in escaped["diagnostics"]
-                if item.get("code") == "GTI-S2127"
-            ), escaped
+        check_escape(escaped, escaped_source, "values.as_span()", "values")
 
         session.send(
             {

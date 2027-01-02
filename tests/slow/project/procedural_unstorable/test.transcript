@@ -1,6 +1,4 @@
 // A value constant execution cannot hold stops both macro engines alike.
 slow
-env GTI_NATIVE_BORROW_CHECK=0
 $ python3 unstorable.py "$GTI"
-env GTI_NATIVE_BORROW_CHECK=1
 $ python3 unstorable.py "$GTI"

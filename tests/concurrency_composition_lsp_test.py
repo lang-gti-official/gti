@@ -154,52 +154,32 @@ public:
                     version += 1
                     change(version, bad)
                     diagnostics = errors(version)
-                    if os.environ.get("GTI_NATIVE_BORROW_CHECK") != "0":
-                        # Both uses need the mutex only shared, so the lifetime
-                        # checker accepts them beside a guard, as Rust does. A
-                        # use that needs it mutably is refused.
-                        assert not diagnostics, diagnostics
-                        lent = bad.replace(conflict, "take(" + receiver + ");").replace(
-                            "std::mutex<int32_t>& owner", "mut std::mutex<int32_t>& owner").replace(
-                            "Holder& holder", "mut Holder& holder").replace(
-                            "void use()", "void use() mut").replace(
-                            "void see(std::mutex<int32_t>& value) {}",
-                            "void take(mut std::mutex<int32_t>& value) {}")
-                        version += 1
-                        change(version, lent)
-                        diagnostics = errors(version)
-                        assert [d.get("code") for d in diagnostics] == ["GTI-S2017"], diagnostics
-                        continue
-                    assert len(diagnostics) == 1, diagnostics
+                    # Both uses need the mutex only shared, so the lifetime
+                    # checker accepts them beside a guard, as Rust does. A
+                    # use that needs it mutably is refused.
+                    assert not diagnostics, diagnostics
+                    lent = bad.replace(conflict, "take(" + receiver + ");").replace(
+                        "std::mutex<int32_t>& owner", "mut std::mutex<int32_t>& owner").replace(
+                        "Holder& holder", "mut Holder& holder").replace(
+                        "void use()", "void use() mut").replace(
+                        "void see(std::mutex<int32_t>& value) {}",
+                        "void take(mut std::mutex<int32_t>& value) {}")
+                    version += 1
+                    change(version, lent)
+                    diagnostics = errors(version)
+                    assert [d.get("code") for d in diagnostics] == ["GTI-S2017"], diagnostics
                     failure = diagnostics[0]
-                    assert failure.get("code") == "GTI-S2017", failure
-                    # MIR anchors the conflict at the overlapping read of the
-                    # guarded owner, for a call or a second lock alike.
-                    offset = bad.index("owner", bad.index(conflict))
-                    expected = {"start": lsp_position(bad, offset),
-                                "end": lsp_position(bad, offset + 5)}
-                    assert failure["range"] == expected, failure
-                    origin = bad.index("();", bad.index(publication)) + 1
-                    related = failure.get("relatedInformation", [])
-                    assert len(related) == 1, failure
-                    assert related[0]["location"] == {
-                        "uri": uri, "range": {"start": lsp_position(bad, origin),
-                                               "end": lsp_position(bad, origin + 1)}}, failure
-                    assert "borrow originates here" in related[0]["message"], failure
-                    # Legacy semantic wording, or MIR's conflict wording.
-                    assert ("until its carrier is destroyed" in failure["message"] or
-                            "overlapping" in failure["message"]), failure
                     action_params = {"textDocument": {"uri": uri},
                                      "range": failure["range"],
                                      "context": {"diagnostics": [failure], "only": ["quickfix"]}}
                     assert not request("textDocument/codeAction", action_params)
-                    fixed = bad.replace(publication, "{ " + publication + " }")
+                    fixed = lent.replace(publication, "{ " + publication + " }")
                     version += 1
                     change(version, fixed)
                     assert not errors(version)
                     assert not request("textDocument/codeAction", action_params), \
                         "stale conflict must not edit the corrected document"
-                    change(version - 1, bad)
+                    change(version - 1, lent)
                     # A stale didChange cannot replace the newer valid snapshot.
                     assert not request("textDocument/codeAction", action_params)
         finally:

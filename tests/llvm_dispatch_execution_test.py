@@ -1139,8 +1139,7 @@ def execute_case(gti: Path, root: Path, work: Path, name: str,
 
 
 # The lifetime check has no proof for a base initializer without its
-# instruction, so it refuses these programs before the backend sees them. The
-# earlier borrow checker leaves them to the backend. Both have to refuse them.
+# instruction, so it refuses these programs before the backend sees them.
 UNSTAGED_BASE = "reject-unstaged-base-"
 UNSTAGED_BASE_DIAGNOSTICS = (
     "error[GTI-S2145]: Cannot prove the lifetime requirements of Derived::constructor.",
@@ -1148,14 +1147,13 @@ UNSTAGED_BASE_DIAGNOSTICS = (
 )
 
 
-def reject_unstaged_base_lifetimes(gti: Path, root: Path, case: Path, name: str,
-                                   source: Path, env: dict[str, str]) -> None:
+def reject_unstaged_base(gti: Path, root: Path, case: Path, name: str,
+                         source: Path, env: dict[str, str]) -> None:
     for mode in ("O0", "O3"):
         output = case / f"lifetimes-{mode}"
         sentinel = b"existing dispatch artifact\n"
         output.write_bytes(sentinel)
-        result = invoke([str(gti), str(source), "--backend", "llvm", f"-{mode}", "-o", str(output)],
-                        root, env | {"GTI_NATIVE_BORROW_CHECK": "1"})
+        result = invoke([str(gti), str(source), "--backend", "llvm", f"-{mode}", "-o", str(output)], root, env)
         if (result.returncode != 65 or output.read_bytes() != sentinel
                 or any(text not in result.stderr for text in UNSTAGED_BASE_DIAGNOSTICS)
                 or "GTI-B" in result.stderr):
@@ -1169,8 +1167,9 @@ def reject_case(gti: Path, root: Path, work: Path, name: str,
     source = case / f"{name}.gti"
     source.write_text(text, encoding="utf-8")
     if name.startswith(UNSTAGED_BASE):
-        reject_unstaged_base_lifetimes(gti, root, case, name, source, env)
-        env = env | {"GTI_NATIVE_BORROW_CHECK": "0"}
+        reject_unstaged_base(gti, root, case, name, source, env)
+        print(f"{name}: lifetime rejection and artifact preservation passed", flush=True)
+        return
     assert_source_mir(gti, root, case, source, env)
     for mode in ("O0", "O3"):
         for existing in (False, True):
@@ -1183,7 +1182,6 @@ def reject_case(gti: Path, root: Path, work: Path, name: str,
             if result.returncode != 65 or "GTI-B0003" not in result.stderr or not preserved:
                 raise AssertionError(f"{name} {mode} existing={existing}: {result}")
             expected = ("DestructorDispatchObservation" if "observation" in name
-                        else "UnstagedBaseInitializer" if name.startswith(UNSTAGED_BASE)
                         else "PureDispatchState" if name == "reject-observed-pure-phase"
                         else "PolymorphicTransfer")
             if f"Shape.{expected}" not in result.stderr:
@@ -1828,11 +1826,12 @@ class DispatchCase:
         if self.cpp_divergence:
             expectation["cpp_divergence"] = {"exit": self.cpp_divergence[0],
                                              "stderr": self.cpp_divergence[1]}
-        if self.kind == "backend-rejection":
+        if self.kind == "backend-rejection" and self.context.identity.startswith(UNSTAGED_BASE):
+            expectation.update(lifetime_check_diagnostics=list(UNSTAGED_BASE_DIAGNOSTICS),
+                               forbidden_diagnostic="GTI-B", artifact_preservation="existing")
+        elif self.kind == "backend-rejection":
             expectation.update(diagnostic="GTI-B0003", verified_source_mir=True,
                                artifact_preservation="absent-and-existing", no_object_publication=True)
-            if self.context.identity.startswith(UNSTAGED_BASE):
-                expectation["lifetime_check_diagnostics"] = list(UNSTAGED_BASE_DIAGNOSTICS)
         elif self.kind == "source-rejection":
             expectation.update(diagnostic="GTI-S", forbidden_diagnostic="GTI-B0003",
                                exact_code=SOURCE_REJECTION_CODES.get(self.context.identity),

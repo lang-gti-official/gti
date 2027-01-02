@@ -910,6 +910,7 @@ int main() { lifetime(); return borrowing() - 5; }
   using State = lang::mir_detail::MirDebugReadability;
   bool sawLifetime = false;
   bool sawBorrow = false;
+  bool sawEnd = false;
   for (const auto &hir : frontend.hir.functionInstances()) {
     if (!hir.source || (hir.source->name().lexeme != "lifetime" &&
                         hir.source->name().lexeme != "borrowing"))
@@ -918,6 +919,7 @@ int main() { lifetime(); return borrowing() - 5; }
     const auto *function = frontend.mir.findFunctionInstance(hir.id);
     const auto &body = function->body;
     lang::MirPlaceId selected = 0;
+    lang::MirPlaceId ended = 0;
     for (const auto &place : body.places) {
       const auto *symbol =
           frontend.semantics.database().findSymbol(place.symbol);
@@ -925,6 +927,9 @@ int main() { lifetime(); return borrowing() - 5; }
           place.projections.empty() && symbol &&
           symbol->name == (lifetime ? "first" : "local"))
         selected = place.id;
+      if (place.root == lang::MirPlaceRootKind::Binding &&
+          place.projections.empty() && symbol && symbol->name == "second")
+        ended = place.id;
     }
     expect(selected != 0, "availability selects the exact source binding");
     if (!selected)
@@ -948,6 +953,16 @@ int main() { lifetime(); return borrowing() - 5; }
               append(false, State::Unavailable);
               append(true, State::DefinitelyReadable);
               sawLifetime = true;
+            }
+            // The end of the storage of the variable that got the value.
+            if (event.kind == lang::MirLifecycleEventKind::Drop && source &&
+                source->place == ended) {
+              requests.push_back({ended, {block.id, instruction.id, false}});
+              expected.push_back(State::DefinitelyReadable);
+              requests.push_back({ended, {block.id, instruction.id, true}});
+              expected.push_back(State::Unavailable);
+              cuts.push_back(requests.back());
+              sawEnd = true;
             }
             if (event.kind == lang::MirLifecycleEventKind::Move && source &&
                 source->place == selected) {
@@ -1002,7 +1017,8 @@ int main() { lifetime(); return borrowing() - 5; }
                            }),
            "forged lifecycle/borrow identities cannot mint availability");
   }
-  expect(sawLifetime && sawBorrow, "both canonical authorities are exercised");
+  expect(sawLifetime && sawBorrow && sawEnd,
+         "both canonical authorities are exercised");
 }
 
 void testDebugConcreteEntryAvailability() {

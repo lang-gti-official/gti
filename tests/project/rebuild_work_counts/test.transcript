@@ -1,6 +1,6 @@
 // A rebuild after a one-body edit reports its per-body work and stays within the recorded bounds.
-// The bounds are of the earlier checker: the new one checks everything again.
-env GTI_NATIVE_BORROW_CHECK=0
+// Validation checks more bodies than a build does: 2114 here instead of 819.
+unset GTI_COMPILER_VALIDATION
 $ gti build --verbose
 stderr: gti: work: analysed
 stderr: gti: instances: effectRequests=

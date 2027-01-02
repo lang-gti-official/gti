@@ -1,28 +1,10 @@
 // A downcast compares types without lifetimes, so it can confuse two closures
 // of one source that only differ in what a captured callable takes (issue
-// #1762). With the check in force that is an error where the lifetime is not
-// `static`, and the valid programs build. Without it the earlier rules decide,
-// and they accept the wrong programs.
+// #1762). That is an error where the lifetime is not `static`, and the valid
+// programs build.
 $ cd app
-env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --progress=never
-$ cp ../variants/nested.gti src/main.gti
-$ gti run --progress=never
-$ cp ../variants/field.gti src/main.gti
-$ gti run --progress=never
-$ cp ../variants/confused.gti src/main.gti
-$ gti build --progress=never
-$ cp ../variants/dangling.gti src/main.gti
-$ gti build --progress=never
-$ cp ../variants/type_argument.gti src/main.gti
-$ gti build --progress=never
-? 65
-stderr: error[GTI-S2079]
 $ cp ../variants/parameter.gti src/main.gti
-$ gti build --progress=never
-? 65
-stderr: error[GTI-S2079]
-env GTI_NATIVE_BORROW_CHECK=1
 $ gti build --progress=never
 ? 65
 stderr: error[GTI-S2079]

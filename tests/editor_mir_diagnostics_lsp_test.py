@@ -176,7 +176,7 @@ def editor_diagnostics(items):
     return result
 
 
-def check(executable, compiler, environment, omits_library_bodies):
+def check(executable, compiler, environment):
     with tempfile.TemporaryDirectory(prefix="gti-editor-mir-lsp-") as directory:
         root = pathlib.Path(directory).resolve()
         path = root / "main.gti"
@@ -227,17 +227,9 @@ def check(executable, compiler, environment, omits_library_bodies):
             record = analysis_record(1)
             assert record["mirMicroseconds"] > 0, record
             assert record["hirFunctionInstances"] > 0, record
-            # Library-only bodies are omitted and the signature-only analysis
-            # is published as is.
-            if omits_library_bodies:
-                assert record["hirOmittedInstanceBodies"] > 0, record
             assert record["mirSignatureOnlyFallback"] is False, record
 
-            # MIR rejects the signature-only analysis; analysing again with
-            # library-only bodies publishes the complete result: nothing.
             assert publish(FALLBACK) == []
-            if omits_library_bodies:
-                assert analysis_record(2)["mirSignatureOnlyFallback"] is True
 
             # A borrow rejection through library calls is published exactly
             # as the compiler reports it.
@@ -281,11 +273,7 @@ def check(executable, compiler, environment, omits_library_bodies):
 
 def main():
     executable, compiler = sys.argv[1], sys.argv[2]
-    check(executable, compiler, dict(os.environ), False)
-    # Only the earlier borrow checker leaves library bodies out: the lifetime
-    # checker has to judge them.
-    check(executable, compiler,
-          dict(os.environ, GTI_NATIVE_BORROW_CHECK="0"), True)
+    check(executable, compiler, dict(os.environ))
 
 
 if __name__ == "__main__":

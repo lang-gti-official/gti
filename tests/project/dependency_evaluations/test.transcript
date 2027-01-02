@@ -1,0 +1,30 @@
+// A macro of a package expands for the edited caller, and after a change of its helper.
+$ cd app
+$ gti run
+? 25
+$ python3 ../edit.py remove
+$ gti build
+? 65
+stderr: $DIR/app/src/main.gti:5:19: error[GTI-S2001]: Undefined name 'local'.
+$ python3 ../edit.py move
+$ gti run
+? 7
+$ python3 ../edit.py tamper
+$ gti run
+? 8
+$ python3 ../edit.py syntax
+$ gti run
+? 11
+$ python3 ../edit.py replay
+$ gti run
+? 12
+$ gti run --no-cache
+? 12
+$ python3 ../edit.py program
+$ gti run
+? 10
+$ python3 ../edit.py helper
+$ gti run
+? 31
+$ gti run --no-cache
+? 31

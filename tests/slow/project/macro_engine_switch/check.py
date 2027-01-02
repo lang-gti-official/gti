@@ -3,9 +3,9 @@
 usage: check.py GTI switched|refused|detached|failed|limits|nested
        check.py GTI records interpreter|aot
 
-What a build reuses is a subject here. With GTI_NATIVE_BORROW_CHECK=1 a build
-reuses no proof, program or expansion of an earlier one, so each case then
-states that every macro runs again, with the same results.
+What a build reuses is a subject here. A build reuses no proof, program or
+expansion of an earlier one that differs, so each case states that every macro
+runs again, with the same results.
 """
 from hashlib import sha256
 import os
@@ -20,7 +20,6 @@ import sys
 
 gti = os.path.abspath(sys.argv[1])
 ENGINES = ("interpreter", "aot")
-ENFORCING = os.environ.get("GTI_NATIVE_BORROW_CHECK") != "0"
 namespace = secrets.token_hex(32)
 stores = [Path(pwd.getpwuid(os.geteuid()).pw_dir) / f".gti-macro-{kind}-v1" / namespace
           for kind in ("producers", "libraries", "expansions")]
@@ -140,10 +139,7 @@ def switched():
         # The first build of each engine runs them all: once in the package,
         # the others in the build script and the program. Back again, the
         # engine's own finished program is there; its package file is not.
-        if ENFORCING:
-            assert set(ran) == set(ALL) or number >= 2 and set(ran) <= {"word"}, (engine, ran, log)
-        else:
-            assert ran == (ALL if number < 2 else ["word"]), (engine, ran, log)
+        assert set(ran) == set(ALL) or number >= 2 and set(ran) <= {"word"}, (engine, ran, log)
         # The first build learns which files the macros read. Once the next one
         # has saved its work with them, the same engine finds the finished build.
         run(engine, "app", "run", "-v")
@@ -156,10 +152,7 @@ def switched():
             edit_caller()
             status, ran, log = run(engine, "app", "run", "-v")
             assert status == 0 and printed(log), log
-            if ENFORCING:
-                assert {"word", "local"} <= set(ran) and "dependency macro expansion" not in log, (engine, step, ran, log)
-            else:
-                assert not step or "word" not in ran and "dependency macro expansion" in log, (engine, step, ran, log)
+            assert {"word", "local"} <= set(ran) and "dependency macro expansion" not in log, (engine, step, ran, log)
     status, ran, log = run(engine, "app", "run", "-v", GTI_MACRO_DISABLE_REPLAY="1", GTI_MACRO_DISABLE_CACHE="1")
     assert status == 0 and printed(log), log
 
@@ -247,7 +240,7 @@ def detached():
         status, ran, log = run(maker, "words", "build", "words")
         assert status == 0 and ran, log
         made = artifact("words").read_bytes()
-        assert bool(made.count(b"mark-one")) != ENFORCING
+        assert not made.count(b"mark-one")
         manifest = FILES["app/gti.toml"].replace('words = { path = "../words" }', "").replace("[dependencies]\n", "")
         (work / "app/gti.toml").write_text(manifest + """[targets.app.compiled-library]
 package = "words"
@@ -267,8 +260,7 @@ interface = "words.gti"
                 status, ran, log = run(user, "app", "run", "-v", GTI_MACRO_DISABLE_REPLAY="1")
                 linked = "reused compiled package code at" in log
                 assert status == 0 and "mark-TWO" not in log and printed(log), (maker, user, log)
-                assert linked == (receipt and maker == user) or ENFORCING and not linked, (maker, user, receipt, log)
-                assert linked or ran.count("word") >= 2, (maker, user, receipt, ran, log)
+                assert not linked and ran.count("word") >= 2, (maker, user, receipt, ran, log)
 
 
 def alone(calls):
@@ -360,8 +352,7 @@ def limits():
         main = work / "app/src/main.gti"
         main.write_text(main.read_text().replace("int main() {\n", "int main() {\n  int edited = 1;\n"))
         replayed = build("aot", limit, 2)
-        found = 1 if ENFORCING else 2
-        assert replayed[:2] == executed[:2] and replayed[2] == found * (limit >= high), (limit, replayed, executed)
+        assert replayed[:2] == executed[:2] and replayed[2] == (limit >= high), (limit, replayed, executed)
 
 # The expansion holds its argument twice, so both inner invocations are the
 # same tokens and the second repeats the first.
@@ -421,8 +412,8 @@ def nested():
     main = work / "app/src/main.gti"
     main.write_text(main.read_text().replace("int main() {\n", "int main() {\n  int edited = 1;\n"))
     status, _, log = build(1 << 20)
-    assert status == 0 and order(log) == ["pair" if ENFORCING else "replay", "local", "replay"], (order(log), log)
-    assert ("reused 1 dependency macro expansion" in log) != ENFORCING, log
+    assert status == 0 and order(log) == ["pair", "local", "replay"], (order(log), log)
+    assert "reused 1 dependency macro expansion" not in log, log
 
     # So does a program that checks a package's generic body for itself. The
     # second build has only the package file left to look in.
@@ -439,11 +430,8 @@ def nested():
         shutil.rmtree(work / place)
     status, _, log = build(1 << 20)
     assert status == 0, log
-    if ENFORCING:
-        assert order(log)[:3] == ["pair", "word", "replay"], (order(log), log)
-    else:
-        assert order(log)[:3] == ["replay", "word", "replay"] and "pair" not in order(log), (order(log), log)
-    assert bool(re.search(r"reused \d+ dependency macro expansion", log)) != ENFORCING, log
+    assert order(log)[:3] == ["pair", "word", "replay"], (order(log), log)
+    assert not re.search(r"reused \d+ dependency macro expansion", log), log
 
 
 try:

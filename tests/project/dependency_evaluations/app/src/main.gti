@@ -1,0 +1,6 @@
+import ui;
+
+int main() {
+  int local = 23;
+  return select!({local}) + 2;
+}

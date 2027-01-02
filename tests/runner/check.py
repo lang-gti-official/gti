@@ -585,11 +585,6 @@ def reporting_self_test(runner):
            and "RESULT ok" in out,
            "a run over its CPU budget fails, listing the slowest tests", out)
 
-    code, out = run(runner, FIXTURES / "pass", "--list",
-                    env={"GTI_NATIVE_BORROW_CHECK": "on"})
-    expect(code == 2 and "unknown value 'on' of GTI_NATIVE_BORROW_CHECK" in out,
-           "an unknown borrow checker is a usage error", out)
-
     for use in ("never", "always"):
         code, out = run(runner, FIXTURES / "pass", "--preamble", use)
         expect(code == 0, f"--preamble {use} agrees", out)

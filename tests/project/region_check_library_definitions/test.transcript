@@ -1,7 +1,6 @@
 // The lifetime check judges each body of a library, so a function that one of
 // them calls needs a definition there. No program can add one later: its
 // function of that name is another function. The error names the function.
-env GTI_NATIVE_BORROW_CHECK=1
 $ cd lib
 $ gti check --progress=never
 ? 65

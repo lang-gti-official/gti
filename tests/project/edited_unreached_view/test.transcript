@@ -1,0 +1,9 @@
+// An edit drops the last use of an edited method.
+$ gti run
+? 10
+$ python3 edit.py "return 7;" "return 8;"
+$ gti run
+? 11
+$ python3 edit.py "Mine mine{};@@  return use(mine) + value;" "Plain plain{};@@  return use(plain) + value - 1;"
+$ gti run
+? 3

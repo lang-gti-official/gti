@@ -1,27 +1,22 @@
 // A body edit can add an implementation that changes callable lifetime
-// constraints in an untouched file. The earlier caller row cannot decide it.
-// The check cannot decide one of these programs: only the reporting mode lets
-// it build.
-env GTI_NATIVE_BORROW_CHECK=0
+// constraints in an untouched file. The caller is judged again.
 env GTI_REGION_CHECK=all,records
 $ gti build --verbose
 stderr: region-check record: accepted unchanged (
 stderr: region-check record: accepted main (
 $ python3 edit.py "// edit" "{}"
 $ gti build --verbose
-stderr: compiled only 1 edited function
-stderr: region-check reused: main (
 stderr: region-check record: accepted unchanged (
 // The new implementation stores a callable behind a mutable pointer.
-// Dynamic target validation must discard the partial analysis.
 $ python3 edit.py "  {}" "  Indirect<V<_>> other{};"
 $ gti build --verbose
-stderr: compiled every function, because the dynamic call targets could not be proved unchanged
+? 65
 stderr: region-check record: rejected unchanged (
 stderr: region-check record: unsupported main (
 !stderr: region-check record: accepted main (
 $ python3 edit.py "other{};" "other{}; {}"
 $ gti build --verbose
+? 65
 stderr: region-check record: rejected unchanged (
 stderr: region-check record: unsupported main (
 !stderr: region-check record: accepted main (

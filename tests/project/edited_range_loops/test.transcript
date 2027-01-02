@@ -1,0 +1,12 @@
+// Range loops in edited functions.
+$ gti run
+? 19
+$ python3 edit.py main.gti "mut int t = 3;" "mut int t = 5;"
+$ gti run
+? 21
+$ python3 edit.py main.gti "mut int t = 1;~  for (auto e : made())" "mut int t = 6;~  for (auto e : made())"
+$ gti run
+? 26
+$ python3 edit.py main.gti "mut int t = 1;~  for (auto& e" "mut int t = 7;~  for (auto& e"
+$ gti run
+? 32

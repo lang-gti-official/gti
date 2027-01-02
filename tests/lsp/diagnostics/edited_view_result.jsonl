@@ -1,6 +1,4 @@
 // A text operation in a function returning a view can report an operand error without asserting a borrow proof.
-// The early answer about the edited body is of the earlier checker.
-//@ env: GTI_NATIVE_BORROW_CHECK=0
 {"send": {"jsonrpc": "2.0", "method": "initialize", "params": {"capabilities": {}, "initializationOptions": {"openFileDiagnostics": true}}, "id": 1}}
 {"expect": {"id": 1, "result": {}}}
 {"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}
@@ -14,7 +12,7 @@
 {"expect": {"id": 6, "result": {}}}
 {"analysisTrace": {"generation": 2, "mirVerified": false}}
 {"send": {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "$URI", "version": 3}, "contentChanges": [{"text": "import std.string_view;\nstd::string_view head(std::string_view s) { return s.substr(0u64, (1u64)); } int main() { return 0; }"}]}}}
-{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 3, "diagnostics": [], "gtiDiagnosticStage": "bodyChecking"}}}
+{"expect": {"method": "textDocument/publishDiagnostics", "params": {"uri": "$URI", "version": 3, "diagnostics": []}}}
 {"send": {"jsonrpc": "2.0", "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "$URI"}}, "id": 4}}
 {"expect": {"id": 4, "result": {}}}
 {"analysisTrace": {"generation": 3, "mirVerified": true}}

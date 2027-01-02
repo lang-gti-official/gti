@@ -1,2 +1,0 @@
-import "shared.gti";
-int main() { return twice(3); }

@@ -1,2 +1,0 @@
-import "library.gti";
-int main() { return one!({ 0 }); }

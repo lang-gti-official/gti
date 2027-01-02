@@ -1,0 +1,6 @@
+// An edited call of a function that a package compiled, too, gives the new value.
+$ gti run
+? 56
+$ python3 edit.py "int base = 1;" "int base = 2;"
+$ gti run
+? 57
