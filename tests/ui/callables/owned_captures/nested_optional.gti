@@ -1,0 +1,21 @@
+// Moving a nested closure must preserve the payload tag even when its
+// captured optional has no destructor to run.
+//@ run-pass
+import std.optional;
+import std.utility;
+
+int read(std::optional<bool> input) {
+  auto inner = [value = std::move(input)]() -> int {
+    if (!value.has_value()) return 2;
+    return value.value() ? 1 : 0;
+  };
+  auto outer = [inner = std::move(inner)]() -> int { return inner(); };
+  return outer();
+}
+
+int main() {
+  if (read(std::optional<bool>()) != 2) return 1;
+  if (read(std::optional<bool>(false)) != 0) return 2;
+  if (read(std::optional<bool>(true)) != 1) return 3;
+  return 0;
+}
