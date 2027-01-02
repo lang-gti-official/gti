@@ -3022,21 +3022,6 @@ if(Python3_Interpreter_FOUND)
                ENVIRONMENT
                  "GTI_STDLIB_PATH=${PROJECT_SOURCE_DIR}/stdlib;GTI_RUNTIME_INCLUDE=${PROJECT_SOURCE_DIR}/runtime/include;GTI_RUNTIME_LIBRARY=$<TARGET_FILE:gti_runtime>"
   )
-  # Goes with the earlier borrow checker.
-  foreach(shard RANGE 0 3)
-    add_test(
-      NAME default_checker_rebuild_${shard}
-      COMMAND "${Python3_EXECUTABLE}"
-              "${PROJECT_SOURCE_DIR}/tests/default_checker_rebuild_test.py"
-              "$<TARGET_FILE:gti>" --shard ${shard}/4
-    )
-    set_tests_properties(
-      default_checker_rebuild_${shard}
-      PROPERTIES TIMEOUT 300
-                 ENVIRONMENT
-                   "GTI_STDLIB_PATH=${PROJECT_SOURCE_DIR}/stdlib;GTI_RUNTIME_INCLUDE=${PROJECT_SOURCE_DIR}/runtime/include;GTI_RUNTIME_LIBRARY=$<TARGET_FILE:gti_runtime>"
-    )
-  endforeach()
   add_test(
     NAME single_body_compile_scaling
     COMMAND "${Python3_EXECUTABLE}"

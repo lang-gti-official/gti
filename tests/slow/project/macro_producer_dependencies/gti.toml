@@ -1,7 +1,0 @@
-manifest-version = 1
-[package]
-name = "producer-census"
-version = "0.1.0"
-[targets.app]
-kind = "executable"
-root = "main.gti"
