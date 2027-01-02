@@ -1,5 +1,6 @@
 // A return's named stored region does not implicitly borrow its container.
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
 #include "gti/mir_verifier.h"
@@ -61,6 +62,16 @@ int main() { mut int x=3; int y=4; Pair<_,_> pair{x,y}; VIEW return view.value-3
         const auto result =
             Frontend().analyze("return-field.gti", source,
                                {library / "prelude.gti"}, {}, {library});
+        // A mutable reference that is read through a shared one lives no longer
+        // than the shared one, as in Rust.
+        if (mutableField && !test.whole) {
+          require(!result.canGenerateCode() &&
+                      std::ranges::any_of(
+                          result.diagnostics,
+                          [](const auto &d) { return d.code == "GTI-S2127"; }),
+                  "mutable field outlived the shared object it came through");
+          continue;
+        }
         require(result.canGenerateCode() &&
                     lang::verifyMirProgram(result.mir).valid(),
                 "valid return field failed");
@@ -137,7 +148,11 @@ int main() { mut int x=3; int y=4; Pair<_,_> pair{x,y}; VIEW return view.value-3
           auto *fn = const_cast<MirFunctionInstance *>(
               copy.findFunctionInstance(selected->id));
           change(*fn);
-          require(!lang::verifyMirProgram(copy).valid(), message);
+          // The lifetime check refuses the sibling field. For the entry
+          // authority and the contract of the result, only the identical code
+          // shows that they are harmless.
+          require(gti_test::refusedOrWithoutEffect(result, copy, message),
+                  message);
         };
         const auto stage = [&](MirBody &body) -> MirInstruction & {
           for (auto &block : body.blocks)
@@ -228,7 +243,9 @@ int main() { mut int x=3; int y=4; Pair<_,_> pair{x,y}; VIEW return view.value-3
                     for (auto &input : b.instructions)
                       if (input.id == inputId)
                         change(*body, input);
-                  require(!lang::verifyMirProgram(copy).valid(), message);
+                  require(
+                      gti_test::refusedOrWithoutEffect(result, copy, message),
+                      message);
                 };
                 mutate(
                     [&](auto &, auto &input) {

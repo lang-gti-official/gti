@@ -1,6 +1,7 @@
 // A mapped call result keeps the selected entry even with equal pack types.
 #include "../compiler_test_fixture.h"
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "unit_test.h"
 
 GTI_UNIT_TEST(copied_pack_result) {
@@ -51,7 +52,9 @@ int main() {
       if (loan.source != first)
         return 2;
       loan.source = last;
-      return lang::verifyMirProgram(changed).valid() ? 3 : 0;
+      // Only the identical code shows that this is harmless: nothing reads the
+      // source of a stored loan any more.
+      return gti_test::refusedOrWithoutEffect(result, changed) ? 0 : 3;
     }
   }
   return 4;

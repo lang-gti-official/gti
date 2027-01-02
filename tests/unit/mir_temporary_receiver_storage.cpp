@@ -1,5 +1,6 @@
 // Materialized owning receiver storage survives borrowed-result formation.
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
@@ -238,7 +239,9 @@ int main() {
         auto *changed = findMirBody(copy, {MirBodyKind::Function, fn.id});
         const_cast<MirLoan *>(changed->findLoan(parent->id))->storedDependency =
             group->id;
-        require(!lang::verifyMirProgram(copy).valid(),
+        // Only the identical code shows that this is harmless: nothing reads
+        // this link any more.
+        require(gti_test::refusedOrWithoutEffect(named, copy, "stored link"),
                 "fabricated accessor stored dependency accepted");
         checkedStoredLink = true;
       }

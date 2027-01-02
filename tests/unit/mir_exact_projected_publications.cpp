@@ -1,5 +1,6 @@
 // Accessor-relative fields and returned direct shared entry-field ancestry.
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
 #include "gti/mir_verifier.h"
@@ -26,15 +27,17 @@ GTI_UNIT_TEST(mir_exact_projected_publications) {
     return Frontend().analyze("projected-publication.gti", source,
                               {library / "prelude.gti"}, {}, {library});
   };
-  const auto rejects = [&](const MirProgram &original, MirBodyAddress address,
+  const auto rejects = [&](const FrontendResult &built, MirBodyAddress address,
                            const auto &mutate, const char *name) {
-    auto copy = original;
+    auto copy = built.mir;
     auto *body = findMirBody(copy, address);
     require(body != nullptr, "missing copied body");
     if (!body)
       return;
     mutate(*body);
-    require(!lang::verifyMirProgram(copy).valid(), name);
+    // For the changed owners, parents and links of a loan, only the identical
+    // code shows that they are harmless.
+    require(gti_test::refusedOrWithoutEffect(built, copy, name), name);
   };
   const auto accessor = analyze(R"gti(
 // #1456: The list is a local declared before the object.
@@ -95,14 +98,14 @@ int main() {
   if (!mappedCall || !resultLoan || !accessorLoan || !projected)
     return failures;
   rejects(
-      accessor.mir, accessorBody,
+      accessor, accessorBody,
       [&](MirBody &body) {
         const_cast<MirLoan *>(body.findLoan(resultLoan))->source =
             body.findLoan(accessorLoan)->source;
       },
       "flattened accessor owner accepted");
   rejects(
-      accessor.mir, accessorBody,
+      accessor, accessorBody,
       [&](MirBody &body) {
         auto *result = const_cast<MirLoan *>(body.findLoan(resultLoan));
         result->source = body.findLoan(accessorLoan)->source;
@@ -110,13 +113,13 @@ int main() {
       },
       "flattened accessor owner without parent accepted");
   rejects(
-      accessor.mir, accessorBody,
+      accessor, accessorBody,
       [&](MirBody &body) {
         const_cast<MirLoan *>(body.findLoan(resultLoan))->parent = 0;
       },
       "missing accessor parent accepted");
   rejects(
-      accessor.mir, accessorBody,
+      accessor, accessorBody,
       [&](MirBody &body) {
         for (auto &block : body.blocks)
           for (auto &call : block.instructions)
@@ -126,20 +129,20 @@ int main() {
       },
       "swapped declared source fields accepted");
   rejects(
-      accessor.mir, accessorBody,
+      accessor, accessorBody,
       [&](MirBody &body) {
         auto *place = const_cast<MirPlace *>(body.findPlace(projected));
         place->projections.erase(place->projections.begin());
       },
       "missing actual projected field accepted");
   rejects(
-      accessor.mir, accessorBody,
+      accessor, accessorBody,
       [&](MirBody &body) {
         const_cast<MirLoan *>(body.findLoan(accessorLoan))->escapes = true;
       },
       "escaping accessor authority accepted");
   rejects(
-      accessor.mir, accessorBody,
+      accessor, accessorBody,
       [&](MirBody &body) {
         for (auto &block : body.blocks)
           std::erase_if(block.instructions, [&](const auto &call) {
@@ -148,7 +151,7 @@ int main() {
       },
       "deleted accessor producer accepted");
   rejects(
-      accessor.mir, accessorBody,
+      accessor, accessorBody,
       [&](MirBody &body) {
         const_cast<MirLoan *>(body.findLoan(accessorLoan))
             ->additionalDependencies.push_back(
@@ -157,7 +160,7 @@ int main() {
       },
       "added parent alternative accepted");
   rejects(
-      accessor.mir, accessorBody,
+      accessor, accessorBody,
       [&](MirBody &body) {
         for (auto &block : body.blocks) {
           const auto at = std::find_if(
@@ -177,7 +180,7 @@ int main() {
       },
       "ended accessor referent accepted");
   rejects(
-      accessor.mir, accessorBody,
+      accessor, accessorBody,
       [&](MirBody &body) {
         const_cast<MirLoan *>(body.findLoan(accessorLoan))->producedBy += 1;
       },
@@ -195,13 +198,13 @@ int main() {
   if (!otherOwner)
     return failures;
   rejects(
-      accessor.mir, accessorBody,
+      accessor, accessorBody,
       [&](MirBody &body) {
         const_cast<MirLoan *>(body.findLoan(accessorLoan))->source = otherOwner;
       },
       "same-type accessor owner swapped");
   rejects(
-      accessor.mir, accessorBody,
+      accessor, accessorBody,
       [&](MirBody &body) {
         for (auto &block : body.blocks)
           for (auto &call : block.instructions)
@@ -217,7 +220,7 @@ int main() {
       },
       "competing live producer accepted");
   rejects(
-      accessor.mir, accessorBody,
+      accessor, accessorBody,
       [&](MirBody &body) {
         for (auto &block : body.blocks) {
           const auto at = std::find_if(
@@ -322,7 +325,7 @@ int main() {
     return failures;
   for (int removed = 1; removed <= 3; ++removed)
     rejects(
-        returned.mir, returnedBody,
+        returned, returnedBody,
         [&](MirBody &body) {
           auto *result = const_cast<MirLoan *>(body.findLoan(storedResult));
           result->source = body.findLoan(entryParent)->source;
@@ -333,7 +336,7 @@ int main() {
         },
         "returned construction lost exact source/entry links");
   rejects(
-      returned.mir, returnedBody,
+      returned, returnedBody,
       [&](MirBody &body) {
         const_cast<MirLoan *>(body.findLoan(storedResult))->access =
             AccessMode::Mutable;

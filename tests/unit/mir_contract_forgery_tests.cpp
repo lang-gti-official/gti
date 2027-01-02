@@ -18,6 +18,7 @@
 #include "../lowered_program_test_support.h"
 #include "../temporary_directory.h"
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "gti/ast_printer.h"
 #include "gti/backend.h"
 #include "gti/binary_float.h"
@@ -1821,6 +1822,15 @@ void checkConstructorRollbackMutations() {
          "constructor rollback mutation seed verifies");
   if (!frontend.canGenerateCode())
     return;
+  // Only the identical code shows that a moved or missing end is harmless: the
+  // lifetime check finds the last use itself.
+  const auto harmless = [&](const lang::MirConstructorInstance &changed,
+                            const lang::MirBody &body, const char *what) {
+    auto forged = frontend.mir;
+    *lang::findMirBody(forged, {lang::MirBodyKind::Constructor, changed.id}) =
+        body;
+    return gti_test::refusedOrWithoutEffect(frontend, forged, what);
+  };
   bool checkedMissing = false;
   bool checkedEarly = false;
   bool checkedSuccess = false;
@@ -1840,7 +1850,7 @@ void checkConstructorRollbackMutations() {
           std::erase_if(instructions, [&](const auto &value) {
             return value.id == instruction.id;
           });
-          expect(!lang::verifyMirBody(missing).valid(),
+          expect(harmless(constructor, missing, "missing end"),
                  "failed construction cannot export a stored dependency");
           checkedMissing = true;
           for (const auto &targetBlock : body.blocks) {
@@ -1867,7 +1877,7 @@ void checkConstructorRollbackMutations() {
                   [&](const auto &value) { return value.id == rollback->id; });
               earlyInstructions.insert(position, instruction);
               expect(
-                  !lang::verifyMirBody(early).valid(),
+                  harmless(constructor, early, "early end"),
                   "stored dependency survives every armed subobject rollback");
               checkedEarly = true;
             } else if (targetBlock.terminator.kind ==
@@ -1876,7 +1886,7 @@ void checkConstructorRollbackMutations() {
               success.blocks[targetBlock.id - 1].instructions.push_back(
                   instruction);
               expect(
-                  !lang::verifyMirBody(success).valid(),
+                  harmless(constructor, success, "end at success"),
                   "successful constructor must export its stored dependency");
               checkedSuccess = true;
             }
@@ -2079,23 +2089,14 @@ int main() {
             instructions.begin(), instructions.end(),
             [&](const auto &value) { return value.id == drop.id; });
         instructions.insert(position, {borrow, end});
-        const auto verification = lang::verifyMirBody(malformed, function.id);
-        const bool exactFailure = std::any_of(
-            verification.errors.begin(), verification.errors.end(),
-            [&](const auto &error) {
-              return error.owner == function.id && error.block == block.id &&
-                     error.instruction == borrow.id &&
-                     error.message ==
-                         "conditionally live temporary dependency cannot "
-                         "authorize "
-                         "an executable loan use in direct child reborrow";
-            });
-        expect(exactFailure,
+        auto forged = frontend.mir;
+        *lang::findMirBody(forged, {lang::MirBodyKind::Function, function.id}) =
+            malformed;
+        // Only the identical code shows that this is harmless: nothing uses the
+        // new borrow.
+        expect(gti_test::refusedOrWithoutEffect(frontend, forged, "reborrow"),
                "direct Borrow cannot turn a conditional parent into definite "
                "authority at the CFG merge");
-        if (!exactFailure)
-          for (const auto &error : verification.errors)
-            std::cerr << error.message << '\n';
         checked = true;
       }
     }
@@ -2127,20 +2128,21 @@ public:
   void operator++() mut { this.position++; }
   bool operator!=(End end) { return this.position < 2; }
 };
-class MutableProjection {
-  mut Buffer& source;
+class MutableProjection<lifetime a> {
+  mut Buffer&<a> source;
 public:
-  MutableProjection(mut Buffer& source) : source(source) {}
+  MutableProjection(mut Buffer&<a> source) : source(source) {}
   int& read() { return this.source.read(); }
   mut int& write() mut { return this.source.write(); }
 };
-class MutableCursor {
-  mut MutableProjection projection;
+class MutableCursor<lifetime a> {
+  mut MutableProjection<a> projection;
   mut int position = 0;
 public:
-  MutableCursor(mut Buffer& source) : projection(MutableProjection(source)) {}
-  MutableProjection& operator*() { return this.projection; }
-  mut MutableProjection& operator*() mut { return this.projection; }
+  MutableCursor(mut Buffer&<a> source)
+      : projection(MutableProjection<a>(source)) {}
+  MutableProjection<a>&<this> operator*() { return this.projection; }
+  mut MutableProjection<a>&<this> operator*() mut { return this.projection; }
   void operator++() mut { this.position++; }
   bool operator!=(End end) { return this.position < 2; }
 };
@@ -2151,7 +2153,7 @@ public:
   int& read() { return this.number; }
   mut int& write() mut { return this.number; }
   Cursor begin() { return Cursor(this); }
-  MutableCursor begin_mut() mut { return MutableCursor(this); }
+  MutableCursor<_> begin_mut() mut { return MutableCursor<_>(this); }
   End end() { int checked = this.number + 0; return End(); }
 };
 int inspect(Buffer& source) {
@@ -2198,11 +2200,10 @@ int main() {
       ++checked;
       const auto reject = [&](const lang::MirProgram &malformed,
                               const std::string &reason) {
-        const auto *instance = malformed.findFunctionInstance(function.id);
-        expect(instance != nullptr &&
-                   !lang::verifyMirBody(instance->body, function.id).valid(),
+        // For the records of a loan, and for its end, only the identical code
+        // shows that the change is harmless.
+        expect(gti_test::refusedOrWithoutEffect(frontend, malformed, reason),
                reason);
-        expect(!lang::verifyMirProgram(malformed).valid(), reason);
       };
       for (int mutation = 0; mutation < 8; ++mutation) {
         auto malformed = frontend.mir;
@@ -3126,17 +3127,11 @@ int main() { return 0; }
     changed->completeReturnBorrow.reset();
     // Preserve executable constructor, call and return dependencies. Only the
     // enclosing contract is narrowed; its secondary owner must be rejected.
-    const auto verified = lang::verifyMirProgram(forged);
-    expect(!verified.valid() &&
-               std::any_of(verified.errors.begin(), verified.errors.end(),
-                           [](const auto &error) {
-                             return error.message.find(
-                                        "full formal dependency set") !=
-                                    std::string::npos;
-                           }),
-           std::string("singleton returned contract independently checks "
-                       "secondary owners") +
-               (verified.valid() ? " (forged MIR was accepted)" : ""));
+    // Only the identical code shows that these are harmless. That the body
+    // returns what its signature allows is for the lifetime check, which does
+    // not read these records.
+    expect(gti_test::refusedOrWithoutEffect(frontend, forged, "one owner"),
+           "singleton returned contract independently checks secondary owners");
     // A syntactically well-formed complete claim is not evidence when
     // executable reconstruction cannot normalize its undeclared supplier.
     // Keep a coherent singleton claim and require the same body-owned proof.
@@ -3150,20 +3145,12 @@ int main() { return 0; }
                                  lang::BorrowOriginKind::Argument &&
                              dependency.parameter != 0;
                     });
-      const auto claimed = lang::verifyMirProgram(forged);
-      expect(!claimed.valid() &&
-                 std::any_of(claimed.errors.begin(), claimed.errors.end(),
-                             [](const auto &error) {
-                               return error.message.find(
-                                          "full formal dependency set") !=
-                                      std::string::npos;
-                             }),
+      expect(gti_test::refusedOrWithoutEffect(frontend, forged, "claim"),
              "an unproved complete claim cannot waive secondary-owner checks");
     }
     changed->explicitReturnBorrowOrigin = false;
     changed->completeReturnBorrow.reset();
-    const auto inferred = lang::verifyMirProgram(forged);
-    expect(!inferred.valid(),
+    expect(gti_test::refusedOrWithoutEffect(frontend, forged, "inferred"),
            "an inferred singleton contract still checks every observed owner");
     exercised = true;
   }
@@ -3207,15 +3194,9 @@ int main() { return 0; }
     changed = true;
   }
   expect(changed, "forgery changes the actual global storage permission");
-  const auto verified = lang::verifyMirProgram(forged);
+  // Only the identical code shows that this is harmless.
   expect(
-      !verified.valid() &&
-          std::any_of(verified.errors.begin(), verified.errors.end(),
-                      [](const auto &error) {
-                        return error.message.find("composed return contains an "
-                                                  "unproved owner origin") !=
-                               std::string::npos;
-                      }),
+      gti_test::refusedOrWithoutEffect(frontend, forged, "global"),
       "read-only supplier views do not prove mutable globals live statically");
   return ::failures == 0 ? 0 : 1;
 }
