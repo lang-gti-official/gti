@@ -73,9 +73,6 @@ int main() {
 }
 
 GTI_UNIT_TEST(from_empty_result_needs_normal_return) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   const auto root =
       std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
   const auto entry = root / "tests/ui/expected/from/reference_success.gti";
@@ -107,7 +104,7 @@ GTI_UNIT_TEST(from_empty_result_needs_normal_return) {
         }
   if (!changed)
     return 3;
-  const auto result = gti_test::verifyMir(forged);
+  const auto result = lang::verifyMirProgram(forged);
   for (const auto &error : result.errors)
     if (error.message.find(
             "owner-dependent return is missing its escaping loan") !=

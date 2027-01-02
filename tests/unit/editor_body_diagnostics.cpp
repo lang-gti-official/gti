@@ -103,47 +103,35 @@ GTI_UNIT_TEST(editor_body_diagnostics) {
                  "the full frontend.\n";
     return 1;
   }
-  // The early borrow answer comes from the earlier borrow checker. Where the
-  // lifetime check decides, there is none, for an error and for its absence.
-  // What does not concern borrows is still answered early.
+  // The lifetime check judges the whole program, so there is no early answer
+  // about borrows, for an error or for its absence. What does not concern
+  // borrows is still answered early.
   const std::string before = "int edited() { mut int n = 1; mut int& a = n; "
                              "mut int& b = a; ";
-  const std::string valid =
-      before + "b = 2; a = 3; return 0; } int main() { return 0; }";
-  for (const bool native : {false, true}) {
-    lang::FrontendOptions options;
-    options.borrowCheck = {.enforce = native};
-    options.retainBodyQueryContext = true;
-    const auto baseline = lang::EditorBodyDiagnostics::takeFrom(
-        std::make_shared<lang::FrontendResult>(
-            lang::Frontend(options).analyze("editor-body.gti", valid)));
-    if (!baseline) {
-      std::cerr << "Expected a baseline from either borrow checker.\n";
-      return 1;
-    }
+  lang::FrontendOptions options;
+  options.retainBodyQueryContext = true;
+  const auto baseline = lang::EditorBodyDiagnostics::takeFrom(
+      std::make_shared<lang::FrontendResult>(lang::Frontend(options).analyze(
+          "editor-body.gti",
+          before + "b = 2; a = 3; return 0; } int main() { return 0; }")));
+  if (!baseline) {
+    std::cerr << "Expected a baseline.\n";
+    return 1;
+  }
+  for (const std::string edit : {"a = 3; b = 2;", "b = 2; a = 4;"}) {
     bool proof = false;
-    const auto refused = baseline->check(
-        before + "a = 3; b = 2; return 0; } int main() { return 0; }", nullptr,
-        &proof);
-    if (refused.has_value() == native || proof == native ||
-        (refused && refused->empty())) {
-      std::cerr << "The wrong checker answered for a refused edit.\n";
+    if (baseline->check(before + edit + " return 0; } int main() { return 0; }",
+                        nullptr, &proof) ||
+        !proof) {
+      std::cerr << "An early answer about borrows: " << edit << '\n';
       return 1;
     }
-    const auto accepted = baseline->check(
-        before + "b = 2; a = 4; return 0; } int main() { return 0; }", nullptr,
-        &proof);
-    if (accepted.has_value() == native || proof == native) {
-      std::cerr << "The wrong checker answered for a valid edit.\n";
-      return 1;
-    }
-    const auto typed = baseline->check(
-        before + "b = 2; a = missing; return 0; } int main() { return 0; }",
-        nullptr, &proof);
-    if (!typed || typed->empty()) {
-      std::cerr << "A type error needs no borrow checker.\n";
-      return 1;
-    }
+  }
+  const auto typed = baseline->check(
+      before + "b = 2; a = missing; return 0; } int main() { return 0; }");
+  if (!typed || typed->empty()) {
+    std::cerr << "A type error needs no lifetime check.\n";
+    return 1;
   }
   return 0;
 }

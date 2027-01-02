@@ -327,7 +327,7 @@ void testFamilyAndSummary(const std::filesystem::path &fixture) {
                       .level = level,
                       .compatibility = &compatibility,
                       .nativeProof = frontend.nativeRegionProof()});
-    expect(optimized.valid() && gti_test::verifyMir(optimized.mir).valid(),
+    expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
            "O0/O1/O3 direct-call MIR should remain verified");
     if (optimized.valid()) {
       expectSelectedDefinitions(frontend, optimized.mir,
@@ -516,7 +516,7 @@ void testMutations(const std::filesystem::path &fixture) {
                                       "compatibility_checked_target")) {
     checked->mayRaiseDefinedFailure = false;
   }
-  expect(!gti_test::verifyMir(falseChecked).valid(),
+  expect(!lang::verifyMirProgram(falseChecked).valid(),
          "forged no-failure metadata on checked arithmetic must be rejected");
 
   lang::MirProgram unsupported = frontend.mir;
@@ -531,7 +531,7 @@ void testMutations(const std::filesystem::path &fixture) {
       }
     }
   }
-  expect(!gti_test::verifyMir(unsupported).valid(),
+  expect(!lang::verifyMirProgram(unsupported).valid(),
          "unsupported checked operations cannot be hidden by absent failure "
          "metadata");
 
@@ -540,7 +540,7 @@ void testMutations(const std::filesystem::path &fixture) {
           findMirFunction(frontend.hir, propagation, "direct_identity"))) {
     call->definedFailure.propagation = lang::FailurePropagationKind::DirectCall;
   }
-  expect(!gti_test::verifyMir(propagation).valid(),
+  expect(!lang::verifyMirProgram(propagation).valid(),
          "a normalized call cannot regain DirectCall propagation without its "
          "Invoke record");
 
@@ -549,7 +549,7 @@ void testMutations(const std::filesystem::path &fixture) {
           findMirFunction(frontend.hir, staleFailure, "direct_identity")) {
     identity->body.blocks.front().failureParameter = 1;
   }
-  expect(!gti_test::verifyMir(staleFailure).valid(),
+  expect(!lang::verifyMirProgram(staleFailure).valid(),
          "a stale failure parameter must invalidate a no-failure body");
 
   lang::MirProgram retargeted = frontend.mir;
@@ -560,7 +560,7 @@ void testMutations(const std::filesystem::path &fixture) {
   if (retargetedCall != nullptr && alternate != nullptr) {
     retargetedCall->functionTarget = alternate->id;
   }
-  expect(gti_test::verifyMir(retargeted).valid(),
+  expect(lang::verifyMirProgram(retargeted).valid(),
          "same-signature no-failure retargeting should remain generic MIR");
   expect(emissionRejected(frontend, retargeted, compatibility),
          "backend selection must reject MIR/HIR target identity drift");
@@ -583,10 +583,12 @@ void testMutations(const std::filesystem::path &fixture) {
       }
     }
   }
-  expect(changedOperation && gti_test::verifyMir(substitutedOperation).valid(),
+  expect(changedOperation &&
+             lang::verifyMirProgram(substitutedOperation).valid(),
          "a same-domain direct-call graph operation substitution should remain "
          "valid generic MIR");
-  if (changedOperation && gti_test::verifyMir(substitutedOperation).valid()) {
+  if (changedOperation &&
+      lang::verifyMirProgram(substitutedOperation).valid()) {
     expect(emissionRejected(frontend, substitutedOperation, compatibility),
            "scalar-cfg-v1 must reject an operation substitution that "
            "has no optimizer rewrite provenance");
@@ -605,10 +607,10 @@ void testMutations(const std::filesystem::path &fixture) {
       }
     }
   }
-  expect(changedBranch && gti_test::verifyMir(swappedBranch).valid(),
+  expect(changedBranch && lang::verifyMirProgram(swappedBranch).valid(),
          "a type-compatible direct-call graph branch swap should remain valid "
          "generic MIR");
-  if (changedBranch && gti_test::verifyMir(swappedBranch).valid()) {
+  if (changedBranch && lang::verifyMirProgram(swappedBranch).valid()) {
     expect(emissionRejected(frontend, swappedBranch, compatibility),
            "scalar-cfg-v1 must reject a branch-successor swap that has "
            "no optimizer rewrite provenance");
@@ -627,7 +629,7 @@ void testMutations(const std::filesystem::path &fixture) {
         ordered != nullptr && lang::rebuildMirValueUses(ordered->body);
   }
   const bool retargetedInputValid =
-      changedInput && gti_test::verifyMir(retargetedInput).valid();
+      changedInput && lang::verifyMirProgram(retargetedInput).valid();
   expect(retargetedInputValid,
          "a same-typed dominating CallInput source retarget should remain "
          "generic MIR");
@@ -653,9 +655,9 @@ void testMutations(const std::filesystem::path &fixture) {
       attachedSafeRead = true;
     }
   }
-  expect(attachedSafeRead && gti_test::verifyMir(safeReadInput).valid(),
+  expect(attachedSafeRead && lang::verifyMirProgram(safeReadInput).valid(),
          "CallInput should accept an exact safe scalar Read ownership event");
-  if (attachedSafeRead && gti_test::verifyMir(safeReadInput).valid()) {
+  if (attachedSafeRead && lang::verifyMirProgram(safeReadInput).valid()) {
     expect(!emissionRejected(frontend, safeReadInput, compatibility),
            "an exact safe CallInput Read should remain in the MIR-emitted "
            "family");
@@ -670,10 +672,10 @@ void testMutations(const std::filesystem::path &fixture) {
        .level = lang::OptimizationLevel::O1,
        .compatibility = &o1Compatibility,
        .nativeProof = frontend.nativeRegionProof()});
-  expect(o1.valid() && gti_test::verifyMir(o1.mir).valid(),
+  expect(o1.valid() && lang::verifyMirProgram(o1.mir).valid(),
          "the direct-call provenance mutation should begin with verified O1 "
          "MIR");
-  if (o1.valid() && gti_test::verifyMir(o1.mir).valid()) {
+  if (o1.valid() && lang::verifyMirProgram(o1.mir).valid()) {
     lang::MirProgram launderedFold = o1.mir;
     lang::MirFunctionInstance *literal =
         findMirFunction(frontend.hir, launderedFold, "direct_literal");
@@ -698,10 +700,10 @@ void testMutations(const std::filesystem::path &fixture) {
     if (rewritten != nullptr) {
       rewritten->literalProvenance = {
           .kind = lang::MirLiteralProvenanceKind::Source};
-      expect(gti_test::verifyMir(launderedFold).valid(),
+      expect(lang::verifyMirProgram(launderedFold).valid(),
              "a folded direct-call input relabeled as a source literal "
              "should remain generic valid MIR");
-      if (gti_test::verifyMir(launderedFold).valid()) {
+      if (lang::verifyMirProgram(launderedFold).valid()) {
         expect(emissionRejected(frontend, launderedFold, o1Compatibility),
                "scalar-cfg-v1 must reject a grouped argument whose "
                "identity-fold provenance was laundered");
@@ -724,9 +726,9 @@ void testMutations(const std::filesystem::path &fixture) {
     }
     (void)lang::rebuildMirValueUses(voidCaller->body);
   }
-  expect(deletedCall && gti_test::verifyMir(deletedVoidCall).valid(),
+  expect(deletedCall && lang::verifyMirProgram(deletedVoidCall).valid(),
          "deleting a no-result call should remain generic valid MIR");
-  if (deletedCall && gti_test::verifyMir(deletedVoidCall).valid()) {
+  if (deletedCall && lang::verifyMirProgram(deletedVoidCall).valid()) {
     expect(emissionRejected(frontend, deletedVoidCall, compatibility),
            "bidirectional HIR/MIR call coverage must reject a deleted void "
            "call");
@@ -748,7 +750,7 @@ void testMutations(const std::filesystem::path &fixture) {
       }
     }
   }
-  expect(!gti_test::verifyMir(reordered).valid(),
+  expect(!lang::verifyMirProgram(reordered).valid(),
          "ordered CallInput operands cannot be bypassed or reordered");
 
   lang::MirProgram conservativeRoot = frontend.mir;
@@ -756,7 +758,7 @@ void testMutations(const std::filesystem::path &fixture) {
           findMirFunction(frontend.hir, conservativeRoot, "direct_unused")) {
     unused->mayRaiseDefinedFailure = true;
   }
-  expect(gti_test::verifyMir(conservativeRoot).valid(),
+  expect(lang::verifyMirProgram(conservativeRoot).valid(),
          "public verification should permit conservative true summaries");
   expect(emissionRejected(frontend, conservativeRoot, compatibility),
          "an independently eligible direct graph must fail closed when its "
@@ -769,7 +771,7 @@ void testMutations(const std::filesystem::path &fixture) {
         lang::MirFunctionInstance::DefinitionKind::RuntimeBinding;
     unused->mayRaiseDefinedFailure = true;
   }
-  expect(!gti_test::verifyMir(definitionDrift).valid(),
+  expect(!lang::verifyMirProgram(definitionDrift).valid(),
          "runtime-binding provenance must reject a retained source body");
   expect(emissionRejected(frontend, definitionDrift, compatibility),
          "backend entry must reject forged non-source definition provenance");
@@ -780,7 +782,7 @@ void testMutations(const std::filesystem::path &fixture) {
     unused->definitionKind =
         static_cast<lang::MirFunctionInstance::DefinitionKind>(99);
   }
-  expect(!gti_test::verifyMir(invalidDefinition).valid(),
+  expect(!lang::verifyMirProgram(invalidDefinition).valid(),
          "unknown MIR definition-kind values must be rejected");
 }
 

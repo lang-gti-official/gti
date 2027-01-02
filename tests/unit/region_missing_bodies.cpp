@@ -98,11 +98,10 @@ void expect(bool ok, const std::string &what,
 }
 
 SemanticVisitor visitorFor(const FrontendResult &program,
-                           TrustedBodyAnalysis bodies, bool native) {
+                           TrustedBodyAnalysis bodies) {
   SemanticVisitor visitor(TargetInfo::host(), &program.sourceGraph, false,
                           nullptr, &program.sources, RawPointerAuditMode::Off,
                           false, bodies);
-  visitor.setNativeBorrowCheck(native);
   return visitor;
 }
 
@@ -149,42 +148,39 @@ GTI_UNIT_TEST(region_constants_missing_body_repeats_query) {
   expect(program.semanticValid, "the program is valid", program.diagnostics);
   auto prefix = program.program.declarations();
   prefix.resize(prefix.size() - 2); // `main` and `pass`
-  for (const bool native : {false, true}) {
-    const std::string mode = native ? "enforcing: " : "default: ";
-    auto cold = visitorFor(program, TrustedBodyAnalysis::Complete, native);
-    expect(cold.check(program.program), mode + "cold", cold.errors());
+  {
+    auto cold = visitorFor(program, TrustedBodyAnalysis::Complete);
+    expect(cold.check(program.program), "cold", cold.errors());
     const auto answer = answerOf(cold, program);
-    expect(answer.contains(" result."), mode + "no cold answer: " + answer);
+    expect(answer.contains(" result."), "no cold answer: " + answer);
 
-    auto builder = visitorFor(program, TrustedBodyAnalysis::Complete, native);
+    auto builder = visitorFor(program, TrustedBodyAnalysis::Complete);
     const auto preamble = builder.buildPreamble(Program(prefix));
-    expect(preamble != nullptr, mode + "no preamble", builder.errors());
-    auto warm = visitorFor(program, TrustedBodyAnalysis::Reachable, native);
+    expect(preamble != nullptr, "no preamble", builder.errors());
+    auto warm = visitorFor(program, TrustedBodyAnalysis::Reachable);
     warm.adoptPreamble(preamble, prefix.size());
-    expect(warm.check(program.program), mode + "adopted", warm.errors());
+    expect(warm.check(program.program), "adopted", warm.errors());
     // The first try leaves nothing: no message, refusal, need or open query,
     // and the answer that is kept is the one with the body.
-    expect(warm.errors().empty(), mode + "a message is left", warm.errors());
+    expect(warm.errors().empty(), "a message is left", warm.errors());
     const auto &session = sessionOf(warm);
     expect(session.bodyContext->needSerial() != 0,
-           mode + "no body was missing, so this shows nothing");
-    expect(session.stagedConstants->refusals.empty(),
-           mode + "a refusal is left");
-    expect(warm.unmetBodyDemands().empty(), mode + "a need is left");
+           "no body was missing, so this shows nothing");
+    expect(session.stagedConstants->refusals.empty(), "a refusal is left");
+    expect(warm.unmetBodyDemands().empty(), "a need is left");
     expect(session.completeReturnQueries &&
                session.completeReturnQueries->depth == 0,
-           mode + "a query is still open");
+           "a query is still open");
     expect(answerOf(warm, program) == answer,
-           mode + "another answer with an adopted preamble than " + answer);
+           "another answer with an adopted preamble than " + answer);
   }
   return failures;
 }
 
 GTI_UNIT_TEST(region_constants_missing_body_preamble) {
   const Files files;
-  for (const bool native : {false, true}) {
+  {
     FrontendOptions options;
-    options.borrowCheck = {.enforce = native};
     options.trustedBodies = TrustedBodyAnalysis::Reachable;
     options.cache = std::make_shared<FrontendCache>();
     options.preambleCache = std::make_shared<SemanticPreambleCache>();
@@ -201,9 +197,7 @@ GTI_UNIT_TEST(region_constants_missing_body_preamble) {
                    diagnostic.code != "GTI-S2017";
           });
       expect(result.semanticValid == !changed && refused == changed && !other,
-             std::string(native ? "enforcing" : "default") +
-                 (changed ? ", wrong" : ", right"),
-             result.diagnostics);
+             changed ? "wrong" : "right", result.diagnostics);
     }
     expect(options.preambleCache->stats().hits != 0, "no preamble was adopted");
   }
@@ -215,7 +209,6 @@ GTI_UNIT_TEST(region_constants_missing_body_preamble) {
 GTI_UNIT_TEST(region_constants_missing_body_stays) {
   const Files files;
   FrontendOptions options;
-  options.borrowCheck = {.enforce = true};
   options.trustedBodies = TrustedBodyAnalysis::Reachable;
   options.cache = std::make_shared<FrontendCache>();
   options.preambleCache = std::make_shared<SemanticPreambleCache>();
@@ -264,7 +257,7 @@ GTI_UNIT_TEST(region_constants_missing_body_is_named) {
   expect(program.semanticValid, "the program is valid", program.diagnostics);
   auto prefix = program.program.declarations();
   prefix.resize(prefix.size() - 2); // `main` and `pass`
-  auto builder = visitorFor(program, TrustedBodyAnalysis::Complete, true);
+  auto builder = visitorFor(program, TrustedBodyAnalysis::Complete);
   const auto preamble = builder.buildPreamble(Program(prefix));
   expect(preamble != nullptr, "no preamble", builder.errors());
   if (failures != 0)
@@ -276,7 +269,7 @@ GTI_UNIT_TEST(region_constants_missing_body_is_named) {
                          return body.first->name().lexeme == name;
                        }) == 1,
          "the library has no such function");
-  auto warm = visitorFor(program, TrustedBodyAnalysis::Reachable, true);
+  auto warm = visitorFor(program, TrustedBodyAnalysis::Reachable);
   warm.adoptPreamble(preamble, prefix.size());
   (void)warm.check(program.program);
   const auto missing = warm.bodiesMissingInConstants();

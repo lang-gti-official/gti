@@ -280,7 +280,7 @@ int main() {
   expect(localOrigins > metadata.sites().size(),
          "generic instances should coalesce at their shared definition site");
   expect(propagationOperations != 0 && exactSites &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "MIR detectors should retain exact sites while propagation remains "
          "un-sited");
 
@@ -437,7 +437,7 @@ int main() { auto result = wrap(true); return borrowed(true); }
                         .target = terminator.target};
           lang::rebuildMirReachability(*changed);
           (void)lang::rebuildMirValueUses(*changed);
-          expect(!gti_test::verifyMir(forged).valid(),
+          expect(!lang::verifyMirProgram(forged).valid(),
                  "removing the original checked place Invoke must fail MIR");
         }
         // Receivers of the carrier's own member calls are not the checked
@@ -1117,7 +1117,7 @@ int main() { return caller(1); }
     firstDirectCall->successResultDestination = alternateDirectDestination;
   }
   const lang::MirVerificationResult mismatchedDirectDestinationResult =
-      gti_test::verifyMir(mismatchedDirectDestination);
+      lang::verifyMirProgram(mismatchedDirectDestination);
   expect(firstDirectCall != nullptr && alternateDirectDestination &&
              !mismatchedDirectDestinationResult.valid() &&
              hasVerificationError(mismatchedDirectDestinationResult,
@@ -1152,7 +1152,7 @@ int main() { return caller(1); }
     (void)lang::rebuildMirValueUses(*missingInvokeLeaf);
   }
   const lang::MirVerificationResult missingInvokeResult =
-      gti_test::verifyMir(missingInvoke);
+      lang::verifyMirProgram(missingInvoke);
   expect(!missingInvokeResult.valid() &&
              hasVerificationError(missingInvokeResult, "one invoke"),
          "MIR verification should reject a removed failure invoke");
@@ -1187,7 +1187,7 @@ int main() { return caller(1); }
       (void)lang::rebuildMirValueUses(*missingNestedExpectedInvokeBody);
     }
     const lang::MirVerificationResult missingNestedExpectedInvokeResult =
-        gti_test::verifyMir(missingNestedExpectedInvoke);
+        lang::verifyMirProgram(missingNestedExpectedInvoke);
     expect(removedNestedExpectedInvoke &&
                !missingNestedExpectedInvokeResult.valid() &&
                hasVerificationError(missingNestedExpectedInvokeResult,
@@ -1206,7 +1206,7 @@ int main() { return caller(1); }
         .terminator.failureRecord = 0;
   }
   const lang::MirVerificationResult rewrittenRecordResult =
-      gti_test::verifyMir(rewrittenRecord);
+      lang::verifyMirProgram(rewrittenRecord);
   expect(!rewrittenRecordResult.valid() &&
              hasVerificationError(rewrittenRecordResult,
                                   "preserve its exact fixed record"),
@@ -1232,7 +1232,7 @@ int main() { return caller(1); }
     (void)lang::rebuildMirValueUses(*reorderedCleanupLeaf);
   }
   const lang::MirVerificationResult reorderedCleanupResult =
-      gti_test::verifyMir(reorderedCleanup);
+      lang::verifyMirProgram(reorderedCleanup);
   expect(!reorderedCleanupResult.valid() &&
              hasVerificationError(reorderedCleanupResult, "cleanup sequence"),
          "MIR verification should reject reordered failure cleanup");
@@ -1252,7 +1252,7 @@ int main() { return caller(1); }
         .terminator.successLifecycle.clear();
   }
   const lang::MirVerificationResult missingSuccessInitializationResult =
-      gti_test::verifyMir(missingSuccessInitialization);
+      lang::verifyMirProgram(missingSuccessInitialization);
   expect(!missingSuccessInitializationResult.valid() &&
              hasVerificationError(missingSuccessInitializationResult,
                                   "success edge"),
@@ -1309,7 +1309,7 @@ int main() { return caller(1); }
     (void)lang::rebuildMirValueUses(*forgedArgumentBody);
   }
   const lang::MirVerificationResult forgedArgumentRelationResult =
-      gti_test::verifyMir(forgedArgumentRelation);
+      lang::verifyMirProgram(forgedArgumentRelation);
   expect(rewiredArgument && forgedArgumentRelationResult.valid(),
          "a nested invoke stays valid on its own shape when its consuming "
          "argument is rewired; eligibility is position-independent");
@@ -1367,7 +1367,7 @@ int main() { return caller(1); }
     (void)lang::rebuildMirValueUses(*missingPreparedCleanupBody);
   }
   const lang::MirVerificationResult missingPreparedCleanupResult =
-      gti_test::verifyMir(missingPreparedCleanup);
+      lang::verifyMirProgram(missingPreparedCleanup);
   expect(removedPreparedCleanup && !missingPreparedCleanupResult.valid() &&
              hasVerificationError(missingPreparedCleanupResult,
                                   "nested call-argument failure cleanup"),
@@ -1444,7 +1444,7 @@ int main() { return caller(1); }
     (void)lang::rebuildMirValueUses(*forgedNestedCallBody);
   }
   const lang::MirVerificationResult forgedNestedCallRelationResult =
-      gti_test::verifyMir(forgedNestedCallRelation);
+      lang::verifyMirProgram(forgedNestedCallRelation);
   expect(detachedNestedCallResult && forgedNestedCallRelationResult.valid(),
          "nested call propagation stays valid on its own shape when its "
          "outer argument input is rewired; eligibility is "
@@ -1504,7 +1504,7 @@ void testContainerContractChecks() {
                       ? lang::IntrinsicKind::RequireContainerArgument
                       : lang::IntrinsicKind::RequireKey;
           }
-      expect(!gti_test::verifyMir(forged).valid(),
+      expect(!lang::verifyMirProgram(forged).valid(),
              "contract check operand, parameter, origin and category mutations "
              "must fail closed");
     }
@@ -2135,7 +2135,7 @@ void testMetadataAndSiteVerifierMutations() {
         instruction->localFailureSites.front() == 1 ? 2 : 1;
   }
   const lang::MirVerificationResult wrongSiteResult =
-      gti_test::verifyMir(wrongSite);
+      lang::verifyMirProgram(wrongSite);
   expect(instruction != nullptr && !wrongSiteResult.valid() &&
              std::any_of(wrongSiteResult.errors.begin(),
                          wrongSiteResult.errors.end(),
@@ -2272,7 +2272,7 @@ int main() { return checked_add(1, 2); }
       {"safe_convert", lang::MirOperation::Convert, {}},
   };
 
-  bool exactBaseline = gti_test::verifyMir(frontend.mir).valid();
+  bool exactBaseline = lang::verifyMirProgram(frontend.mir).valid();
   for (const ExpectedContract &contract : contracts) {
     const std::optional<lang::HirFunctionInstanceId> function =
         functionInstance(frontend, contract.function);
@@ -2307,7 +2307,7 @@ int main() { return checked_add(1, 2); }
   };
   const auto expectContractRejection = [&](const lang::MirProgram &program,
                                            std::string_view message) {
-    const lang::MirVerificationResult result = gti_test::verifyMir(program);
+    const lang::MirVerificationResult result = lang::verifyMirProgram(program);
     const bool rejectedAtContract =
         !result.valid() && hasVerificationError(result, message);
     if (!rejectedAtContract) {
@@ -2695,7 +2695,7 @@ int main() {
                     : lang::AccessMode::Mutable;
             break;
           }
-          const auto result = gti_test::verifyMir(forged);
+          const auto result = lang::verifyMirProgram(forged);
           expect(!result.valid(), "forged owner detector, failure edge, or "
                                   "loan must fail MIR verification");
           if (mutation != 0) {
@@ -2779,7 +2779,7 @@ int main() {
             changed.constructorTarget = 1;
             break;
           }
-          const auto verified = gti_test::verifyMir(forged);
+          const auto verified = lang::verifyMirProgram(forged);
           expect(!verified.valid(),
                  "forged scalar allocation must fail verification");
           if (mutation != 0) {
@@ -2922,7 +2922,7 @@ int main() { auto owner = std::make_unique<Empty>(); return 0; }
             else
               owner.generatedDefaultRequiresSchedule = true;
           }
-          expect(!gti_test::verifyMir(forged).valid(),
+          expect(!lang::verifyMirProgram(forged).valid(),
                  "implicit allocation cannot forge storage, inputs or bypass "
                  "the required generated constructor schedule");
         }
@@ -3058,7 +3058,7 @@ int main() { auto owner = std::make_unique<Value>(0); return 0; }
             break;
           }
           }
-          expect(!gti_test::verifyMir(forged).valid(),
+          expect(!lang::verifyMirProgram(forged).valid(),
                  "forged class allocation protocol must fail independent "
                  "verification");
         }
@@ -3197,7 +3197,7 @@ int main() { auto owner = std::make_unique<Quiet>(); return 0; }
                                      ? targets.back()
                                      : targets.front();
             }
-            expect(!gti_test::verifyMir(forged).valid(),
+            expect(!lang::verifyMirProgram(forged).valid(),
                    "forged unique-pointee cleanup identity must be rejected: " +
                        std::string(fixture) + " drop " +
                        std::to_string(drop->id) + " mutation " +
@@ -3224,7 +3224,7 @@ int main() { auto owner = std::make_unique<Quiet>(); return 0; }
                     const_cast<lang::MirClassInstance *>(
                         forged.findClassInstance(*selected->classInstance))
                         ->requiresActiveDropState = false;
-                  expect(!gti_test::verifyMir(forged).valid(),
+                  expect(!lang::verifyMirProgram(forged).valid(),
                          "aggregate cleanup must retain its exact guarded "
                          "source destructor before fields");
                 }
@@ -3246,7 +3246,7 @@ int main() { auto owner = std::make_unique<Quiet>(); return 0; }
                   std::swap(selected->aggregate.front(),
                             selected->aggregate.back());
                 }
-                expect(!gti_test::verifyMir(forged).valid(),
+                expect(!lang::verifyMirProgram(forged).valid(),
                        "missing, duplicate, or reordered aggregate cleanup "
                        "must fail");
               }
@@ -3343,7 +3343,7 @@ void testCheckedOwnerReplacement() {
             commit.replacementPair = 0;
           }
           expect(
-              !gti_test::verifyMir(forged).valid(),
+              !lang::verifyMirProgram(forged).valid(),
               "forged bounds/cleanup/commit ordering must fail verification " +
                   std::to_string(mutation));
         }
@@ -3411,7 +3411,7 @@ void testNestedOwnerBorrowProjection() {
     changed.loans[loan.id - 1].source = flattened.id;
     expect(
         hasVerificationError(
-            gti_test::verifyMir(forged),
+            lang::verifyMirProgram(forged),
             "projected call-result borrow must preserve the selected referent"),
         "flattening a projected call result into its owner must fail "
         "independent verification even when dependency keys compare equal");
@@ -3478,7 +3478,7 @@ void testRecursiveCleanupContracts() {
           else
             producerBlock.terminator.target =
                 producerBlock.terminator.elseTarget;
-          expect(!gti_test::verifyMir(forged).valid(),
+          expect(!lang::verifyMirProgram(forged).valid(),
                  "forged replacement preparation or success-only commit must "
                  "fail closed");
         }
@@ -3597,7 +3597,7 @@ void testRecursiveCleanupContracts() {
           root.recursiveCleanup = true;
         else
           reference->requiresActiveCleanup = false;
-        expect(!gti_test::verifyMir(forged).valid(),
+        expect(!lang::verifyMirProgram(forged).valid(),
                "forged recursive cleanup references must fail closed");
       }
       // One exact root supplies all reference mutations; the runtime matrix
@@ -3666,7 +3666,7 @@ void testCollectionCleanupContracts() {
             expect(
                 !lang::mirTypeRelocationIsDefinedFailureFree(forged, type),
                 "relocation cannot invent a generated move or lifecycle guard");
-            expect(!gti_test::verifyMir(forged).valid(),
+            expect(!lang::verifyMirProgram(forged).valid(),
                    "source lifetime operations with a forged relocation "
                    "contract must fail "
                    "verification");
@@ -3724,7 +3724,7 @@ void testCollectionCleanupContracts() {
                 lang::FailurePropagationKind::None;
           else
             changed.intrinsic = lang::IntrinsicKind::ObjectRelocate;
-          expect(!gti_test::verifyMir(forged).valid(),
+          expect(!lang::verifyMirProgram(forged).valid(),
                  "missing, forged, inactive or misplaced removal "
                  "recipes/effects must fail verification");
         }
@@ -3775,7 +3775,7 @@ void testCollectionCleanupContracts() {
               changed->requiresActiveCleanup = false;
             else
               changed->aggregate.clear();
-            expect(!gti_test::verifyMir(forged).valid(),
+            expect(!lang::verifyMirProgram(forged).valid(),
                    "missing, mistyped, forged, or inactive source-owner "
                    "cleanup must fail verification");
           }
@@ -3929,7 +3929,7 @@ int main() { auto fields = Fields(); auto caller = Caller(); return 0; }
                 continue;
               changed.lifecycle[eventIndex].source = other->id;
             }
-            expect(!gti_test::verifyMir(forged).valid(),
+            expect(!lang::verifyMirProgram(forged).valid(),
                    "missing, duplicate, misidentified, or cross-call prepared "
                    "transfers must fail verification (mutation " +
                        std::to_string(mutation) + ")");
@@ -4079,7 +4079,7 @@ int main() { auto owner = std::make_unique<Derived>(); return owner->read(); }
         changed.effectSummary.traits.allocates = false;
         break;
       }
-      expect(!gti_test::verifyMir(forged).valid(),
+      expect(!lang::verifyMirProgram(forged).valid(),
              "forged base initialization must fail independent verification "
              "(mutation " +
                  std::to_string(mutation) + ")");

@@ -46,9 +46,6 @@ bool same(const FrontendResult &a, const FrontendResult &b) {
 } // namespace
 
 GTI_UNIT_TEST(application_body_reuse) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   const auto path = std::filesystem::current_path() / "reuse.gti";
   const auto source = [](std::string value) {

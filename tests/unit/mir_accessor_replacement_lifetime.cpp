@@ -6,9 +6,6 @@
 #include <algorithm>
 #include <iostream>
 GTI_UNIT_TEST(mir_accessor_replacement_lifetime) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   using namespace lang;
   int failures = 0;
   const auto lib = std::filesystem::path(__FILE__)
@@ -54,7 +51,7 @@ int main() {
     options.inspectMir = [&](RegionSchemeProvider &, const HirProgram &,
                              const MirProgram &mir) {
       visited = true;
-      auto v = gti_test::verifyMir(mir);
+      auto v = lang::verifyMirProgram(mir);
       std::cout << name << " original errors=" << v.errors.size() << '\n';
       for (const auto &e : v.errors)
         std::cout << "kind=" << int(e.borrow.kind) << " " << e.message << '\n';
@@ -115,7 +112,7 @@ int main() {
             break;
           }
         }
-      auto m = gti_test::verifyMir(copy);
+      auto m = lang::verifyMirProgram(copy);
       std::cout << "parent end after child: changed=" << changed
                 << " errors=" << m.errors.size() << '\n';
       for (const auto &e : m.errors)

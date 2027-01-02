@@ -6,9 +6,6 @@
 #include <algorithm>
 #include <iostream>
 GTI_UNIT_TEST(mir_temporary_receiver_storage) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   using namespace lang;
   const auto lib = std::filesystem::path(__FILE__)
                        .parent_path()
@@ -130,7 +127,7 @@ int main() {
   }
   for (const auto *result : {&positive, &named, &namedFunction})
     require(result->canGenerateCode() &&
-                gti_test::verifyMir(result->mir).valid(),
+                lang::verifyMirProgram(result->mir).valid(),
             "live owning receiver control failed");
   if (!positive.canGenerateCode())
     return failures;
@@ -194,7 +191,7 @@ int main() {
   if (!external)
     return failures;
   const_cast<MirLoan *>(body->findLoan(resultLoan))->source = external;
-  auto verification = gti_test::verifyMir(malformed);
+  auto verification = lang::verifyMirProgram(malformed);
   require(
       std::any_of(verification.errors.begin(), verification.errors.end(),
                   [](const auto &e) {
@@ -209,7 +206,7 @@ int main() {
   for (auto &b : body->blocks)
     std::erase_if(b.instructions,
                   [&](const auto &i) { return i.id == producer; });
-  require(!gti_test::verifyMir(malformed).valid(),
+  require(!lang::verifyMirProgram(malformed).valid(),
           "missing actual temporary producer accepted");
   // A fabricated stored-dependency link must not use the alternate mapping
   // family to bypass the physical accessor proof.
@@ -241,7 +238,7 @@ int main() {
         auto *changed = findMirBody(copy, {MirBodyKind::Function, fn.id});
         const_cast<MirLoan *>(changed->findLoan(parent->id))->storedDependency =
             group->id;
-        require(!gti_test::verifyMir(copy).valid(),
+        require(!lang::verifyMirProgram(copy).valid(),
                 "fabricated accessor stored dependency accepted");
         checkedStoredLink = true;
       }

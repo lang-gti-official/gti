@@ -352,9 +352,7 @@ int main() { return parent(4); }
   }
 }
 
-// An analysis under the lifetime check doesn't reuse instances of an earlier
-// one yet, so the last count is the earlier checker's.
-void testFrontendSourceDebugProfile(bool lifetimes) {
+void testFrontendSourceDebugProfile() {
   const auto root =
       std::filesystem::temp_directory_path() /
       ("gti-o15-profile-" +
@@ -382,7 +380,6 @@ export T cached<T>(T input) { T local = input; return local; }
   options.preambleCache = std::make_shared<lang::SemanticPreambleCache>();
   options.instanceCache = std::make_shared<lang::InstanceAnalysisCache>();
   options.trustedBodies = lang::TrustedBodyAnalysis::Reachable;
-  options.borrowCheck.enforce = lifetimes;
   const auto run = [&](lang::SourceDebugProfile profile, bool expectWarm) {
     auto selected = options;
     lang::FrontendWorkMetrics metrics;
@@ -404,11 +401,6 @@ export T cached<T>(T input) { T local = input; return local; }
                (expectWarm ? metrics.semanticPreambleBuilds == 0
                            : metrics.semanticPreambleBuilds != 0),
            "preamble reuse is isolated by the exact source-debug capability");
-    if (!lifetimes && expectWarm &&
-        profile == lang::SourceDebugProfile::LexicalV1)
-      expect(metrics.semanticInstanceReuseHits > 0,
-             "a later snapshot reuses a source-debug instance after the "
-             "previous semantic request has been destroyed");
     if (!result.canGenerateCode())
       return;
     expect(lang::verifyHirSourceDebug(result.semantics, result.hir).valid(),
@@ -528,7 +520,7 @@ int main() { return probe(4); }
           requests.push_back(
               {local->declaration.id, {block.id, instruction.id, true}});
     const auto observed =
-        gti_test::queryDebugAvailability(lowered.program, address, requests);
+        lang::queryMirDebugAvailability(lowered.program, address, requests);
     expect(!requests.empty() && observed.verification.valid() &&
                observed.requested.front().readability ==
                    lang::MirDebugReadability::DefinitelyReadable,
@@ -548,7 +540,7 @@ int main() { return probe(4); }
         const std::vector<lang::MirDebugAvailabilityRequest> atEnd{
             {end.local, end.point}};
         const auto ended =
-            gti_test::queryDebugAvailability(lowered.program, address, atEnd);
+            lang::queryMirDebugAvailability(lowered.program, address, atEnd);
         expect(
             ended.verification.valid() && ended.requested.size() == 1 &&
                 ended.requested.front().readability ==
@@ -582,7 +574,7 @@ int main() { return probe(4); }
            "MIR rejects foreign lexical-end points");
     const std::vector<lang::MirDebugAvailabilityRequest> invalid{
         {0, {body->entry, 0, false, true}}};
-    expect(!gti_test::queryDebugAvailability(lowered.program, address, invalid)
+    expect(!lang::queryMirDebugAvailability(lowered.program, address, invalid)
                 .verification.valid(),
            "source-local facade rejects a forged identity");
     auto promoted = *body;
@@ -1061,7 +1053,8 @@ int main() { Receiver value{}; return packed(value.read(), 9, 11) - 4; }
     expect(withoutEntry.verification.valid() &&
                withoutEntry.requested.front().readability == State::Unknown,
            "a body alone cannot invent a receiver or pack entry contract");
-    const auto exact = gti_test::queryPlaces(frontend.mir, address, requests);
+    const auto exact = lang::mir_detail::verifyMirBodyWithPlaceQueries(
+        frontend.mir, address, requests);
     expect(
         exact.verification.valid() &&
             exact.requested.front().readability == State::DefinitelyReadable,
@@ -1082,7 +1075,7 @@ int main() { Receiver value{}; return packed(value.read(), 9, 11) - 4; }
       if (local != locals.end()) {
         const std::vector<lang::MirDebugAvailabilityRequest> sourceRequests{
             {local->declaration.id, {body.entry, 0, false, true}}};
-        const auto source = gti_test::queryDebugAvailability(
+        const auto source = lang::queryMirDebugAvailability(
             frontend.mir, address, sourceRequests);
         expect(source.verification.valid() &&
                    source.requested.front().readability ==
@@ -1133,7 +1126,8 @@ int main() { Receiver value{}; return packed(value.read(), 9, 11) - 4; }
       } else {
         target.body.kind = lang::MirBodyKind::Module;
       }
-      const auto rejected = gti_test::queryPlaces(forged, address, requests);
+      const auto rejected = lang::mir_detail::verifyMirBodyWithPlaceQueries(
+          forged, address, requests);
       expect(!rejected.verification.valid() && rejected.requiredStops.empty() &&
                  rejected.requested.front().readability == State::Unknown,
              "forged formal/receiver identities cannot publish entry "
@@ -1824,7 +1818,7 @@ int main() { Receiver owner{}; return owner.read(); }
              "fragment retains its exact typed field and existing load value");
       const std::vector<lang::MirDebugAvailabilityRequest> request{
           {fragment.local, fragment.begin}};
-      const auto observed = gti_test::queryDebugAvailability(
+      const auto observed = lang::queryMirDebugAvailability(
           built.program->mir(), body.identity.address, request);
       expect(observed.verification.valid() &&
                  observed.requested.front().readability ==
@@ -1987,7 +1981,8 @@ int main() { return first(7, Owner(), Owner()) == 7 ? 0 : 1; }
       using Query = lang::mir_detail::MirExistingPlaceQuery;
       using State = lang::mir_detail::MirDebugReadability;
       const std::vector<Query> entry{{place.id, {body.entry, 0, false, true}}};
-      const auto initial = gti_test::queryPlaces(frontend.mir, address, entry);
+      const auto initial = lang::mir_detail::verifyMirBodyWithPlaceQueries(
+          frontend.mir, address, entry);
       expect(initial.verification.valid() &&
                  initial.requested.front().readability ==
                      State::DefinitelyReadable,
@@ -2002,7 +1997,9 @@ int main() { return first(7, Owner(), Owner()) == 7 ? 0 : 1; }
         auto *changed = const_cast<lang::MirFunctionInstance *>(
             forged.findFunctionInstance(function.id));
         changed->body.dropObligations.at(drop.id - 1).initiallyActive = false;
-        const auto unavailable = gti_test::queryPlaces(forged, address, entry);
+        const auto unavailable =
+            lang::mir_detail::verifyMirBodyWithPlaceQueries(forged, address,
+                                                            entry);
         expect(!unavailable.verification.valid() ||
                    unavailable.requested.front().readability !=
                        State::DefinitelyReadable,
@@ -2024,7 +2021,8 @@ int main() { return first(7, Owner(), Owner()) == 7 ? 0 : 1; }
             const std::vector<Query> after{
                 {place.id, {block.id, instruction.id, true}}};
             const auto unavailable =
-                gti_test::queryPlaces(frontend.mir, address, after);
+                lang::mir_detail::verifyMirBodyWithPlaceQueries(frontend.mir,
+                                                                address, after);
             expect(unavailable.verification.valid() &&
                        unavailable.requested.front().readability ==
                            State::Unavailable,
@@ -2310,7 +2308,7 @@ int main() { return probe(3); }
              "source ranges are nonempty and block-local");
       requests.push_back({range.local, range.begin});
     }
-    const auto observed = gti_test::queryDebugAvailability(
+    const auto observed = lang::queryMirDebugAvailability(
         built.program->mir(), body.identity.address, requests);
     expect(
         observed.verification.valid() &&
@@ -2835,7 +2833,7 @@ int main() {
         break;
       }
       }
-      const auto verification = gti_test::verifyMir(forged);
+      const auto verification = lang::verifyMirProgram(forged);
       expect(!verification.valid() &&
                  std::any_of(
                      verification.errors.begin(), verification.errors.end(),
@@ -3508,8 +3506,7 @@ int main() {
   testSourceDebugRecordOwnership();
   testSemanticSourceDebugProducers();
   testInitializerSourceDebugProducers();
-  testFrontendSourceDebugProfile(false);
-  testFrontendSourceDebugProfile(true);
+  testFrontendSourceDebugProfile();
   testMirSourceDebugTransport();
   testDebugPlaceAvailability();
   testDebugLifetimeAndBorrowAvailability();

@@ -14,7 +14,6 @@ using namespace lang;
 
 GTI_UNIT_TEST(union_member_borrow_forgery) {
   // `region_check_forged_union_members` asks the native check the same.
-  gti_unit::useEarlierBorrowCheck("the loan walk of the body verifier");
   const auto source = std::filesystem::current_path() / "union-members.gti";
   const auto frontend = Frontend().analyze(source, R"gti(
 union Number {
@@ -136,12 +135,8 @@ int main() {
     throw std::runtime_error("the fixture keeps other unions");
   if (frontend.mir.unionMembers() != members)
     return 1;
-  // Both programs have to come from the same rules. What the native check
-  // found about each body is added after the lowering.
-  auto fresh = frontend.mir.requiresNativeBorrowProof()
-                   ? MirNativeVerificationTestAccess::lower(
-                         frontend.hir, frontend.failureMetadata)
-                   : MirLowerer().lower(frontend.hir, frontend.failureMetadata);
+  // What the lifetime check found about each body is added after the lowering.
+  auto fresh = MirLowerer().lower(frontend.hir, frontend.failureMetadata);
   for (const auto body : enumerateMirBodyAddresses(frontend.mir))
     if (const auto *relations = frontend.mir.regionRelations(body))
       fresh.program.recordRegionRelations(body, *relations);

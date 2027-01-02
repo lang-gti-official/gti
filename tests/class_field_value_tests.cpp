@@ -68,7 +68,7 @@ int main() {
                   if (mutation == 1 && candidate.id == stage->id)
                     candidate.lifecycle.clear();
                 }
-              expect(!gti_test::verifyMir(malformed).valid(),
+              expect(!lang::verifyMirProgram(malformed).valid(),
                      "default construction staging rejects wrong construction "
                      "kind or missing activation");
             }
@@ -171,7 +171,7 @@ int main() {
                 nested.functionTarget = 999999; // not a generated default
               }
             }
-          expect(changedProducer && !gti_test::verifyMir(malformed).valid(),
+          expect(changedProducer && !lang::verifyMirProgram(malformed).valid(),
                  "nested default proof rejects cycles and unresolved source "
                  "calls");
         }

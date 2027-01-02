@@ -2044,7 +2044,7 @@ int use() {
   const lang::FrontendResult copyAssignment = lang::Frontend().analyze(
       "stored-carrier-copy-assignment.gti", copyAssignmentSource);
   expect(copyAssignment.canGenerateCode() &&
-             gti_test::verifyMir(copyAssignment.mir).valid(),
+             lang::verifyMirProgram(copyAssignment.mir).valid(),
          "whole-record shared replacement releases the previous owner and "
          "retains the replacement's referent");
   auto referenceCallSource =
@@ -2057,7 +2057,7 @@ int use() {
   const auto referenceCall = lang::Frontend().analyze(
       "stored-carrier-replaced-reference-argument.gti", referenceCallSource);
   expect(referenceCall.canGenerateCode() &&
-             gti_test::verifyMir(referenceCall.mir).valid(),
+             lang::verifyMirProgram(referenceCall.mir).valid(),
          "passing a replaced record's referent to a helper uses its current "
          "owner rather than retaining the previous value's dependency");
   auto referenceReturnSource = referenceCallSource;
@@ -2066,15 +2066,11 @@ int use() {
   const auto referenceReturn = lang::Frontend().analyze(
       "stored-carrier-replaced-reference-return.gti", referenceReturnSource);
   expect(referenceReturn.canGenerateCode() &&
-             gti_test::verifyMir(referenceReturn.mir).valid(),
+             lang::verifyMirProgram(referenceReturn.mir).valid(),
          "a reference-returning helper preserves the current field referent");
-  // The forgery damages a loan's source, which only the earlier checker reads.
-  const auto records =
-      gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
-        return lang::Frontend(options).analyze(
-            "stored-carrier-replaced-reference-return.gti",
-            referenceReturnSource);
-      });
+  // The forgery damages a loan's source.
+  const auto records = lang::Frontend().analyze(
+      "stored-carrier-replaced-reference-return.gti", referenceReturnSource);
   if (records.canGenerateCode()) {
     auto forged = records.mir;
     bool changed = false;
@@ -2104,7 +2100,7 @@ int use() {
           }
         }
     }
-    const auto verification = gti_test::verifyMir(forged);
+    const auto verification = lang::verifyMirProgram(forged);
     expect(
         changed &&
             std::any_of(
@@ -2153,7 +2149,7 @@ int main() {
 }
 )gti",
         {root / "stdlib/prelude.gti"}, {}, {root / "stdlib"});
-    expect(mixed.canGenerateCode() && gti_test::verifyMir(mixed.mir).valid(),
+    expect(mixed.canGenerateCode() && lang::verifyMirProgram(mixed.mir).valid(),
            "reference pack lanes preserve text and user-record contents like "
            "ordinary reference formals");
     if (mixed.canGenerateCode()) {
@@ -2181,7 +2177,7 @@ int main() {
         if (changed)
           break;
       }
-      expect(changed && !gti_test::verifyMir(forged).valid(),
+      expect(changed && !lang::verifyMirProgram(forged).valid(),
              "a text reference pack lane cannot lose its independently "
              "verified external-content dependency");
       auto wrongLane = mixed.mir;
@@ -2213,7 +2209,7 @@ int main() {
         if (switched)
           break;
       }
-      expect(switched && !gti_test::verifyMir(wrongLane).valid(),
+      expect(switched && !lang::verifyMirProgram(wrongLane).valid(),
              "distinct text reference lanes cannot exchange their content "
              "authorities even when their types match");
     }

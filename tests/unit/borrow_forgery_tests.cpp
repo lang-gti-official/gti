@@ -160,7 +160,7 @@ analyzeEmissionFixture(std::string_view source,
                 << diagnostic.message << '\n';
     }
   } else {
-    expect(gti_test::verifyMir(frontend.mir).valid(),
+    expect(lang::verifyMirProgram(frontend.mir).valid(),
            "an emission fixture should produce verified MIR");
   }
   return frontend;
@@ -572,7 +572,8 @@ bool checkedTemporaryObserver(const lang::FrontendResult &frontend,
 bool nativeBackendEmits(
     const lang::FrontendResult &frontend,
     lang::OptimizationLevel level = lang::OptimizationLevel::O0) {
-  if (!frontend.canGenerateCode() || !gti_test::verifyMir(frontend.mir).valid())
+  if (!frontend.canGenerateCode() ||
+      !lang::verifyMirProgram(frontend.mir).valid())
     return false;
   std::string error;
   if (gti_test::llvmEmits(frontend, level, lang::TargetInfo::host(), &error))
@@ -1109,7 +1110,7 @@ int main() {
   const lang::FrontendResult valid =
       lang::Frontend().analyze("exclusive-source-loans.gti", source);
   expect(valid.canGenerateCode() && valid.mir.valid() &&
-             gti_test::verifyMir(valid.mir).valid(),
+             lang::verifyMirProgram(valid.mir).valid(),
          "exclusive-source fixture should verify");
   const auto resultLoan = [&](const std::string &name)
       -> std::pair<lang::HirFunctionInstanceId, const lang::MirLoan *> {
@@ -1151,7 +1152,7 @@ int main() {
     auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
         changed.functionInstances());
     functions.at(function - 1).body.loans.at(loan - 1).exclusiveSource = flag;
-    return gti_test::verifyMir(changed).valid();
+    return lang::verifyMirProgram(changed).valid();
   };
   if (exclusiveLoan != nullptr)
     expect(!forged(exclusiveFunction, exclusiveLoan->id, false),
@@ -1564,7 +1565,7 @@ int main() { return 0; }
         if (end != block.instructions.end())
           std::rotate(end, end + 1, block.instructions.end());
       }
-      const auto checked = gti_test::verifyMir(rooted);
+      const auto checked = lang::verifyMirProgram(rooted);
       expect(std::any_of(checked.errors.begin(), checked.errors.end(),
                          [&](const auto &error) {
                            return error.borrow.loan == loan.id &&
@@ -1776,7 +1777,7 @@ int main() {
 }
 )");
   expect(mutationThenResult.canGenerateCode() &&
-             gti_test::verifyMir(mutationThenResult.mir).valid(),
+             lang::verifyMirProgram(mutationThenResult.mir).valid(),
          "a completed earlier mutation may precede an overlapping borrow "
          "through the ordinary verified ordered-call schedule");
   bool provedBorrowOrder = false;
@@ -1868,7 +1869,7 @@ int main() {
       }
     }
     reorderedInputRejected = lang::rebuildMirValueUses(body) &&
-                             !gti_test::verifyMir(reordered).valid();
+                             !lang::verifyMirProgram(reordered).valid();
   }
   expect(provedBorrowOrder && reorderedInputRejected,
          "MIR must create the lookup loan only after mutation completes, and "
@@ -1898,7 +1899,7 @@ int main() {
 }
 )");
   expect(borrowedCarrierInput.canGenerateCode() &&
-             gti_test::verifyMir(borrowedCarrierInput.mir).valid(),
+             lang::verifyMirProgram(borrowedCarrierInput.mir).valid(),
          "ordinary calls should share the exact borrowed-carrier input "
          "contract with constructors");
   const auto rejectsCarrierMutation = [&](bool eraseProducerLoan) {
@@ -1924,13 +1925,13 @@ int main() {
           }
           if (!eraseProducerLoan) {
             stage.lifecycle.clear();
-            return !gti_test::verifyMir(invalid).valid();
+            return !lang::verifyMirProgram(invalid).valid();
           }
           for (auto &producerBlock : body.blocks) {
             for (auto &producer : producerBlock.instructions) {
               if (producer.id == source->definition && producer.loan) {
                 producer.loan.reset();
-                return !gti_test::verifyMir(invalid).valid();
+                return !lang::verifyMirProgram(invalid).valid();
               }
             }
           }
@@ -2395,7 +2396,8 @@ int main() { return 0; }
       for (const auto &diagnostic : result.diagnostics)
         std::cerr << "Unexpected returned-reborrow diagnostic: "
                   << diagnostic.message << '\n';
-    return result.canGenerateCode() && gti_test::verifyMir(result.mir).valid();
+    return result.canGenerateCode() &&
+           lang::verifyMirProgram(result.mir).valid();
   };
   expect(
       accepts(R"(
@@ -2523,7 +2525,7 @@ int main() {
 }
 )");
   expect(returnedChains.canGenerateCode() &&
-             gti_test::verifyMir(returnedChains.mir).valid(),
+             lang::verifyMirProgram(returnedChains.mir).valid(),
          "generic, projected, and accessor-result reborrow chains should "
          "preserve an incoming reference's owner through verified MIR");
   bool checkedPublication = false;
@@ -2551,7 +2553,7 @@ int main() {
                           ->body;
         body->loans[child->id - 1].parent = 0;
         expect(hasMirVerificationError(
-                   gti_test::verifyMir(missingParent),
+                   lang::verifyMirProgram(missingParent),
                    "borrow instruction does not match the loan's parent"),
                "a returned reborrow cannot lose its accessor-result parent");
         auto missingRetirement = returnedChains.mir;
@@ -2565,7 +2567,7 @@ int main() {
                    candidate.loan == child->id;
           });
         expect(hasMirVerificationError(
-                   gti_test::verifyMir(missingRetirement),
+                   lang::verifyMirProgram(missingRetirement),
                    "borrow instruction does not match the loan's parent"),
                "return publication must retire the exact body-local child");
       }
@@ -2599,7 +2601,7 @@ int main() {
 )",
       {standardLibraryPrelude()}, {}, {standardLibraryRoot()});
   expect(recursiveReference.canGenerateCode() &&
-             gti_test::verifyMir(recursiveReference.mir).valid(),
+             lang::verifyMirProgram(recursiveReference.mir).valid(),
          "recursive accessor results should retain one exact parameter "
          "authority through every call-result parent");
   bool checkedRecursiveChain = false;
@@ -2618,7 +2620,7 @@ int main() {
                               brokenParent.findFunctionInstance(function.id))
                               ->body;
       parentBody->loans[child.id - 1].parent = 0;
-      expect(!gti_test::verifyMir(brokenParent).valid(),
+      expect(!lang::verifyMirProgram(brokenParent).valid(),
              "recursive return publication must reject a missing "
              "intermediate call-result parent");
 
@@ -2628,7 +2630,7 @@ int main() {
                brokenDependency.findFunctionInstance(function.id))
                ->body;
       dependencyBody->loans[parent->id - 1].storedDependency = 0;
-      expect(!gti_test::verifyMir(brokenDependency).valid(),
+      expect(!lang::verifyMirProgram(brokenDependency).valid(),
              "recursive return publication must reject an intermediate "
              "call result with different owner authority");
 
@@ -2638,7 +2640,7 @@ int main() {
                               ->body;
       accessBody->loans[parent->id - 1].access = lang::AccessMode::ReadOnly;
       accessBody->loans[child.id - 1].access = lang::AccessMode::Mutable;
-      expect(!gti_test::verifyMir(weakenedAccess).valid(),
+      expect(!lang::verifyMirProgram(weakenedAccess).valid(),
              "recursive return publication must reject an access increase "
              "across an intermediate call result");
       break;
@@ -2797,7 +2799,7 @@ int main() {
   const lang::FrontendResult valid =
       lang::Frontend().analyze("global-borrow-returns.gti", source);
   const lang::MirVerificationResult validMirVerification =
-      gti_test::verifyMir(valid.mir);
+      lang::verifyMirProgram(valid.mir);
   if (!valid.canGenerateCode()) {
     for (const lang::Diagnostic &diagnostic : valid.diagnostics) {
       std::cerr << "Unexpected global-borrow-return diagnostic: "
@@ -2878,7 +2880,7 @@ int main() {
     lang::MirFunctionInstance &forgedGet = functions.at(getHir->id - 1);
     ++forgedGet.returnBorrowPlace->root;
     const lang::MirVerificationResult forgedResult =
-        gti_test::verifyMir(forged);
+        lang::verifyMirProgram(forged);
     expect(!forgedResult.valid() &&
                std::any_of(forgedResult.errors.begin(),
                            forgedResult.errors.end(),
@@ -3153,7 +3155,7 @@ int main() {
         place->access = lang::AccessMode::ReadOnly;
       }
     }
-    expect(!gti_test::verifyMir(malformed).valid(),
+    expect(!lang::verifyMirProgram(malformed).valid(),
            "MIR should reject a read-only, value-producing, or immutable "
            "unique-owner swap");
   }
@@ -3753,7 +3755,7 @@ int main() {
         }
       }
       expect(
-          changed && !gti_test::verifyMir(forged).valid(),
+          changed && !lang::verifyMirProgram(forged).valid(),
           "MIR must independently reject forged consuming receiver authority");
     }
   }
@@ -3889,7 +3891,7 @@ int main() {
 }
 )");
   expect(frontend.canGenerateCode() &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "captures of fresh values should verify");
   lang::MirProgram forged = frontend.mir;
   bool changed = false;
@@ -3902,7 +3904,7 @@ int main() {
           instruction.operands[1] = instruction.operands[0];
           changed = true;
         }
-  expect(changed && !gti_test::verifyMir(forged).valid(),
+  expect(changed && !lang::verifyMirProgram(forged).valid(),
          "MIR should reject two captures that own one value");
 }
 
@@ -3950,7 +3952,7 @@ int main() {
   }
   expect(foundCapturedCall,
          "calls through captured lambda values should resolve in typed HIR");
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "MIR should verify concrete closure capture signatures without "
          "reconstructing closure-environment initialization");
 
@@ -3961,7 +3963,7 @@ int main() {
     wrongSizeLambdas.front().captureRequiresActiveCleanup.push_back(false);
   }
   const lang::MirVerificationResult wrongLambdaCaptureSizeResult =
-      gti_test::verifyMir(wrongLambdaCaptureSize);
+      lang::verifyMirProgram(wrongLambdaCaptureSize);
   expect(!wrongLambdaCaptureSizeResult.valid() &&
              std::any_of(wrongLambdaCaptureSizeResult.errors.begin(),
                          wrongLambdaCaptureSizeResult.errors.end(),
@@ -3980,7 +3982,7 @@ int main() {
     wrongDeclarationLambdas.front().declaration = 0;
   }
   const lang::MirVerificationResult wrongLambdaDeclarationResult =
-      gti_test::verifyMir(wrongLambdaDeclaration);
+      lang::verifyMirProgram(wrongLambdaDeclaration);
   expect(!wrongLambdaDeclarationResult.valid(),
          "MIR verification should reject a forged zero lambda declaration "
          "identity");
@@ -3992,7 +3994,7 @@ int main() {
     wrongTypeLambdas.front().type = lang::SemanticType::Int32;
   }
   const lang::MirVerificationResult wrongLambdaTypeResult =
-      gti_test::verifyMir(wrongLambdaType);
+      lang::verifyMirProgram(wrongLambdaType);
   expect(!wrongTypeLambdas.empty() && !wrongLambdaTypeResult.valid() &&
              std::any_of(wrongLambdaTypeResult.errors.begin(),
                          wrongLambdaTypeResult.errors.end(),
@@ -4012,7 +4014,7 @@ int main() {
         !wrongFlagLambdas.front().captureRequiresActiveCleanup.front();
   }
   const lang::MirVerificationResult wrongLambdaCaptureFlagResult =
-      gti_test::verifyMir(wrongLambdaCaptureFlag);
+      lang::verifyMirProgram(wrongLambdaCaptureFlag);
   expect(!wrongLambdaCaptureFlagResult.valid(),
          "MIR verification should reject a forged lambda capture cleanup "
          "fact");
@@ -4035,7 +4037,7 @@ int main() {
     }
   }
   const lang::MirVerificationResult wrongLambdaDropInstanceResult =
-      gti_test::verifyMir(wrongLambdaDropInstance);
+      lang::verifyMirProgram(wrongLambdaDropInstance);
   expect(!changedLambdaDropInstance || !wrongLambdaDropInstanceResult.valid(),
          "MIR verification should bind lambda cleanup to its exact concrete "
          "HIR instance");
@@ -4111,7 +4113,7 @@ int main() {
   }
   expect(foundSigned && foundUnsigned,
          "HIR should substitute lambda signatures per generic instance");
-  expect(gti_test::verifyMir(generic.mir).valid(),
+  expect(lang::verifyMirProgram(generic.mir).valid(),
          "generic closure producers should retain their exact concrete "
          "capture signature in verified MIR");
 
@@ -4149,7 +4151,7 @@ int main() {
     }
   }
   expect(changedConcreteClosure &&
-             !gti_test::verifyMir(wrongConcreteClosure).valid(),
+             !lang::verifyMirProgram(wrongConcreteClosure).valid(),
          "MIR verification should reject a closure producer retargeted to a "
          "generic lambda with an incompatible capture projection");
 
@@ -4191,7 +4193,7 @@ int main() {
   expect(nestedGeneric.canGenerateCode() &&
              nestedGeneric.hir.lambdaInstances().size() == 4 &&
              foundNestedClosureCapture &&
-             gti_test::verifyMir(nestedGeneric.mir).valid(),
+             lang::verifyMirProgram(nestedGeneric.mir).valid(),
          "nested generic closure producers should retain and verify the "
          "capture signature of each concrete lambda instance");
 
@@ -4207,7 +4209,7 @@ int main() {
 )");
   expect(nestedValueCapture.canGenerateCode() &&
              nestedValueCapture.hir.lambdaInstances().size() == 2 &&
-             gti_test::verifyMir(nestedValueCapture.mir).valid(),
+             lang::verifyMirProgram(nestedValueCapture.mir).valid(),
          "a nested lambda should be able to copy an immutable value capture "
          "from its enclosing lambda environment");
 
@@ -4461,7 +4463,7 @@ int main() {
           moveMirLambda->captureModes ==
               closureInstruction->closureCaptureModes &&
           moveMirLambda->captureSymbols.size() == 2 && exactCapturePlaces &&
-          gti_test::verifyMir(ownedMoveCapture.mir).valid(),
+          lang::verifyMirProgram(ownedMoveCapture.mir).valid(),
       "MIR should prove each closure field's exact copy/move initializer, "
       "symbol identity, projection, and cleanup-bearing lambda type");
 
@@ -4488,7 +4490,8 @@ int main() {
       break;
     }
   }
-  expect(changedCaptureMode && !gti_test::verifyMir(forgedCaptureMode).valid(),
+  expect(changedCaptureMode &&
+             !lang::verifyMirProgram(forgedCaptureMode).valid(),
          "MIR verification should reject a forged closure capture mode");
 
   lang::MirProgram invalidCaptureMode = ownedMoveCapture.mir;
@@ -4514,7 +4517,7 @@ int main() {
     }
   }
   expect(changedInvalidCaptureMode &&
-             !gti_test::verifyMir(invalidCaptureMode).valid(),
+             !lang::verifyMirProgram(invalidCaptureMode).valid(),
          "MIR verification should reject an invalid capture mode even when "
          "closure construction and instance metadata agree");
 
@@ -4553,7 +4556,8 @@ int main() {
       break;
     }
   }
-  expect(changedCaptureMove && !gti_test::verifyMir(missingCaptureMove).valid(),
+  expect(changedCaptureMove &&
+             !lang::verifyMirProgram(missingCaptureMove).valid(),
          "MIR verification should reject an owned capture whose ordinary "
          "move-state proof was removed");
 
@@ -4591,7 +4595,7 @@ int main() {
     break;
   }
   expect(changedCaptureAlias &&
-             !gti_test::verifyMir(aliasedCaptureMove).valid(),
+             !lang::verifyMirProgram(aliasedCaptureMove).valid(),
          "MIR verification should reject a second value-root path to an "
          "owned capture's moved initializer");
 
@@ -4610,7 +4614,7 @@ int main() {
     }
   }
   expect(changedCapturePlace &&
-             !gti_test::verifyMir(forgedCapturePlace).valid(),
+             !lang::verifyMirProgram(forgedCapturePlace).valid(),
          "MIR verification should reject a capture projection retargeted "
          "outside the exact closure environment");
 
@@ -4629,7 +4633,7 @@ int main() {
     }
   }
   expect(removedCapturePlace &&
-             !gti_test::verifyMir(missingCapturePlace).valid(),
+             !lang::verifyMirProgram(missingCapturePlace).valid(),
          "MIR verification should reject an environment field whose exact "
          "capture projection was erased");
 
@@ -4663,7 +4667,7 @@ int main() { return capture_parameter(Owner()) - 3; }
                      .front()
                      .captures.front()
                      .mode == lang::LambdaCaptureMode::Move &&
-             gti_test::verifyMir(parameterMoveCapture.mir).valid(),
+             lang::verifyMirProgram(parameterMoveCapture.mir).valid(),
          "a by-value parameter should be an exact owned move-capture source");
 
   const lang::FrontendResult invalidOwnedMoveCapture = lang::Frontend().analyze(
@@ -4776,7 +4780,7 @@ int main() {
     for (const auto &diagnostic : frontend.diagnostics)
       std::cerr << diagnostic.message << '\n';
   expect(frontend.canGenerateCode() && frontend.mirValid &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "implicit/defaulted passive and cleanup-owning temporary arguments "
          "use the ordinary generated-default producer");
   if (!frontend.canGenerateCode())
@@ -4846,7 +4850,8 @@ int main() {
           changedStandalone = true;
         }
   }
-  expect(changedStandalone && !gti_test::verifyMir(invalidStandalone).valid(),
+  expect(changedStandalone &&
+             !lang::verifyMirProgram(invalidStandalone).valid(),
          "standalone generated results cannot become unexplained calls");
 
   auto invalidFactory = frontend.mir;
@@ -4863,7 +4868,7 @@ int main() {
           changedFactory = true;
           break;
         }
-  expect(changedFactory && !gti_test::verifyMir(invalidFactory).valid(),
+  expect(changedFactory && !lang::verifyMirProgram(invalidFactory).valid(),
          "a factory call cannot become construction by losing its target");
   expect(nativeBackendEmits(frontend),
          "generated temporary arguments use the verified native lifetime path");
@@ -4891,7 +4896,7 @@ int main() {
         auto *producer =
             const_cast<lang::MirInstruction *>(materialization.producer);
         mutation(program, function->body, input, *producer);
-        return !gti_test::verifyMir(program).valid();
+        return !lang::verifyMirProgram(program).valid();
       }
     return false;
   };
@@ -4966,7 +4971,7 @@ int main() {
 }
 )gti");
   expect(unionFrontend.canGenerateCode() && unionFrontend.mirValid &&
-             gti_test::verifyMir(unionFrontend.mir).valid(),
+             lang::verifyMirProgram(unionFrontend.mir).valid(),
          "exact first-field union construction remains distinct from an "
          "empty generated default");
   if (!unionFrontend.canGenerateCode())
@@ -4982,7 +4987,7 @@ int main() {
               construct.constructorTarget || construct.operands.size() != 1)
             continue;
           mutation(program, construct);
-          return !gti_test::verifyMir(program).valid();
+          return !lang::verifyMirProgram(program).valid();
         }
     }
     return false;
@@ -5085,7 +5090,7 @@ int main() {
   expect(frontend.canGenerateCode() &&
              lang::verifyHirProgramPlans(frontend.semantics, frontend.hir)
                  .valid() &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "generic function, class, constructor and nested lambda construction "
          "select exact specialized owners");
   if (!frontend.canGenerateCode())
@@ -5229,7 +5234,7 @@ int main() {
     }
   }
   expect(frontend.canGenerateCode() && frontend.mirValid &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "direct construction, GTI-call, grouping, nested, multiple, and "
          "concrete-generic temporary arguments should lower to verified MIR");
   if (!frontend.canGenerateCode()) {
@@ -5411,7 +5416,7 @@ int main() {
       ++stage->callInputIndex;
     }
   }
-  expect(!gti_test::verifyMir(wrongIndex).valid(),
+  expect(!lang::verifyMirProgram(wrongIndex).valid(),
          "the verifier should reject a forged temporary argument index");
 
   lang::MirProgram wrongPlace = frontend.mir;
@@ -5424,7 +5429,7 @@ int main() {
           lang::AccessMode::ReadOnly;
     }
   }
-  expect(!gti_test::verifyMir(wrongPlace).valid(),
+  expect(!lang::verifyMirProgram(wrongPlace).valid(),
          "the verifier should reject a temporary argument loan over a "
          "non-materializable place");
 
@@ -5437,7 +5442,7 @@ int main() {
       loans[*stage->loan - 1].access = lang::AccessMode::Mutable;
     }
   }
-  expect(!gti_test::verifyMir(wrongLoan).valid(),
+  expect(!lang::verifyMirProgram(wrongLoan).valid(),
          "the verifier should reject a mutable or mismatched call-argument "
          "loan");
 
@@ -5447,7 +5452,7 @@ int main() {
       stage->hirValue = 0;
     }
   }
-  expect(!gti_test::verifyMir(wrongProducer).valid(),
+  expect(!lang::verifyMirProgram(wrongProducer).valid(),
          "the verifier should reject a temporary argument detached from its "
          "exact producer identity");
 
@@ -5467,7 +5472,7 @@ int main() {
       }
     }
   }
-  expect(!gti_test::verifyMir(missingFullExpression).valid(),
+  expect(!lang::verifyMirProgram(missingFullExpression).valid(),
          "the verifier should reject a temporary argument without its exact "
          "full-expression drop identity");
 
@@ -5494,7 +5499,7 @@ int main() {
       }
     }
   }
-  expect(!gti_test::verifyMir(missingEnd).valid(),
+  expect(!lang::verifyMirProgram(missingEnd).valid(),
          "the verifier should reject a missing immediate temporary argument "
          "loan ending");
 
@@ -5541,7 +5546,7 @@ int main() {
 )",
                prelude);
   expect(explicitMove.canGenerateCode() &&
-             gti_test::verifyMir(explicitMove.mir).valid(),
+             lang::verifyMirProgram(explicitMove.mir).valid(),
          "an explicitly moved local should bind a read-only parameter as a "
          "call-scoped temporary");
   const lang::FrontendResult explicitMutableMove =
@@ -5570,7 +5575,7 @@ int main() {
 }
 )");
   expect(compound.canGenerateCode() &&
-             gti_test::verifyMir(compound.mir).valid(),
+             lang::verifyMirProgram(compound.mir).valid(),
          "a conditional class producer should bind an exact call-scoped "
          "read-only argument");
 
@@ -5589,7 +5594,7 @@ int main() {
 }
 )");
   expect(borrowedState.canGenerateCode() &&
-             gti_test::verifyMir(borrowedState.mir).valid() &&
+             lang::verifyMirProgram(borrowedState.mir).valid() &&
              checkedTemporaryObserver(borrowedState, "inspect", true),
          "a fresh carrier with a proved stable dependency now supplies a "
          "nonescaping readonly argument");
@@ -5911,7 +5916,7 @@ int main() {
             << "non-relay mutation changed the declared initializer shape\n";
         return false;
       }
-      const auto programProof = gti_test::verifyMir(changed);
+      const auto programProof = lang::verifyMirProgram(changed);
       if (std::none_of(
               programProof.errors.begin(), programProof.errors.end(),
               [&](const auto &error) {
@@ -6073,7 +6078,7 @@ int main() {
                                  .hirValue = instruction.hirValue,
                                  .loan = input->id});
           }
-          if (gti_test::verifyMir(changed).valid()) {
+          if (lang::verifyMirProgram(changed).valid()) {
             std::cerr << "accepted forged named-restoration return " << mutation
                       << '\n';
             return false;
@@ -6147,7 +6152,7 @@ int main() {
 }
 )gti");
   if (!accepted.canGenerateCode() ||
-      !gti_test::verifyMir(accepted.mir).valid()) {
+      !lang::verifyMirProgram(accepted.mir).valid()) {
     for (const auto &diagnostic : accepted.diagnostics)
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     return false;
@@ -6166,7 +6171,7 @@ int main() {
     auto *target =
         const_cast<lang::MirLambdaInstance *>(changed.findLambda(lambda.id));
     target->captureModes.front() = lang::LambdaCaptureMode::Copy;
-    if (gti_test::verifyMir(changed).valid()) {
+    if (lang::verifyMirProgram(changed).valid()) {
       std::cerr << "accepted forged receiver capture ownership\n";
       return false;
     }
@@ -6334,7 +6339,7 @@ int main() {
   if (!erased.canGenerateCode()) {
     for (const auto &diagnostic : erased.diagnostics)
       std::cerr << diagnostic.message << '\n';
-    const auto verification = gti_test::verifyMir(erased.mir);
+    const auto verification = lang::verifyMirProgram(erased.mir);
     for (const auto &error : verification.errors)
       std::cerr << "verify " << int(error.bodyKind) << ':' << error.owner
                 << " b" << error.block << " i" << error.instruction << ' '
@@ -6424,7 +6429,7 @@ int main() {
             target->body.loans[*selected->loan - 1].storedDependency = 0;
           else
             target->body.loans[*selected->loan - 1].parent = 0;
-          if (gti_test::verifyMir(changed).valid()) {
+          if (lang::verifyMirProgram(changed).valid()) {
             std::cerr << "accepted forged erased reference " << mutation
                       << '\n';
             return 8;
@@ -6473,7 +6478,7 @@ int main() {
                              .kind = lang::MirInstructionKind::EndBorrow,
                              .hirValue = instruction.hirValue,
                              .loan = input->id});
-        if (gti_test::verifyMir(changed).valid()) {
+        if (lang::verifyMirProgram(changed).valid()) {
           std::cerr << "accepted expired call-result alias return\n";
           return 11;
         }
@@ -6512,7 +6517,7 @@ int main() {
           expireLoanBefore(target->body, entry.id,
                            entryBlock->instructions.front().id);
         }
-        if (gti_test::verifyMir(changed).valid()) {
+        if (lang::verifyMirProgram(changed).valid()) {
           std::cerr << "accepted forged opaque pack entry " << mutation << '\n';
           return 12;
         }
@@ -6542,7 +6547,7 @@ int main() {
             if (loan.storedDependency == result->storedDependency)
               loan.storedDependency = mutation == 0 ? 0 : result->id;
         }
-        if (gti_test::verifyMir(changed).valid()) {
+        if (lang::verifyMirProgram(changed).valid()) {
           std::cerr << "accepted forged transformed constructor authority "
                     << mutation << '\n';
           return 13;
@@ -6563,7 +6568,7 @@ int main() {
         for (auto &loan : target->body.loans)
           if (loan.storedDependency == result->storedDependency)
             loan.storedDependency = unrelated->id;
-        if (gti_test::verifyMir(changed).valid()) {
+        if (lang::verifyMirProgram(changed).valid()) {
           std::cerr << "accepted a different valid caller-owned constructor "
                        "dependency\n";
           return 13;
@@ -6606,7 +6611,7 @@ int main() {
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     return 1;
   }
-  if (!gti_test::verifyMir(analyzed.mir).valid())
+  if (!lang::verifyMirProgram(analyzed.mir).valid())
     return 2;
   const auto &lambda = analyzed.mir.lambdaInstances().front();
   for (int mutation = 0; mutation < 3; ++mutation) {
@@ -6619,7 +6624,7 @@ int main() {
       target->capability = lang::CallableInvocationCapability::Mutable;
     else
       target->captureTypes.front().referenceAccess = lang::AccessMode::Mutable;
-    if (gti_test::verifyMir(changed).valid()) {
+    if (lang::verifyMirProgram(changed).valid()) {
       std::cerr << "accepted forged capture representation " << mutation
                 << '\n';
       return 3;
@@ -6652,7 +6657,7 @@ int main() {
                 loan.designatedFields;
           else
             selected->operands.front().kind = lang::MirOperandKind::Copy;
-          if (gti_test::verifyMir(changed).valid()) {
+          if (lang::verifyMirProgram(changed).valid()) {
             std::cerr << "accepted forged closure dependency " << mutation
                       << '\n';
             return 4;
@@ -6694,7 +6699,7 @@ void checkNestedConstructorArguments() {
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     return;
   }
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "nested constructor publications independently verify");
   bool shared = false;
   bool exclusive = false;
@@ -6713,7 +6718,7 @@ void checkNestedConstructorArguments() {
           auto *instance = const_cast<lang::MirFunctionInstance *>(
               forged.findFunctionInstance(function.id));
           mutate(*instructionFor(instance->body, instruction.id));
-          expect(!gti_test::verifyMir(forged).valid(), message);
+          expect(!lang::verifyMirProgram(forged).valid(), message);
         };
         reject(
             [](auto &call) {
@@ -6789,7 +6794,7 @@ int main() {
           auto &parent = instance->body.loans[loan.parent - 1];
           for (auto &dependency : parent.additionalDependencies)
             dependency.access = lang::AccessMode::ReadOnly;
-          expect(!gti_test::verifyMir(changed).valid(),
+          expect(!lang::verifyMirProgram(changed).valid(),
                  "a mutable child cannot obtain authority from shared "
                  "dependencies");
         }
@@ -6869,7 +6874,7 @@ int main() {
                 changedInstruction.borrowFields.clear();
           erasedConstruction = true;
           expect(
-              !gti_test::verifyMir(malformed).valid(),
+              !lang::verifyMirProgram(malformed).valid(),
               "constructor publication cannot omit its borrowed field mapping");
         }
       // The factory's signature contract borrows its whole receiver; an
@@ -6896,7 +6901,7 @@ int main() {
                     lang::AccessMode::ReadOnly;
             }
       }
-      expect(!gti_test::verifyMir(changed).valid(),
+      expect(!lang::verifyMirProgram(changed).valid(),
              "matching caller/callee metadata cannot forge a shared borrow "
              "of a receiver that publishes an exclusive field");
       bool forgedNonCall = false;
@@ -6913,7 +6918,7 @@ int main() {
           instruction.borrowAccess = lang::AccessMode::Mutable;
           forgedNonCall = true;
         }
-      expect(forgedNonCall && !gti_test::verifyMir(malformed).valid(),
+      expect(forgedNonCall && !lang::verifyMirProgram(malformed).valid(),
              "non-call instructions cannot smuggle returned-borrow contracts");
     }
   expect(forgedReturn, "return-contract forgery exercised a mapped factory");
@@ -7014,7 +7019,7 @@ int main() { auto value = borrow_global(true); return occupied(value) ? 0 : 1; }
         dependency.globalRoot = 0;
       } else
         dependency.access = lang::AccessMode::Mutable;
-      expect(!gti_test::verifyMir(malformed).valid(),
+      expect(!lang::verifyMirProgram(malformed).valid(),
              "global summary rejects a lost, substituted or strengthened "
              "static origin " +
                  std::to_string(mutation));
@@ -7066,7 +7071,7 @@ void testWholeInputFieldContract() {
       mutableFunction(lostField, id)
           .body.loans[loan->id - 1]
           .additionalDependencies.clear();
-      expect(!gti_test::verifyMir(lostField).valid(),
+      expect(!lang::verifyMirProgram(lostField).valid(),
              "whole-input result cannot omit its second field dependency");
       for (const auto &owner : function->body.loans) {
         if (owner.id == loan->id || owner.additionalDependencies.size() != 1)
@@ -7076,7 +7081,7 @@ void testWholeInputFieldContract() {
         mutableFunction(lostOwner, id)
             .body.loans[owner.id - 1]
             .additionalDependencies.clear();
-        expect(!gti_test::verifyMir(lostOwner).valid(),
+        expect(!lang::verifyMirProgram(lostOwner).valid(),
                "physical input address cannot hide a missing external owner");
       }
     }
@@ -7148,7 +7153,7 @@ int main() { int owner = 3; return twice(owner) == 6 ? 0 : 1; }
           .borrowDependencies->dependencies.front()
           .source = root->id;
       ++substituted;
-      expect(!gti_test::verifyMir(malformed).valid(),
+      expect(!lang::verifyMirProgram(malformed).valid(),
              "a dependency cannot substitute a structurally different "
              "source");
     }
@@ -7340,9 +7345,6 @@ void testPayloadSummaryForgeries() {
 // A borrow through a raw address lives as long as its witness. The new checker
 // relates the two by itself; without it, only this check of the MIR does.
 GTI_UNIT_TEST(ownership_raw_borrow_keeps_its_witness) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   failures = 0;
   const auto root =
       std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
@@ -7380,7 +7382,7 @@ int main() {
             std::ranges::find(body->loans, result->id, &lang::MirLoan::id);
         const auto parent = std::exchange(loan->parent, 0);
         ++forged;
-        const auto verified = gti_test::verifyMir(frontend.mir);
+        const auto verified = lang::verifyMirProgram(frontend.mir);
         expect(std::ranges::any_of(verified.errors,
                                    [](const auto &error) {
                                      return error.message.contains(
@@ -7391,7 +7393,7 @@ int main() {
       }
   }
   expect(forged != 0, "the fixture should borrow through a raw address");
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "the restored program should be valid");
   return failures;
 }
@@ -7417,17 +7419,11 @@ GTI_UNIT_TEST(ownership_consuming_methods_and_value_operators) {
 }
 
 GTI_UNIT_TEST(ownership_global_borrow_returns) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   ownership::testGlobalBorrowReturns();
   return ::failures == 0 ? 0 : 1;
 }
 
 GTI_UNIT_TEST(ownership_exclusive_reborrow_loan_graph) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   ownership::testExclusiveReborrowLoanGraph();
   return ::failures == 0 ? 0 : 1;
 }
@@ -7463,25 +7459,17 @@ GTI_UNIT_TEST(ownership_restricted_member_operators) {
 }
 
 GTI_UNIT_TEST(borrowing_callbacks_mir_contracts) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   char name[] = "gti_unit_tests";
   char *arguments[] = {name, nullptr};
   return borrowing_callbacks::runAll(1, arguments);
 }
 
 GTI_UNIT_TEST(borrowing_composition_check_nested_constructor_arguments) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   borrowing_composition::checkNestedConstructorArguments();
   return ::failures == 0 ? 0 : 1;
 }
 
 GTI_UNIT_TEST(borrowing_composition_check_mixed_return_origins) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
   borrowing_composition::checkMixedReturnOrigins();
   return ::failures == 0 ? 0 : 1;
 }
@@ -7492,23 +7480,16 @@ GTI_UNIT_TEST(borrowing_composition_check_projected_mixed_reborrows) {
 }
 
 GTI_UNIT_TEST(complete_borrow_global_origin_contract) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   complete_borrow::testGlobalOriginContract();
   return complete_borrow::failures == 0 ? 0 : 1;
 }
 
 GTI_UNIT_TEST(complete_borrow_whole_input_field_contract) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
   complete_borrow::testWholeInputFieldContract();
   return complete_borrow::failures == 0 ? 0 : 1;
 }
 
 GTI_UNIT_TEST(complete_borrow_dependency_source_identity) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
   complete_borrow::testDependencySourceIdentity();
   return complete_borrow::failures == 0 ? 0 : 1;
 }

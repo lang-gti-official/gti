@@ -51,7 +51,6 @@ Answer analyze(const std::string &imported, const std::string &open,
   FrontendWorkMetrics own;
   FrontendWorkMetrics &work = setup.metrics ? *setup.metrics : own;
   FrontendOptions options;
-  options.borrowCheck.enforce = true;
   options.trustedBodies = TrustedBodyAnalysis::Reachable;
   options.stopAfter = FrontendPhase::Mir;
   options.workMetrics = &work;

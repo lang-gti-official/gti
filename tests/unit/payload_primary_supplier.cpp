@@ -5,9 +5,6 @@
 #include <algorithm>
 #include <iostream>
 GTI_UNIT_TEST(payload_primary_supplier) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   using namespace lang;
   int failures = 0;
   auto require = [&](bool okay, const char *message) {
@@ -25,7 +22,8 @@ enum Choice<lifetime a, lifetime b>{none,some(Pair<a,b> value)};
 Choice<b,a> wrap<lifetime a,lifetime b>(int&<a>x,int&<b>y){return Choice<b,a>::some(Pair<b,a>(y,x));}
 int main(){int x=2;int y=40;auto result=wrap(x,y);switch(result){case Choice::none:return 1;case Choice::some(auto&pair):return pair.first*10+pair.second-402;}}
 )gti");
-  require(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
+  require(result.canGenerateCode() &&
+              lang::verifyMirProgram(result.mir).valid(),
           "swapped payload suppliers did not verify");
   if (!result.canGenerateCode()) {
     for (const auto &d : result.diagnostics)
@@ -108,7 +106,7 @@ int main(){int x=2;int y=40;auto result=wrap(x,y);switch(result){case Choice::no
     auto *l = const_cast<MirLoan *>(b->findLoan(loan->id));
     auto *v = const_cast<MirValue *>(b->findValue(*call->result));
     mutate(*l, *v);
-    require(!gti_test::verifyMir(copy).valid(), message);
+    require(!lang::verifyMirProgram(copy).valid(), message);
   };
   reject(
       [&](auto &l, auto &v) {

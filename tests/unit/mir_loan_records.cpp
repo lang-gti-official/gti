@@ -29,7 +29,6 @@ int refused(const std::string &name, const std::string &source,
                            .parent_path() /
                        "stdlib";
   FrontendOptions options;
-  options.borrowCheck.enforce = true;
   const auto result = Frontend(options).analyze(
       name + ".gti", source, {(library / "prelude.gti").string()}, {},
       {library.string()});
@@ -39,7 +38,7 @@ int refused(const std::string &name, const std::string &source,
     std::cerr << "FAIL: " << name << ": the program has to be valid\n";
     return 1;
   }
-  if (!gti_test::verifyMir(result.mir).valid()) {
+  if (!lang::verifyMirProgram(result.mir).valid()) {
     std::cerr << "FAIL: " << name << ": its records have to be valid\n";
     return 1;
   }
@@ -55,7 +54,7 @@ int refused(const std::string &name, const std::string &source,
     std::cerr << "FAIL: " << name << ": no loan of the wanted shape\n";
     return 1;
   }
-  const auto verified = gti_test::verifyMir(forged);
+  const auto verified = lang::verifyMirProgram(forged);
   if (std::ranges::any_of(verified.errors, [&](const auto &error) {
         return error.message.contains(reason);
       }))

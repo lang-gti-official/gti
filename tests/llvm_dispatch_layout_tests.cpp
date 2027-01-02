@@ -3680,7 +3680,7 @@ int main() {
         break;
       }
   expect(removed && rebuildMirValueUses(owner.fieldInitializers) &&
-             gti_test::verifyMir(erased).valid(),
+             lang::verifyMirProgram(erased).valid(),
          "erasing a real scalar initializer can resemble an otherwise valid "
          "core placeholder");
   const auto forged = LoweredProgramBuilder().build(

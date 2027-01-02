@@ -27,7 +27,7 @@ int main() { return decode(Wire::high) == uint64_t(18446744073709551615) ? 0 : 1
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     return 1;
   }
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "exact enum extraction produces verified MIR");
   std::string error;
   expect(gti_test::llvmEmits(frontend, lang::OptimizationLevel::O0,
@@ -61,7 +61,7 @@ int main() { return decode(Wire::high) == uint64_t(18446744073709551615) ? 0 : 1
                 invalid.findIntegralEnum(changed->parameterTypes[0].enumId));
             enumeration->underlyingType = lang::SemanticType::Int64;
           }
-          expect(!gti_test::verifyMir(invalid).valid(),
+          expect(!lang::verifyMirProgram(invalid).valid(),
                  "enum extraction rejects malformed exact-type facts");
         }
       }

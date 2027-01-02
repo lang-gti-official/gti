@@ -108,9 +108,6 @@ GTI_UNIT_TEST(region_check_past_refusals) {
 // The analysis of an instance finds some of these errors. With one overlooked
 // the instances still count as lowered, and otherwise it stays an error.
 GTI_UNIT_TEST(region_check_overlooked_in_instance) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   const std::string source =
       "class Field<T> { public: T item; Field(T item) : item(item) {} };\n"
       "int first<lifetime a>(int&<a> x) { Field<int&<a>> f{x}; return 1; }\n"
@@ -293,9 +290,6 @@ verdictsOf(const std::string &source, FrontendResult *analysed = nullptr) {
 // Generic code gets no MIR where nothing instantiates it, and the report says
 // which bodies that leaves without a verdict.
 GTI_UNIT_TEST(region_check_uninstantiated_bodies) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   const std::string source = R"(
 T used<T>(T x) { return x; }
 T unused<T>(T x) { return x; }
@@ -348,9 +342,6 @@ int main() { return used<int>(1) + Box<int>(2).get(); }
 // What only a constant runs is judged like everything else, once for each
 // instance and with what it calls.
 GTI_UNIT_TEST(region_check_constant_instances) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   // The use comes in a branch that the evaluation does not take: today's
   // evaluator refuses every reference that it meets.
   const std::string wrong = "mut int y = x; int& r = y; y = 5; result = r;";
@@ -503,9 +494,6 @@ GTI_UNIT_TEST(region_check_specialized_constructors) {
 // it: the relation that it needs is published, and the callers meet it or not.
 // It stops the lowering of `lost`, whose statement is then missing.
 GTI_UNIT_TEST(region_check_refused_bodies) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   const std::string source =
       "class Reading<lifetime a> { int&<a> value; public:\n"
       "  Reading(int&<a> value) : value(value) {}\n"
@@ -699,9 +687,6 @@ int main() { mut auto v = std::vector<int>(); v.push_back(1); return v[0]; }
 // Behind an error that is overlooked, the MIR can still be refused. What the
 // check says of such MIR is shown, marked, when both are asked for.
 GTI_UNIT_TEST(region_check_past_refusal_beside_error) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   const char *before = std::getenv("GTI_REGION_CHECK");
   const std::string saved = before ? before : "";
   const auto root = std::filesystem::path(__FILE__)
@@ -749,9 +734,6 @@ GTI_UNIT_TEST(region_check_past_refusal_beside_error) {
 // program that is compiled, the messages and the statistics. The constructors
 // that nothing calls are judged all the same.
 GTI_UNIT_TEST(region_check_in_the_build) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   const char *outer = std::getenv("GTI_REGION_CHECK");
   const std::string saved = outer ? outer : "";
   setenv("GTI_REGION_CHECK", "all", 1);
@@ -845,9 +827,6 @@ int main() {
 // copies of field initializers of the standard library's classes, which no
 // code runs and the library's own check judges.
 GTI_UNIT_TEST(region_check_in_the_build_uncalled) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   const char *outer = std::getenv("GTI_REGION_CHECK");
   const std::string saved = outer ? outer : "";
   setenv("GTI_REGION_CHECK", "all", 1);
@@ -977,9 +956,6 @@ GTI_UNIT_TEST(region_check_proof_identity) {
 // Only the build's own successful check may publish a record. Comparison
 // runs can print evidence, including errors, without leaving a reusable row.
 GTI_UNIT_TEST(region_check_record_admission) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   const char *outer = std::getenv("GTI_REGION_CHECK");
   const std::string saved = outer ? outer : "";
   int failures = 0;
@@ -1083,9 +1059,6 @@ GTI_UNIT_TEST(region_check_record_admission) {
 // One stable body identity must correspond to one accepted judgment. A
 // report that also names an unjudged sibling cannot certify that instance.
 GTI_UNIT_TEST(region_check_record_identity) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   int failures = 0;
   const auto run = [&](const char *what, bool expectRow, const auto &edit) {
     FrontendOptions options;

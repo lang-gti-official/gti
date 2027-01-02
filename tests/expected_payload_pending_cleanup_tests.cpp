@@ -92,7 +92,7 @@ int main() {
       // The result is an ordinary class constructed in the caller's output:
       // MIR verification owns its lifecycle authority, not a result-specific
       // emission route.
-      expect(!gti_test::verifyMir(malformed).valid(),
+      expect(!lang::verifyMirProgram(malformed).valid(),
              "pending payload rejects altered ownership, initial state, or "
              "effectful success chain: " +
                  std::to_string(mutation));

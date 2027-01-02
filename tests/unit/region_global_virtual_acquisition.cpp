@@ -10,9 +10,6 @@
 #include <map>
 
 GTI_UNIT_TEST(region_global_virtual_acquisition) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   using namespace lang;
   using namespace lang::regions;
   std::map<std::string, RegionGlobalEffects> effects;

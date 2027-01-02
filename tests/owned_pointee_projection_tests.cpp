@@ -113,7 +113,7 @@ void checkProjectionMutations(const lang::FrontendResult &frontend,
         break;
       }
       }
-      expect(hasProjectionIssue(gti_test::verifyMir(malformed)),
+      expect(hasProjectionIssue(lang::verifyMirProgram(malformed)),
              "each forged summary/body must fail its independent projection "
              "proof");
     }
@@ -185,7 +185,7 @@ int main() { return 0; }
     changed->ownedPointeeProjection = lang::OwnedPointeeProjection{
         .fields = {owner->declaredFields.front().symbol},
         .borrowIntrinsic = lang::IntrinsicKind::UniqueOwnerBorrowMut};
-    expect(hasProjectionIssue(gti_test::verifyMir(malformed)),
+    expect(hasProjectionIssue(lang::verifyMirProgram(malformed)),
            "an unproven reference accessor cannot forge unique ownership "
            "provenance");
   }

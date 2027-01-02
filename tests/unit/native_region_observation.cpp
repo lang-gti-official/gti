@@ -31,7 +31,6 @@ GTI_UNIT_TEST(native_region_observation) {
   const auto source =
       read("tests/ui/borrow/reports/i1202_kept_bare_name_ok.gti");
   FrontendOptions options;
-  options.borrowCheck.enforce = true;
   const auto analyze = [&](const std::string &code) {
     return Frontend(options).analyze("observed.gti", code,
                                      {library / "prelude.gti"}, {}, {library});

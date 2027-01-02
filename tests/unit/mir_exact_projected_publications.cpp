@@ -9,9 +9,6 @@
 #include <iostream>
 
 GTI_UNIT_TEST(mir_exact_projected_publications) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   using namespace lang;
   const auto library = std::filesystem::path(__FILE__)
                            .parent_path()
@@ -37,7 +34,7 @@ GTI_UNIT_TEST(mir_exact_projected_publications) {
     if (!body)
       return;
     mutate(*body);
-    require(!gti_test::verifyMir(copy).valid(), name);
+    require(!lang::verifyMirProgram(copy).valid(), name);
   };
   const auto accessor = analyze(R"gti(
 // #1456: The list is a local declared before the object.
@@ -62,7 +59,7 @@ int main() {
 )gti");
 
   require(accessor.canGenerateCode() &&
-              gti_test::verifyMir(accessor.mir).valid(),
+              lang::verifyMirProgram(accessor.mir).valid(),
           "accessor-relative field fixture failed");
   if (!accessor.canGenerateCode())
     return failures;
@@ -263,7 +260,7 @@ int main() {
       stale.id = next;
       stale.tombstone = true;
       body->blocks.back().instructions.push_back(stale);
-      require(!gti_test::verifyMir(copy).valid(),
+      require(!lang::verifyMirProgram(copy).valid(),
               "noncanonical stale producer row accepted");
     }
   }
@@ -291,7 +288,7 @@ int main() {
 )gti");
 
   require(returned.canGenerateCode() &&
-              gti_test::verifyMir(returned.mir).valid(),
+              lang::verifyMirProgram(returned.mir).valid(),
           "returned shared field fixture failed");
   if (!returned.canGenerateCode())
     return failures;

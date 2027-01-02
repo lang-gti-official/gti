@@ -357,8 +357,8 @@ int32_t main() {
                lang::MirOperation::Add) == 1,
            "global mutation must block the affected recurrence while keeping "
            "the independent loop counter provable");
-    expect(gti_test::verifyMirRewrites(frontend.mir, optimized.mir,
-                                       optimized.report.transformations)
+    expect(lang::verifyMirOptimizationCoherence(
+               frontend.mir, optimized.mir, optimized.report.transformations)
                .valid(),
            "mutable call invalidation evidence must independently replay");
     if (addition && discharge) {
@@ -367,8 +367,8 @@ int32_t main() {
         for (auto &instruction : block.instructions)
           if (instruction.id == *addition)
             instruction.safetyDischarges.push_back(*discharge);
-      expect(!gti_test::verifyMirRewrites(frontend.mir, forged,
-                                          optimized.report.transformations)
+      expect(!lang::verifyMirOptimizationCoherence(
+                  frontend.mir, forged, optimized.report.transformations)
                   .valid(),
              "replay must reject a fabricated post-mutation safety discharge");
     }
@@ -379,7 +379,7 @@ int32_t main() {
     lang::MirEditor editor(candidate, "forged-mutable-call-proof");
     editor.queueSafetyDischarge({.body = address, .instruction = *addition},
                                 *discharge);
-    const auto edited = gti_test::applyEdits(editor, candidate);
+    const auto edited = editor.apply();
     expect(!edited.valid() && !edited.changed &&
                lang::MirPrinter().print(candidate) == before,
            "the editor must reject stale pre-call scalar facts atomically");
@@ -406,7 +406,7 @@ int32_t main() {
         }
       }
       (void)lang::rebuildMirValueUses(*malformedBody);
-      expect(changed && !gti_test::verifyMir(malformed).valid(),
+      expect(changed && !lang::verifyMirProgram(malformed).valid(),
              "malformed staged-input graphs must fail production MIR "
              "verification");
       const auto analysis = lang::analyzeMirClosedCallSafetyChecks(malformed);
@@ -1038,8 +1038,7 @@ int32_t main() {
         {.body = firstSafetyRecord->body,
          .instruction = firstSafetyRecord->instruction},
         *firstSafetyRecord->safetyDischarge);
-    const lang::MirEditResult cachedEdit =
-        gti_test::applyEdits(cachedEditor, cachedCandidate, cachedAnalyses);
+    const lang::MirEditResult cachedEdit = cachedEditor.apply(cachedAnalyses);
     expect(cachedSafety != nullptr && cachedSafety->converged &&
                cachedEdit.valid() && cachedEdit.changed &&
                cachedEdit.appliedPatches == 1 &&
@@ -1056,12 +1055,14 @@ int32_t main() {
     forged[index].relatedInstructions.push_back(
         std::numeric_limits<lang::MirInstructionId>::max());
     std::sort(forged.begin(), forged.end(), lang::mirTransformRecordLess);
-    expect(!gti_test::verifyMirRewrites(frontend.mir, o2.mir, forged).valid(),
+    expect(!lang::verifyMirOptimizationCoherence(frontend.mir, o2.mir, forged)
+                .valid(),
            "coherence replay should reject forged safety proof evidence");
 
     forged = o2.report.transformations;
     forged.erase(forged.begin() + static_cast<std::ptrdiff_t>(index));
-    expect(!gti_test::verifyMirRewrites(frontend.mir, o2.mir, forged).valid(),
+    expect(!lang::verifyMirOptimizationCoherence(frontend.mir, o2.mir, forged)
+                .valid(),
            "coherence replay should reject optimized metadata without its "
            "exact transformation record");
   }
@@ -1078,7 +1079,8 @@ int32_t main() {
     forged[index].relatedPlaces.push_back(
         std::numeric_limits<lang::MirPlaceId>::max());
     std::sort(forged.begin(), forged.end(), lang::mirTransformRecordLess);
-    expect(!gti_test::verifyMirRewrites(frontend.mir, o2.mir, forged).valid(),
+    expect(!lang::verifyMirOptimizationCoherence(frontend.mir, o2.mir, forged)
+                .valid(),
            "ordinary transform records must reject safety-only proof fields");
   }
 
@@ -1130,8 +1132,7 @@ int32_t main() {
         {.body = dynamicAddress, .instruction = unproven->first},
         unproven->second);
   }
-  const lang::MirEditResult rejected =
-      gti_test::applyEdits(editor, editorCandidate);
+  const lang::MirEditResult rejected = editor.apply();
   expect(unproven.has_value() && !rejected.valid() && !rejected.changed &&
              lang::MirPrinter().print(editorCandidate) == beforeEditor,
          "the controlled editor should atomically reject an unproved dynamic "
@@ -2280,8 +2281,9 @@ int32_t main() {
                    lang::MirSafetyCheckFamily::ArithmeticOverflow) == 2,
            "opaque cleanup must erase the earlier caller record envelope; "
            "only facts written after the barrier may prove later clients");
-    expect(gti_test::verifyMirRewrites(crossingFrontend.mir, crossing.mir,
-                                       crossing.report.transformations)
+    expect(lang::verifyMirOptimizationCoherence(crossingFrontend.mir,
+                                                crossing.mir,
+                                                crossing.report.transformations)
                .valid(),
            "cleanup-boundary proofs must independently replay");
   }
@@ -2492,8 +2494,8 @@ int32_t main() {
            "an index reaching the initialized length must not read the "
            "element envelope:" +
                counts);
-    expect(gti_test::verifyMirRewrites(frontend.mir, optimized.mir,
-                                       optimized.report.transformations)
+    expect(lang::verifyMirOptimizationCoherence(
+               frontend.mir, optimized.mir, optimized.report.transformations)
                .valid(),
            "record sequence proofs must independently replay");
   }
@@ -2694,8 +2696,8 @@ int32_t main() {
       expect(optimized.valid(),
              std::string(fixture.name) + " must remain verified");
       expect(bounds == fixture.bounds, message);
-      expect(gti_test::verifyMirRewrites(frontend.mir, optimized.mir,
-                                         optimized.report.transformations)
+      expect(lang::verifyMirOptimizationCoherence(
+                 frontend.mir, optimized.mir, optimized.report.transformations)
                  .valid(),
              std::string(fixture.name) + " proofs must independently replay");
     }
@@ -2884,8 +2886,8 @@ int32_t main() {
     expect(discharged("loop_uncaptured", lang::MirOperation::Multiply) == 1,
            "an uncaptured local keeps its value through a loop of unknown "
            "calls");
-    expect(gti_test::verifyMirRewrites(frontend.mir, optimized.mir,
-                                       optimized.report.transformations)
+    expect(lang::verifyMirOptimizationCoherence(
+               frontend.mir, optimized.mir, optimized.report.transformations)
                .valid(),
            "capture proofs must independently replay");
   }
@@ -2925,10 +2927,11 @@ int32_t main() {
                                    "must not hide an unexposed container's "
                                    "length") +
                  " (bounds=" + std::to_string(bounds) + ")");
-      expect(gti_test::verifyMirRewrites(containers.mir, optimized.mir,
-                                         optimized.report.transformations)
-                 .valid(),
-             "capture container proofs must independently replay");
+      expect(
+          lang::verifyMirOptimizationCoherence(containers.mir, optimized.mir,
+                                               optimized.report.transformations)
+              .valid(),
+          "capture container proofs must independently replay");
     }
   }
 }
