@@ -32,8 +32,6 @@ struct Validated {
 } // namespace
 
 GTI_UNIT_TEST(native_region_proof) {
-  gti_unit::useEarlierBorrowCheck("both checks, chosen by its own options");
-
   using namespace lang;
   int failures = 0;
   const auto require = [&](bool value, const char *why) {
@@ -48,7 +46,6 @@ GTI_UNIT_TEST(native_region_proof) {
       "int grouped() { return (((0))); } "
       "int main() { int x=1; return pick(x)-1+grouped(); }";
   FrontendOptions options;
-  options.borrowCheck.require = true;
   options.retainNativeProof = true;
   options.retainApplicationBodies = true;
   auto frontend = Frontend(options).analyze("native.gti", source);
@@ -213,11 +210,6 @@ GTI_UNIT_TEST(native_region_proof) {
   require(diagnostic.canGenerateCode() && !diagnostic.nativeRegionProof(),
           "diagnostic-only checking published source authority");
   options.retainNativeProof = true;
-  options.borrowCheck.require = false;
-  auto legacy = Frontend(options).analyze("native.gti", source);
-  require(legacy.canGenerateCode() && !legacy.nativeRegionProof(),
-          "retention alone minted a proof without required native checking");
-  options.borrowCheck.require = true;
   auto unsafe = Frontend(options).analyze(
       "unsafe.gti",
       "int& bad() { int x=1; return x; } int main(){ return bad(); }");
@@ -242,7 +234,6 @@ GTI_UNIT_TEST(native_region_proof) {
   // nothing can be built from it. One that is also compiled is refused.
   for (bool observerOnly : {true, false}) {
     FrontendOptions inspecting = options;
-    inspecting.borrowCheck.enforce = true;
     inspecting.inspectionOnly = observerOnly;
     bool called = false;
     inspecting.inspectMir = [&](RegionSchemeProvider &, const HirProgram &,
@@ -269,11 +260,6 @@ GTI_UNIT_TEST(native_region_proof) {
                            .parent_path()
                            .parent_path() /
                        "stdlib";
-  auto supportedByLegacy =
-      Frontend().analyze("unjudged.gti", unsupportedSource,
-                         {library / "prelude.gti"}, {}, {library});
-  require(supportedByLegacy.canGenerateCode(),
-          "native-only refusal control does not pass legacy checking");
   auto unsupported =
       Frontend(options).analyze("unjudged.gti", unsupportedSource,
                                 {library / "prelude.gti"}, {}, {library});
@@ -320,7 +306,6 @@ GTI_UNIT_TEST(native_debug_availability_needs_the_proof) {
     }
   };
   FrontendOptions options;
-  options.borrowCheck.enforce = true;
   options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   auto frontend = Frontend(options).analyze(
       "native_debug.gti", "int main() { int x = 1; int y = x; return y - 1; }");
@@ -365,7 +350,6 @@ GTI_UNIT_TEST(native_debug_availability_needs_the_proof) {
 GTI_UNIT_TEST(native_debug_availability_without_fitting_loans) {
   using namespace lang;
   FrontendOptions options;
-  options.borrowCheck.enforce = true;
   options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   auto frontend = Frontend(options).analyze("native_debug_loans.gti", R"(
 enum class Slot { none, held(int& value) };

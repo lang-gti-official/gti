@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Whether the lifetime check leaves a build as it is.
+"""Whether the report of the lifetime check leaves a build as it is.
 
-Builds each project three times in one place: twice without the check, which
+Builds each project three times in one place: twice without the report, which
 shows what differs by itself, and once with it. Each time it builds, adds a
 function to one source file, and builds again. Then it compares the exit
 status, the messages other than progress and the check's own, and every file
@@ -13,7 +13,7 @@ With --verdicts it also compares what the check says inside the build's own
 analysis with what it says in an analysis of its own (the word `second`).
 
 A PROJECT is a directory with a gti.toml or a gti.work. Exit status 1 means
-that the check changed something or that the verdicts differ, 2 that no project
+that the report changed something or that the verdicts differ, 2 that no project
 could be compared.
 """
 
@@ -27,9 +27,6 @@ import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
-
-# The reports stand beside the earlier checker, which has to be asked for.
-os.environ.setdefault("GTI_NATIVE_BORROW_CHECK", "0")
 
 OWN = re.compile(
     r"^(region-check|past-refusal|beside-error)\b"

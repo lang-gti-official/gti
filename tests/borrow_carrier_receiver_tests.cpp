@@ -16,13 +16,8 @@ lang::FrontendResult analyzeFixture(const std::string &name, bool concurrent) {
     options.target.executionProfile = lang::ExecutionProfile::Concurrent;
     options.target.runtimeCapabilities.threads = true;
   }
-  auto result = gti_test::earlierRecords(
-      [&](const lang::FrontendOptions &options) {
-        return lang::Frontend(options).analyze(fixture, source,
-                                               {standardLibraryPrelude()}, {},
-                                               {standardLibraryRoot()});
-      },
-      options);
+  auto result = lang::Frontend(options).analyze(
+      fixture, source, {standardLibraryPrelude()}, {}, {standardLibraryRoot()});
   if (!result.canGenerateCode()) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << name << ':' << diagnostic.primary.line << ": "
@@ -145,7 +140,7 @@ void storedReferenceReceivers() {
         mutableFunction(flattened, function.id)
             .body.loans[*call.loan - 1]
             .source = root->id;
-        expect(!gti_test::verifyMir(flattened).valid(),
+        expect(!lang::verifyMirProgram(flattened).valid(),
                "a result borrowed behind a stored reference cannot be "
                "flattened onto the carrier that holds the reference");
       }
@@ -208,7 +203,7 @@ void synchronizedReferenceFields() {
             for (auto &instruction : changed.instructions)
               if (instruction.id == call.id)
                 instruction.borrowAccess = lang::AccessMode::ReadOnly;
-          expect(!gti_test::verifyMir(unpublished).valid(),
+          expect(!lang::verifyMirProgram(unpublished).valid(),
                  "only a callee-published carrier takes exclusion from a "
                  "shared input");
           continue;
@@ -246,7 +241,7 @@ void synchronizedReferenceFields() {
                             .body.loans[*call.loan - 1];
         aliased.parent = formal.alias->id;
         aliased.storedDependency = formal.alias->storedDependency;
-        expect(!gti_test::verifyMir(throughAlias).valid(),
+        expect(!lang::verifyMirProgram(throughAlias).valid(),
                "a mutable alias cannot parent a guard behind a read-only "
                "stored reference");
       }
@@ -309,7 +304,7 @@ void returnedConfinedCallables() {
           if (mutation == 2)
             callee.callableParameters[contractIndex]
                 .ownedTransport->destinationType = lang::SemanticType::Unknown;
-          expect(!gti_test::verifyMir(malformed).valid(),
+          expect(!lang::verifyMirProgram(malformed).valid(),
                  "a returned confined callable needs its exact transported "
                  "return contract");
         }
@@ -350,7 +345,7 @@ void localHolderFields() {
         mutableFunction(unnamed, function.id)
             .body.loans[parent - 1]
             .designatedFields.clear();
-        expect(!gti_test::verifyMir(unnamed).valid(),
+        expect(!lang::verifyMirProgram(unnamed).valid(),
                "a borrow through a local holder's reference field needs the "
                "field named by the holder's stored loan");
       }
@@ -433,7 +428,7 @@ void returnedOwnedClosures() {
         auto escaped = frontend.mir;
         mutableFunction(escaped, target->id).returnBorrowOrigin =
             lang::BorrowOriginKind::None;
-        expect(!gti_test::verifyMir(escaped).valid(),
+        expect(!lang::verifyMirProgram(escaped).valid(),
                "an owned borrowing closure must leave through its exact "
                "return summary");
       }

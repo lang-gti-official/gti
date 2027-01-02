@@ -44,5 +44,5 @@ int main() {
     function.returnBorrowFields.front().sourceFields.pop_back();
     changed = true;
   }
-  return changed && !gti_test::verifyMir(forged).valid() ? 0 : 1;
+  return changed && !lang::verifyMirProgram(forged).valid() ? 0 : 1;
 }

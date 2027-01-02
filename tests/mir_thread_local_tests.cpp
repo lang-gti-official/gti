@@ -22,7 +22,7 @@ void reject(const lang::MirProgram &source, std::string_view message,
             std::string_view diagnostic) {
   auto forged = source;
   mutate(forged);
-  const auto result = gti_test::verifyMir(forged);
+  const auto result = lang::verifyMirProgram(forged);
   expect(!result.valid(), message);
   const bool expected = std::any_of(
       result.errors.begin(), result.errors.end(), [&](const auto &error) {
@@ -66,7 +66,7 @@ int main() { return invoke(process_result); }
          "valid initializer inputs");
   if (!frontend.canGenerateCode())
     return;
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "initializer locals verify without granting a caller activation");
   const auto symbol = [&](std::string_view name) {
     for (const auto &record : frontend.semantics.database().symbols())
@@ -154,7 +154,7 @@ int main() { return invoke(process_result); }
       expect(changed && (mutation != 0 || removedInitialization) &&
                  lang::rebuildMirValueUses(*body),
              "malformed initializer changes an exact slot and rebuilds uses");
-      const auto proof = gti_test::verifyMir(forged);
+      const auto proof = lang::verifyMirProgram(forged);
       const std::string_view expected =
           mutation == 0   ? "initializer binding cannot claim caller entry"
           : mutation == 1 ? "initializer symbol does not name declared"

@@ -17,27 +17,20 @@ lang::FrontendResult analyzeText(std::string source) {
                                   {standardLibraryRoot()});
 }
 
-// By the lifetime check, whatever the setting is: the earlier checker refuses
-// some of these programs, or refuses them for another reason.
 lang::FrontendResult judgeLifetimes(std::string source) {
-  lang::FrontendOptions options;
-  options.borrowCheck.enforce = true;
-  return lang::Frontend(options).analyze("view-fields.gti", std::move(source),
-                                         {standardLibraryPrelude()}, {},
-                                         {standardLibraryRoot()});
+  return lang::Frontend().analyze("view-fields.gti", std::move(source),
+                                  {standardLibraryPrelude()}, {},
+                                  {standardLibraryRoot()});
 }
 
-lang::FrontendResult earlierRecords(const std::string &source,
-                                    std::string_view accepted) {
-  auto result =
-      gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
-        return lang::Frontend(options).analyze("view-fields.gti", source,
-                                               {standardLibraryPrelude()}, {},
-                                               {standardLibraryRoot()});
-      });
+lang::FrontendResult acceptedProgram(const std::string &source,
+                                     std::string_view accepted) {
+  auto result = lang::Frontend().analyze("view-fields.gti", source,
+                                         {standardLibraryPrelude()}, {},
+                                         {standardLibraryRoot()});
   if (!result.canGenerateCode())
     printDiagnostics(result);
-  expect(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
+  expect(result.canGenerateCode() && lang::verifyMirProgram(result.mir).valid(),
          std::string(accepted));
   return result;
 }
@@ -116,7 +109,7 @@ lang::MirInstruction &instructionAt(lang::MirProgram &program,
 }
 
 void testDependentPublication() {
-  const auto result = earlierRecords(
+  const auto result = acceptedProgram(
       kDeclarations + R"gti(
 int main() {
   std::string input{"token text"};
@@ -170,7 +163,7 @@ int main() {
   {
     auto changed = result.mir;
     instructionAt(changed, published.front()).dependentTextPublication = false;
-    expect(!gti_test::verifyMir(changed).valid(),
+    expect(!lang::verifyMirProgram(changed).valid(),
            "dynamic text without its publication is not ownerless");
   }
   {
@@ -178,13 +171,13 @@ int main() {
     auto &instruction = instructionAt(changed, published.front());
     instruction.borrowArgument = 1;
     instruction.borrowFields.front().parameter = 1;
-    expect(!gti_test::verifyMir(changed).valid(),
+    expect(!lang::verifyMirProgram(changed).valid(),
            "a publication must name the formal that initializes its field");
   }
 }
 
 void testInferredDependentValues() {
-  const auto result = earlierRecords(
+  const auto result = acceptedProgram(
       kDeclarations + R"gti(
 Token makeToken(std::string_view text) { return Token(text, 3); }
 enum Word { text(std::string_view value), none };
@@ -215,7 +208,7 @@ int main() {
       auto changed = result.mir;
       instructionAt(changed, published.front()).dependentTextPublication =
           false;
-      expect(!gti_test::verifyMir(changed).valid(),
+      expect(!lang::verifyMirProgram(changed).valid(),
              "MIR independently rejects missing inferred text publication");
     }
   }
@@ -245,7 +238,7 @@ int main() {
     expect(entry.code ? !rejected.semanticValid &&
                             hasDiagnosticCode(rejected.diagnostics, entry.code)
                       : rejected.canGenerateCode() &&
-                            gti_test::verifyMir(rejected.mir).valid(),
+                            lang::verifyMirProgram(rejected.mir).valid(),
            std::string("inferred values preserve borrow lifetimes: ") +
                entry.body);
     expect(std::none_of(rejected.diagnostics.begin(),
@@ -336,7 +329,7 @@ int main() {
         entry.body + " return 0; }\nint main() { return run(); }\n");
     if (!entry.code) {
       expect(result.canGenerateCode() &&
-                 gti_test::verifyMir(result.mir).valid(),
+                 lang::verifyMirProgram(result.mir).valid(),
              entry.description);
       continue;
     }
@@ -362,7 +355,7 @@ int main() {
   if (!returned.canGenerateCode())
     printDiagnostics(returned);
   expect(returned.canGenerateCode() &&
-             gti_test::verifyMir(returned.mir).valid(),
+             lang::verifyMirProgram(returned.mir).valid(),
          "a dependent value over a reference formal's referent is returned");
   const auto escaped = analyzeText(kDeclarations + R"gti(
 Token make() { std::string input{"local"}; return Token(input.view(), 3); }
@@ -429,7 +422,7 @@ public:
              "the constructor cannot publish a local view into a global");
     else
       expect(result.canGenerateCode() &&
-                 gti_test::verifyMir(result.mir).valid(),
+                 lang::verifyMirProgram(result.mir).valid(),
              "a constructor may update a counter without retaining text");
     expect(std::none_of(result.diagnostics.begin(), result.diagnostics.end(),
                         [](const auto &diagnostic) {
@@ -456,7 +449,7 @@ int main() {
 // A function or method that returns one text field of a formal or the
 // receiver relays that field's dependency to its result (L-OWN-02).
 void testFieldResults() {
-  const auto result = earlierRecords(
+  const auto result = acceptedProgram(
       kDeclarations + R"gti(
 int main() {
   std::string input{"token text"};
@@ -506,14 +499,14 @@ int main() {
         wrongField.findFunctionInstance(relay->id))
         ->returnBorrowFields.front()
         .sourceFields = {kind};
-    expect(!gti_test::verifyMir(wrongField).valid(),
+    expect(!lang::verifyMirProgram(wrongField).valid(),
            "a field relay naming another field is rejected by MIR");
     // Without the field, the summary would borrow the by-value formal.
     auto dropped = result.mir;
     const_cast<lang::MirFunctionInstance *>(
         dropped.findFunctionInstance(relay->id))
         ->returnBorrowFields.clear();
-    expect(!gti_test::verifyMir(dropped).valid(),
+    expect(!lang::verifyMirProgram(dropped).valid(),
            "a field relay without its field is rejected by MIR");
   }
   // The dependent call result carries a loan on the token's owner.
@@ -535,7 +528,7 @@ int main() {
                   if (call.id == instruction.id)
                     call.loan.reset();
           ++removed;
-          expect(!gti_test::verifyMir(changed).valid(),
+          expect(!lang::verifyMirProgram(changed).valid(),
                  "a dependent field relay result keeps its loan");
         }
   expect(removed >= 3, "dependent field relay results are exercised");
@@ -553,7 +546,7 @@ void take(Word word) {}
 )gti";
 
 void testPayloads() {
-  const auto result = earlierRecords(
+  const auto result = acceptedProgram(
       kPayloadDeclarations + R"gti(
 int main() {
   std::string input{"token text"};
@@ -617,7 +610,7 @@ int main() {
   // Without its publication the dynamic argument must be ownerless.
   auto unpublished = result.mir;
   instructionAt(unpublished, payloads.front()).dependentTextPublication = false;
-  expect(!gti_test::verifyMir(unpublished).valid(),
+  expect(!lang::verifyMirProgram(unpublished).valid(),
          "a payload argument without its publication is rejected by MIR");
   // A dependent value's alternative is fixed, so the loan is unconditional.
   auto conditioned = result.mir;
@@ -627,7 +620,7 @@ int main() {
         {.enumeration = instruction.info.type,
          .variant = instruction.enumVariant.value_or(0)}};
   }
-  expect(!gti_test::verifyMir(conditioned).valid(),
+  expect(!lang::verifyMirProgram(conditioned).valid(),
          "a published payload's loan cannot be conditional");
 
   struct Case {
@@ -670,7 +663,7 @@ int main() {
         entry.body + " return 0; }\nint main() { return run(); }\n");
     if (!entry.code) {
       expect(rejected.canGenerateCode() &&
-                 gti_test::verifyMir(rejected.mir).valid(),
+                 lang::verifyMirProgram(rejected.mir).valid(),
              entry.description);
       continue;
     }
@@ -715,7 +708,7 @@ int main() {
 )gti");
   if (!result.canGenerateCode())
     printDiagnostics(result);
-  expect(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
+  expect(result.canGenerateCode() && lang::verifyMirProgram(result.mir).valid(),
          "a copy of a dependent payload binding is a verified dependent view");
   const auto published = publications(result.mir);
   expect(published.size() == 1, "the payload construction publishes");
@@ -768,7 +761,7 @@ int main() {
 // relay hold the owner's text; an ownerless temporary's text field is
 // ownerless text that may be stored or returned.
 void testTemporaries() {
-  const auto result = earlierRecords(
+  const auto result = acceptedProgram(
       kDeclarations + R"gti(
 std::string_view literalText() { return Token("literal", 1).text; }
 int main() {
@@ -855,14 +848,14 @@ int main() {
   if (fieldRead != found.end()) {
     auto unpublished = result.mir;
     instructionAt(unpublished, *fieldRead).dependentTextPublication = false;
-    expect(!gti_test::verifyMir(unpublished).valid(),
+    expect(!lang::verifyMirProgram(unpublished).valid(),
            "a temporary without its publication is rejected by MIR");
   }
   // The relay's result holds the owner's text, so it keeps its loan.
   if (!relays.empty()) {
     auto unloaned = result.mir;
     instructionAt(unloaned, relays.front()).loan.reset();
-    expect(!gti_test::verifyMir(unloaned).valid(),
+    expect(!lang::verifyMirProgram(unloaned).valid(),
            "a relay of a dependent temporary keeps its result loan");
   }
   // Designating the pair's other field makes `kept = ....second` store the
@@ -878,7 +871,7 @@ int main() {
         loanOf(retargeted, location)->designatedFields = {
             instance.declaredFields[1].symbol};
   }
-  const auto rejected = gti_test::verifyMir(retargeted);
+  const auto rejected = lang::verifyMirProgram(retargeted);
   expect(!rejected.valid(),
          "a temporary's dependency cannot be retargeted to another field");
   const auto reassigned = analyzeText(kDeclarations + R"gti(
@@ -927,7 +920,7 @@ int main() {
         entry.body + " return 0; }\nint main() { return run(); }\n");
     if (!entry.code) {
       expect(rejectedCase.canGenerateCode() &&
-                 gti_test::verifyMir(rejectedCase.mir).valid(),
+                 lang::verifyMirProgram(rejectedCase.mir).valid(),
              entry.description);
       continue;
     }
@@ -968,7 +961,7 @@ struct Closing<lifetime a> {
 // argument's owner there, as a constructor does. This covers generic
 // functions after substitution, such as std::make_pair and unexpected.
 void testPublishedResults() {
-  const auto result = earlierRecords(
+  const auto result = acceptedProgram(
       "import std.utility;\n" + kDeclarations + kPublishedDeclarations + R"gti(
 int main() {
   std::string input{"token text"};
@@ -1045,12 +1038,12 @@ int main() {
     if (function.id == pairMaker->id)
       const_cast<lang::MirFunctionInstance &>(function)
           .publishedTextFields.clear();
-  expect(!gti_test::verifyMir(unrelayed).valid(),
+  expect(!lang::verifyMirProgram(unrelayed).valid(),
          "a callee whose relay is omitted is rejected by MIR");
   // Without its publication the call's dynamic argument must be ownerless.
   auto unpublished = result.mir;
   instructionAt(unpublished, calls.front()).dependentTextPublication = false;
-  expect(!gti_test::verifyMir(unpublished).valid(),
+  expect(!lang::verifyMirProgram(unpublished).valid(),
          "a call without its publication is rejected by MIR");
   // Designating the pair's other field makes `kept = pair.second` store
   // the owner's text, which MIR rejects by itself.
@@ -1065,10 +1058,10 @@ int main() {
       loanOf(retargeted, location)->designatedFields = {
           target->publishedTextFields.back().field};
   }
-  const auto stored = gti_test::verifyMir(retargeted);
+  const auto stored = lang::verifyMirProgram(retargeted);
   expect(!stored.valid(),
          "a published dependency cannot be retargeted to another field");
-  const auto twoOwners = earlierRecords(
+  const auto twoOwners = acceptedProgram(
       kDeclarations + kPublishedDeclarations + R"gti(
 int main() {
   std::string first{"first"}; std::string second{"second"};
@@ -1085,13 +1078,13 @@ int main() {
       continue;
     instruction.borrowFields.back().parameter =
         instruction.borrowFields.front().parameter;
-    expect(!gti_test::verifyMir(wrongSource).valid(),
+    expect(!lang::verifyMirProgram(wrongSource).valid(),
            "each published result field must retain its own verified source");
     auto duplicateField = twoOwners.mir;
     auto &duplicate = instructionAt(duplicateField, location);
     duplicate.borrowFields.back().resultFields =
         duplicate.borrowFields.front().resultFields;
-    expect(!gti_test::verifyMir(duplicateField).valid(),
+    expect(!lang::verifyMirProgram(duplicateField).valid(),
            "two independent sources cannot publish into the same result field");
   }
 
@@ -1124,7 +1117,7 @@ int main() {
         entry.body + " return 0; }\nint main() { return run(); }\n");
     if (!entry.code) {
       expect(rejectedCase.canGenerateCode() &&
-                 gti_test::verifyMir(rejectedCase.mir).valid(),
+                 lang::verifyMirProgram(rejectedCase.mir).valid(),
              entry.description);
       continue;
     }
@@ -1185,7 +1178,7 @@ Point walk(std::string_view text, int n) {
 // whose result has a text field requires ownerless text; one whose result has
 // none takes any text.
 void testPublishedResultOrder() {
-  const auto result = earlierRecords(
+  const auto result = acceptedProgram(
       kDeclarations + kOrderDeclarations + R"gti(
 int main() {
   std::string input{"ordered"};
@@ -1311,7 +1304,7 @@ bool calls(const lang::MirBody &body, lang::HirFunctionInstanceId target) {
 }
 
 void testRecursiveRelays() {
-  const auto result = earlierRecords(
+  const auto result = acceptedProgram(
       kRecursiveDeclarations + R"gti(
 int main() {
   std::string input{"token text"};
@@ -1377,7 +1370,7 @@ int main() {
       auto changed = result.mir;
       instructionAt(changed, {relayFunction->id, block, index}).loan.reset();
       ++removed;
-      expect(!gti_test::verifyMir(changed).valid(),
+      expect(!lang::verifyMirProgram(changed).valid(),
              "a recursive relay call keeps its result loan");
     }
   expect(removed == 1, "the recursive relay call carries a result loan");
@@ -1385,7 +1378,7 @@ int main() {
   const_cast<lang::MirFunctionInstance *>(
       unrelayed.findFunctionInstance(relayFunction->id))
       ->returnBorrowOrigin = lang::BorrowOriginKind::None;
-  expect(!gti_test::verifyMir(unrelayed).valid(),
+  expect(!lang::verifyMirProgram(unrelayed).valid(),
          "a recursion returning its dynamic formal needs its relay contract");
 
   struct Case {
@@ -1617,7 +1610,7 @@ int main() {
 )gti");
   if (!result.canGenerateCode())
     printDiagnostics(result);
-  expect(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
+  expect(result.canGenerateCode() && lang::verifyMirProgram(result.mir).valid(),
          "a container stores an ownerless value with text fields");
   const auto stored = judgeLifetimes(kDeclarations + R"gti(
 import std.vector;
@@ -1632,7 +1625,7 @@ int main() { return run(); }
 )gti");
   if (!stored.canGenerateCode())
     printDiagnostics(stored);
-  expect(stored.canGenerateCode() && gti_test::verifyMir(stored.mir).valid(),
+  expect(stored.canGenerateCode() && lang::verifyMirProgram(stored.mir).valid(),
          "a container stores a value whose owner lives longer");
   const auto rejected = judgeLifetimes(kDeclarations + R"gti(
 import std.vector;
@@ -1722,7 +1715,7 @@ void expectPayloadOutcome(const std::string &setup, const std::string &body,
       " " + body + " return 0; }\nint main() { return run(); }\n");
   if (!code) {
     expect(rejected.canGenerateCode() &&
-               gti_test::verifyMir(rejected.mir).valid(),
+               lang::verifyMirProgram(rejected.mir).valid(),
            body);
     return;
   }
@@ -1741,7 +1734,7 @@ void expectPayloadOutcome(const std::string &setup, const std::string &body,
 // returning another accessor's reference composes its relay.
 void testPayloadPaths() {
   const auto result =
-      earlierRecords(kPayloadPaths + R"gti(
+      acceptedProgram(kPayloadPaths + R"gti(
 int main() {
   std::string input{"payload"};
   Line line = Line(input.view(), 3);
@@ -1761,7 +1754,7 @@ int main() {
   return total + uint64_t(number.again()) == 31 ? 0 : 1;
 }
 )gti",
-                     "dependent values observe and relay payload paths");
+                      "dependent values observe and relay payload paths");
   if (!result.canGenerateCode())
     return;
   // Each constructor publication designates a path through its payload enum
@@ -1785,7 +1778,7 @@ int main() {
       continue;
     ++nested;
     loan->designatedFields.pop_back();
-    expect(!gti_test::verifyMir(changed).valid(),
+    expect(!lang::verifyMirProgram(changed).valid(),
            "MIR rejects a payload publication that designates the field "
            "alone");
   }
@@ -1869,7 +1862,7 @@ int main() {
 )gti");
   if (!result.canGenerateCode())
     printDiagnostics(result);
-  expect(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
+  expect(result.canGenerateCode() && lang::verifyMirProgram(result.mir).valid(),
          "an optional or expected over a local owner's text observes it");
 
   const std::string maybe = "std::optional<std::string_view> maybe = "
@@ -1979,7 +1972,7 @@ void expectConversionOutcome(const std::string &declarations,
                   " return 0; }\nint main() { return run(); }\n");
   if (!code) {
     expect(rejected.canGenerateCode() &&
-               gti_test::verifyMir(rejected.mir).valid(),
+               lang::verifyMirProgram(rejected.mir).valid(),
            body);
     return;
   }
@@ -2026,7 +2019,7 @@ int main() {
 )gti");
   if (!result.canGenerateCode())
     printDiagnostics(result);
-  expect(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
+  expect(result.canGenerateCode() && lang::verifyMirProgram(result.mir).valid(),
          "implicit conversions keep the owner's text");
 
   struct Case {
@@ -2079,7 +2072,7 @@ int main() {
 // that field to the stored path of the new value.
 void testFieldRelays() {
   const auto result =
-      earlierRecords(kConversions + R"gti(
+      acceptedProgram(kConversions + R"gti(
 int main() {
   std::string input{"relayed"};
   Token token = Token(input.view(), 1);
@@ -2096,7 +2089,7 @@ int main() {
   return total == 28 ? 0 : 1;
 }
 )gti",
-                     "constructors relay a formal's text field");
+                      "constructors relay a formal's text field");
   if (!result.canGenerateCode())
     return;
   // MIR recomputes each relayed path from the constructor's initializers.
@@ -2114,13 +2107,13 @@ int main() {
     instructionAt(movedPath, location)
         .borrowFields.front()
         .resultFields.push_back(source);
-    expect(!gti_test::verifyMir(movedPath).valid(),
+    expect(!lang::verifyMirProgram(movedPath).valid(),
            "MIR rejects a relay published at another path");
     auto otherSource = result.mir;
     instructionAt(otherSource, location)
         .borrowFields.front()
         .sourceFields.front() = 0;
-    expect(!gti_test::verifyMir(otherSource).valid(),
+    expect(!lang::verifyMirProgram(otherSource).valid(),
            "MIR rejects a relay from a field the constructor does not store");
   }
   // parse's conversion of its unexpected_value into expected relays too.
@@ -2160,7 +2153,7 @@ int main() {
 // `parse(std::string&)` returning `unexpected(input.view())` needs.
 void testDependentReturns() {
   const auto result =
-      earlierRecords(kConversions + R"gti(
+      acceptedProgram(kConversions + R"gti(
 int main() {
   std::string input{"returned"};
   mut uint64_t total = 0;
@@ -2190,7 +2183,7 @@ int main() {
   return total == 48 ? 0 : 1;
 }
 )gti",
-                     "returned values view a reference formal's referent");
+                      "returned values view a reference formal's referent");
   if (!result.canGenerateCode())
     return;
   // MIR checks each function's return summary against its body, and admits
@@ -2204,14 +2197,14 @@ int main() {
     const_cast<lang::MirFunctionInstance *>(
         cleared.findFunctionInstance(function.id))
         ->dependentTextReturn = false;
-    expect(!gti_test::verifyMir(cleared).valid(),
+    expect(!lang::verifyMirProgram(cleared).valid(),
            "MIR rejects a dependent return without its summary");
     auto pathless = result.mir;
     const_cast<lang::MirFunctionInstance *>(
         pathless.findFunctionInstance(function.id))
         ->returnBorrowFields.front()
         .resultFields.clear();
-    expect(!gti_test::verifyMir(pathless).valid(),
+    expect(!lang::verifyMirProgram(pathless).valid(),
            "MIR rejects a dependent return summary without its text path");
   }
   expect(summaries == 6, "every returning function records its summary");
@@ -2382,7 +2375,7 @@ int main() {
 )gti");
   if (!result.canGenerateCode())
     printDiagnostics(result);
-  expect(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
+  expect(result.canGenerateCode() && lang::verifyMirProgram(result.mir).valid(),
          "ownerless values copy, pass and store their payload fields");
   if (!result.canGenerateCode())
     return;
@@ -2482,7 +2475,7 @@ uint64_t errorWidth(expected<int, Diag>& result) {
 // caller's string, and read through fields and accessor references.
 void testNestedValues() {
   const auto result =
-      earlierRecords(kNesting + R"gti(
+      acceptedProgram(kNesting + R"gti(
 int main() {
   std::string input{"nested"};
   Diag diag = Diag(input.view(), 1);
@@ -2509,7 +2502,7 @@ int main() {
   return total + uint64_t(passed.value()) == 42 ? 0 : 1;
 }
 )gti",
-                     "nested dependent values keep their owner's text");
+                      "nested dependent values keep their owner's text");
   if (!result.canGenerateCode())
     return;
   // MIR recomputes each nested publication's path: a whole value stored in a
@@ -2535,7 +2528,7 @@ int main() {
             .instructions[index]
             .borrowFields.front()
             .resultFields.pop_back();
-        expect(!gti_test::verifyMir(changed).valid(),
+        expect(!lang::verifyMirProgram(changed).valid(),
                "MIR rejects a nested publication missing its leaf");
       }
   expect(nested >= 5, "each nesting publishes its whole path");
@@ -2659,7 +2652,7 @@ int main() {
 )gti");
   if (!result.canGenerateCode())
     printDiagnostics(result);
-  expect(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
+  expect(result.canGenerateCode() && lang::verifyMirProgram(result.mir).valid(),
          "each view of a published owner verifies with its carriers");
 }
 
@@ -2772,7 +2765,7 @@ int main() { return run(); }
   if (!accepted.canGenerateCode())
     printDiagnostics(accepted);
   expect(accepted.canGenerateCode() &&
-             gti_test::verifyMir(accepted.mir).valid(),
+             lang::verifyMirProgram(accepted.mir).valid(),
          "a dependent reference result can be observed in place, and an "
          "ownerless one can leave");
   std::size_t severalFieldUses = 0;
@@ -2858,7 +2851,7 @@ int main() { return run(); }
         entry.body + " return 0; }\nint main() { return run(); }\n");
     if (!entry.code) {
       expect(rejected.canGenerateCode() &&
-                 gti_test::verifyMir(rejected.mir).valid(),
+                 lang::verifyMirProgram(rejected.mir).valid(),
              "a call may read the referenced word without keeping it");
       continue;
     }

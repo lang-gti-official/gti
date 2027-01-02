@@ -1,6 +1,6 @@
-// Where the earlier checker cannot follow what an awaited result borrows, the
+// Where the verifier cannot follow what an awaited result borrows, the
 // refusal says which of three things stopped it. No source program is known
-// that gets there, so the MIR of a valid one loses what the checker follows.
+// that gets there, so the MIR of a valid one loses what it follows.
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
@@ -56,7 +56,6 @@ Await awaitIn(MirProgram &mir) {
 } // namespace
 
 GTI_UNIT_TEST(awaited_borrow_shapes) {
-  gti_unit::useEarlierBorrowCheck("the earlier checker's loans");
   const auto root = std::filesystem::path(__FILE__)
                         .parent_path()
                         .parent_path()

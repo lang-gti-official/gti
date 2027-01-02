@@ -13,8 +13,6 @@
 #include <iterator>
 
 GTI_UNIT_TEST(native_caller_store_admission) {
-  gti_unit::useEarlierBorrowCheck("both checks, chosen by its own options");
-
   using namespace lang;
   int failures = 0;
   const auto require = [&](bool condition, const char *message) {
@@ -31,7 +29,6 @@ GTI_UNIT_TEST(native_caller_store_admission) {
     return std::string(std::istreambuf_iterator<char>(file), {});
   };
   FrontendOptions options;
-  options.borrowCheck.enforce = true;
   options.retainApplicationBodies = true;
   for (const auto path : {"tests/ui/borrow/reports/i1202_kept_bare_name_ok.gti",
                           "tests/project/native_borrow_text/live.gti"}) {

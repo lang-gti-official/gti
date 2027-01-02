@@ -155,9 +155,6 @@ int main() {
 // function changes. Compare the earlier report with the newly linked
 // class inventory without installing any rows from that report.
 GTI_UNIT_TEST(region_check_class_lookups_across_analyses) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   const auto root = std::filesystem::path(__FILE__)
                         .parent_path()
                         .parent_path()

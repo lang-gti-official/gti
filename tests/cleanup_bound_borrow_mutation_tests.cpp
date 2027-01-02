@@ -50,18 +50,15 @@ public:
 std::optional<lang::MirProgram> analyze(const std::string &name,
                                         const std::string &source) {
   const auto root = std::filesystem::path(__FILE__).parent_path().parent_path();
-  auto result =
-      gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
-        return lang::Frontend(options).analyze(
-            root / "cleanup-bound-mutation.gti", declarations + source,
-            {root / "stdlib/prelude.gti"}, {}, {root / "stdlib"});
-      });
+  auto result = lang::Frontend().analyze(
+      root / "cleanup-bound-mutation.gti", declarations + source,
+      {root / "stdlib/prelude.gti"}, {}, {root / "stdlib"});
   expect(result.canGenerateCode(), name + " control compiles");
   if (!result.canGenerateCode()) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     if (std::getenv("GTI_TEST_DUMP_MIR") != nullptr)
-      for (const auto &error : gti_test::verifyMir(result.mir).errors) {
+      for (const auto &error : lang::verifyMirProgram(result.mir).errors) {
         if (error.bodyKind == lang::MirBodyKind::Function) {
           if (const auto *function =
                   result.mir.findFunctionInstance(error.owner))
@@ -74,7 +71,8 @@ std::optional<lang::MirProgram> analyze(const std::string &name,
       }
     return std::nullopt;
   }
-  expect(gti_test::verifyMir(result.mir).valid(), name + " control verifies");
+  expect(lang::verifyMirProgram(result.mir).valid(),
+         name + " control verifies");
   return std::move(result.mir);
 }
 
@@ -95,7 +93,7 @@ void rejected(lang::MirProgram program, const std::string &name,
     expect(lang::rebuildMirValueUses(
                const_cast<lang::MirDestructorInstance &>(destructor).body),
            name + " rebuilds destructor value uses");
-  const auto result = gti_test::verifyMir(program);
+  const auto result = lang::verifyMirProgram(program);
   expect(!result.valid(), name + " is rejected");
   if (!message.empty())
     expect(std::any_of(result.errors.begin(), result.errors.end(),

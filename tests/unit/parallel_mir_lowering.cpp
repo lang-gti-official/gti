@@ -54,7 +54,7 @@ bool orderedErrors(const lang::MirProgram &valid,
       return false;
     body->entry = 0;
   }
-  const auto serial = gti_test::verifyMir(changed);
+  const auto serial = lang::verifyMirProgram(changed);
   for (auto id : {10u, 70u})
     if (!std::ranges::any_of(serial.errors, [id](const auto &error) {
           return error.bodyKind == MirBodyKind::Function && error.owner == id;
@@ -77,9 +77,6 @@ bool orderedErrors(const lang::MirProgram &valid,
 } // namespace
 
 GTI_UNIT_TEST(parallel_mir_lowering) {
-  gti_unit::useEarlierBorrowCheck(
-      "how often bodies are lowered without a second set for the native check");
-
   using namespace lang;
   std::vector<Diagnostic> serialErrors;
   std::vector<std::string> serialReceipts;

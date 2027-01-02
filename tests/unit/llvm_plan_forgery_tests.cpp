@@ -359,7 +359,7 @@ int main() {
       ++alias.key->root;
       body->places.push_back(std::move(alias));
     }
-    return !gti_test::verifyMir(malformed).valid();
+    return !lang::verifyMirProgram(malformed).valid();
   };
   const auto checkMutations = [&](MirBodyKind kind, std::size_t owner,
                                   std::string_view name) {
@@ -1132,7 +1132,7 @@ int main() { Message message = Message::item(E::first); return read(message) == 
   for (std::size_t index = 0; index < summaries.functions.size(); ++index)
     const_cast<MirFunctionInstance &>(rawMir.functionInstances()[index])
         .effectSummary = summaries.functions[index];
-  expect(gti_test::verifyMir(rawMir).valid(),
+  expect(lang::verifyMirProgram(rawMir).valid(),
          "conservative relay effect does not change verified loan authority");
   auto rawBuild = LoweredProgramBuilder().build(
       rawFrontend.program, rawFrontend.semantics, rawFrontend.hir, rawMir,
@@ -1335,7 +1335,7 @@ int main(){mut int x=42;View<_> v{x};return read(&v)-42;}
       expect(verified && !planLlvmAdmission(*verified).admitted(),
              "read-only raw receiver gained mutable reference admission");
     } else {
-      expect(changed && !gti_test::verifyMir(mir).valid(),
+      expect(changed && !lang::verifyMirProgram(mir).valid(),
              "malformed raw reference projection passed MIR verification: " +
                  std::to_string(mutation));
     }
@@ -1445,7 +1445,7 @@ int main() {
     const auto frontend =
         lang::Frontend().analyze("valid-raw-field.gti", valid);
     expect(frontend.canGenerateCode() &&
-               gti_test::verifyMir(frontend.mir).valid(),
+               lang::verifyMirProgram(frontend.mir).valid(),
            "raw projection type verification preserves readonly, padded, "
            "nested-array and base fields");
   }
@@ -1554,7 +1554,7 @@ int main() { Dynamic object{}; unsafe { const Dynamic* pointer = &object; return
                 place.value = 0;
               changed = true;
             }
-    const auto verification = gti_test::verifyMir(mir);
+    const auto verification = lang::verifyMirProgram(mir);
     bool rejected = !verification.valid();
     expect(changed && rejected,
            "malformed raw class field is rejected by program verification");
@@ -1664,18 +1664,12 @@ GTI_UNIT_TEST(llvm_admission_ledger) {
 }
 
 GTI_UNIT_TEST(llvm_admission_raw_field_witnesses) {
-  gti_unit::useEarlierBorrowCheck(
-      "MIR that the test edits, for which there is no native proof");
-
   testRawReferenceProjections();
   testRawFieldWitnesses();
   return failures == 0 ? 0 : 1;
 }
 
 GTI_UNIT_TEST(llvm_admission_integral_enum_references) {
-  gti_unit::useEarlierBorrowCheck(
-      "MIR that the test edits, for which there is no native proof");
-
   testIntegralEnumReferences();
   return failures == 0 ? 0 : 1;
 }

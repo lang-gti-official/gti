@@ -19,9 +19,6 @@
 #include <stdexcept>
 
 GTI_UNIT_TEST(region_relations_scalar_interface) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   using namespace lang::driver;
   int failures = 0;
@@ -160,7 +157,6 @@ GTI_UNIT_TEST(region_relations_scalar_globals) {
   const auto root = gti_test::temporaryDirectory();
   // Only the check in force records what an exported function was proven to do.
   FrontendOptions options;
-  options.borrowCheck.enforce = true;
   const auto built = Frontend(options).analyze(
       root / "numbers.gti",
       "export module numbers; mut int state = 1;\n"

@@ -8,9 +8,6 @@
 #include <iostream>
 
 GTI_UNIT_TEST(mir_accessor_stored_contents) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   using namespace lang;
   const auto library = std::filesystem::path(__FILE__)
                            .parent_path()
@@ -37,7 +34,8 @@ int main() {
 }
 )gti",
                          {library / "prelude.gti"}, {}, {library});
-  require(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
+  require(result.canGenerateCode() &&
+              lang::verifyMirProgram(result.mir).valid(),
           "nested accessor contents failed verification");
   if (!result.canGenerateCode()) {
     for (const auto &d : result.diagnostics)
@@ -68,7 +66,7 @@ int main() {
     auto copy = result.mir;
     auto *body = findMirBody(copy, {MirBodyKind::Function, main->id});
     mutate(*body);
-    require(!gti_test::verifyMir(copy).valid(), message);
+    require(!lang::verifyMirProgram(copy).valid(), message);
   };
   reject(
       [&](auto &body) {

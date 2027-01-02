@@ -37,7 +37,7 @@ int main() {
   expect(guard && unconditional, "positive and negative owners instantiated");
   if (!guard || !unconditional)
     return 1;
-  expect(gti_test::verifyMir(frontend.mir).valid(), "null witness verifies");
+  expect(lang::verifyMirProgram(frontend.mir).valid(), "null witness verifies");
   expect(
       lang::MirPrinter().print(frontend.mir).find("inactive-drop-pointer=") !=
           std::string::npos,
@@ -69,7 +69,7 @@ int main() {
           }
       expect(changed, "destructor predicate mutation found its comparison");
     }
-    expect(!gti_test::verifyMir(malformed).valid(),
+    expect(!lang::verifyMirProgram(malformed).valid(),
            "forged null-state witnesses fail closed");
   }
   return failures == 0 ? 0 : 1;

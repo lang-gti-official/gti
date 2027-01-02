@@ -14,7 +14,6 @@ GTI_UNIT_TEST(native_erased_reference_admission) {
   const auto library = root / "stdlib";
   const auto fixtures = root / "tests/project/native_borrow_erasure";
   FrontendOptions options;
-  options.borrowCheck.enforce = true;
   options.lowerReachableOnly = true;
   options.lowerLibraryReachableOnly = true;
   int failures = 0;

@@ -9,9 +9,6 @@
 #include <iostream>
 
 GTI_UNIT_TEST(mir_function_summary) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   using namespace lang::mir_detail;
 
@@ -142,9 +139,6 @@ GTI_UNIT_TEST(mir_function_summary) {
 }
 
 GTI_UNIT_TEST(mir_recursive_component) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   // No user of the cycle, or independent function, should be retried.
   FrontendWorkMetrics work;

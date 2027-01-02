@@ -169,7 +169,7 @@ void testUnknownVocabulary(const lang::FrontendResult &frontend) {
     }
     mutate(*body);
     expect(!verifyMirBody(*body).valid() &&
-               !gti_test::verifyMir(program).valid(),
+               !lang::verifyMirProgram(program).valid(),
            "unknown family cannot enter verified MIR/backend input");
     expect(!computeMirDominance(*body) &&
                !analyzeMirSccp(program, address).complete &&
@@ -178,7 +178,7 @@ void testUnknownVocabulary(const lang::FrontendResult &frontend) {
     MirBodyAnalysisManager analyses;
     expect(analyses.cfg(program, address) == nullptr,
            "unknown terminators cannot be mistaken for CFG exits");
-    expect(!gti_test::verifyMirRewrites(program, program, {}).valid(),
+    expect(!lang::verifyMirOptimizationCoherence(program, program, {}).valid(),
            "identity replay must still reject unknown vocabulary");
     auto result = OptimizationPipeline().run({.hir = frontend.hir,
                                               .mir = program,
@@ -365,7 +365,7 @@ int main() {
   if (!frontend.canGenerateCode()) {
     for (const auto &diagnostic : frontend.diagnostics)
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
-    for (const auto &issue : gti_test::verifyMir(frontend.mir).errors)
+    for (const auto &issue : lang::verifyMirProgram(frontend.mir).errors)
       std::cerr << "MIR owner " << issue.owner << " block " << issue.block
                 << " instruction " << issue.instruction << ": " << issue.message
                 << '\n';
@@ -450,10 +450,10 @@ int main() {
          .mir = frontend.mir,
          .level = level,
          .nativeProof = frontend.nativeRegionProof()});
-    expect(optimized.valid() &&
-               gti_test::verifyMirRewrites(frontend.mir, optimized.mir,
-                                           optimized.report.transformations)
-                   .valid(),
+    expect(optimized.valid() && lang::verifyMirOptimizationCoherence(
+                                    frontend.mir, optimized.mir,
+                                    optimized.report.transformations)
+                                    .valid(),
            "in-place constructor effects survive independent optimizer replay");
   }
 }
@@ -492,7 +492,7 @@ int main() {
                                : SemanticType::Bool;
       else
         body->kind = MirBodyKind::Module;
-      const auto verification = gti_test::verifyMir(changed);
+      const auto verification = lang::verifyMirProgram(changed);
       expect(!verification.valid() &&
                  std::any_of(verification.errors.begin(),
                              verification.errors.end(),
@@ -545,10 +545,10 @@ void testKnownBarriers(const lang::FrontendResult &frontend) {
          .mir = frontend.mir,
          .level = level,
          .nativeProof = frontend.nativeRegionProof()});
-    expect(optimized.valid() &&
-               gti_test::verifyMirRewrites(frontend.mir, optimized.mir,
-                                           optimized.report.transformations)
-                   .valid(),
+    expect(optimized.valid() && lang::verifyMirOptimizationCoherence(
+                                    frontend.mir, optimized.mir,
+                                    optimized.report.transformations)
+                                    .valid(),
            "supported proofs independently replay beside conservative "
            "user-type barriers");
     const auto address = functionAddress(frontend, "opaque_boundary");

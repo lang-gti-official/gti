@@ -11,9 +11,6 @@
 #include <string>
 
 GTI_UNIT_TEST(mir_return_field_sources) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   using namespace lang;
   const auto library = std::filesystem::path(__FILE__)
                            .parent_path()
@@ -65,7 +62,7 @@ int main() { mut int x=3; int y=4; Pair<_,_> pair{x,y}; VIEW return view.value-3
             Frontend().analyze("return-field.gti", source,
                                {library / "prelude.gti"}, {}, {library});
         require(result.canGenerateCode() &&
-                    gti_test::verifyMir(result.mir).valid(),
+                    lang::verifyMirProgram(result.mir).valid(),
                 "valid return field failed");
         if (!result.canGenerateCode()) {
           for (const auto &d : result.diagnostics)
@@ -140,7 +137,7 @@ int main() { mut int x=3; int y=4; Pair<_,_> pair{x,y}; VIEW return view.value-3
           auto *fn = const_cast<MirFunctionInstance *>(
               copy.findFunctionInstance(selected->id));
           change(*fn);
-          require(!gti_test::verifyMir(copy).valid(), message);
+          require(!lang::verifyMirProgram(copy).valid(), message);
         };
         const auto stage = [&](MirBody &body) -> MirInstruction & {
           for (auto &block : body.blocks)
@@ -231,7 +228,7 @@ int main() { mut int x=3; int y=4; Pair<_,_> pair{x,y}; VIEW return view.value-3
                     for (auto &input : b.instructions)
                       if (input.id == inputId)
                         change(*body, input);
-                  require(!gti_test::verifyMir(copy).valid(), message);
+                  require(!lang::verifyMirProgram(copy).valid(), message);
                 };
                 mutate(
                     [&](auto &, auto &input) {

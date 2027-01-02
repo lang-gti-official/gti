@@ -67,7 +67,7 @@ int main() {
       analyzeWithStandardLibrary(exactPath.string(), exactSource);
   expect(exact.canGenerateCode(), "exact native aliases remain valid GTI");
   if (exact.canGenerateCode()) {
-    expect(gti_test::verifyMir(exact.mir).valid(),
+    expect(lang::verifyMirProgram(exact.mir).valid(),
            "exact native aliases produce verified MIR");
     std::size_t fixtureEnums = 0;
     for (const auto &enumeration : exact.hir.enumDeclarations())

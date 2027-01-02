@@ -43,7 +43,7 @@ void testStagedExtraction(std::string_view name,
   expect(frontend.canGenerateCode(), "inline expected payloads must verify");
   if (!frontend.canGenerateCode())
     return;
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "inline expected payloads must produce verified MIR");
   std::string error;
   expect(gti_test::llvmEmits(frontend, lang::OptimizationLevel::O0,
@@ -157,7 +157,7 @@ void testStagedExtraction(std::string_view name,
         }
       }
       expect(changed, "each staging mutation must hit its intended record");
-      expect(!gti_test::verifyMir(malformed).valid(),
+      expect(!lang::verifyMirProgram(malformed).valid(),
              "MIR must reject mismatched argument identity or failure cleanup");
     }
   }

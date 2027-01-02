@@ -149,7 +149,7 @@ void checkComposedAuthorities(const lang::FrontendResult &result) {
           .body.loans[loan.id - 1]
           .additionalDependencies[0]
           .source = loan.source;
-      expect(!gti_test::verifyMir(collapsed).valid(),
+      expect(!lang::verifyMirProgram(collapsed).valid(),
              "MIR rejects collapsing independent composed-reference origins");
 
       auto early = body;
@@ -207,7 +207,7 @@ void checkScopeMir(const lang::FrontendResult &result, bool records) {
                   malformed.functionInstances());
           change(
               functions[bodyIndex].body.blocks[blockIndex].instructions[index]);
-          return gti_test::verifyMir(malformed).valid();
+          return lang::verifyMirProgram(malformed).valid();
         };
         expect(!mutate([](auto &call) {
           call.definedFailure.propagation = lang::FailurePropagationKind::None;
@@ -243,13 +243,10 @@ void checkScopeMir(const lang::FrontendResult &result, bool records) {
   expect(found, "fixture contains its executable MIR parallel scope");
 }
 
-// The program as it is judged, and its loan records from the earlier checker.
+// The same program, for the tests that change its MIR by hand.
 lang::FrontendResult invocationRecords(const std::string &body,
                                        bool privateDeclaration = true) {
-  return gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
-    return invocation(body, true, lang::FrontendPhase::Mir, privateDeclaration,
-                      options.borrowCheck);
-  });
+  return invocation(body, true, lang::FrontendPhase::Mir, privateDeclaration);
 }
 
 void checkInvocations() {
@@ -329,7 +326,7 @@ void checkInvocations() {
     for (const auto &diagnostic : mixed.diagnostics)
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     if (!mixed.canGenerateCode())
-      for (const auto &error : gti_test::verifyMir(mixed.mir).errors)
+      for (const auto &error : lang::verifyMirProgram(mixed.mir).errors)
         if (const auto *function = mixed.mir.findFunctionInstance(error.owner))
           std::cerr << source << '\n'
                     << lang::MirPrinter{}.print(function->body);
@@ -390,7 +387,7 @@ void checkInvocations() {
         result.hirValid &&
             lang::verifyHirProgramPlans(result.semantics, result.hir).valid(),
         "scoped invocation preserves an exact verified HIR task group");
-    expect(result.mirValid && gti_test::verifyMir(result.mir).valid(),
+    expect(result.mirValid && lang::verifyMirProgram(result.mir).valid(),
            "scoped invocation preserves verified MIR task loans and join-all");
     checkScopeMir(result, false);
     checkScopeMir(invocationRecords(body), true);
@@ -576,7 +573,7 @@ void checkProductionLowering() {
     expect(result.canGenerateCode(),
            "public parallel wrapper has verified source ownership");
     if (!result.canGenerateCode()) {
-      for (const auto &error : gti_test::verifyMir(result.mir).errors) {
+      for (const auto &error : lang::verifyMirProgram(result.mir).errors) {
         std::cerr << error.message << '\n';
         if (const auto *function = result.mir.findFunctionInstance(error.owner))
           std::cerr << lang::MirPrinter{}.print(function->body);
@@ -584,7 +581,7 @@ void checkProductionLowering() {
       continue;
     }
     bool checkedPackCleanup = false;
-    const auto records = gti_test::earlierRecords(analyze, options);
+    const auto records = analyze(options);
     for (const auto &function : records.mir.functionInstances()) {
       for (const auto &loan : function.body.loans) {
         const auto *source = function.body.findPlace(loan.source);
@@ -599,7 +596,7 @@ void checkProductionLowering() {
             malformed.functionInstances());
         functions[function.id - 1].body.loans[loan.id - 1].lifecycleBound =
             false;
-        expect(!gti_test::verifyMir(malformed).valid(),
+        expect(!lang::verifyMirProgram(malformed).valid(),
                "owning pack entries cannot lose destructor-bound retention");
       }
     }

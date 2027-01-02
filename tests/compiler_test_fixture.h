@@ -143,7 +143,7 @@ analyzeEmissionFixture(std::string_view source,
                 << diagnostic.message << '\n';
     }
   } else {
-    expect(gti_test::verifyMir(frontend.mir).valid(),
+    expect(lang::verifyMirProgram(frontend.mir).valid(),
            "an emission fixture should produce verified MIR");
   }
   return frontend;

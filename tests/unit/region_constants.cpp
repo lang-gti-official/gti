@@ -90,7 +90,6 @@ FrontendResult analyze(const std::string &main, const std::string &library = {},
     std::ofstream(directory / "library.gti") << library;
   std::ofstream(directory / "main.gti") << main;
   FrontendOptions options;
-  options.borrowCheck.enforce = true;
   options.stopAfter = stop;
   auto result =
       Frontend(options).analyze(directory / "main.gti", std::nullopt,
@@ -192,7 +191,6 @@ GTI_UNIT_TEST(region_check_staged_acceptance) {
   int failures = 0;
   bool ran = false;
   FrontendOptions options;
-  options.borrowCheck.enforce = true;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     const RegionCheckReport whole = checkRegions(hir, mir, schemes);
@@ -253,9 +251,8 @@ GTI_UNIT_TEST(region_check_staged_acceptance) {
   return failures + check(ran, "the program was not judged", result);
 }
 
-// The earlier checker accepts what these programs run. The programs it judged,
-// their proofs and their results must not answer for the lifetime check, and
-// the other way round. An editor keeps both kinds of analysis in one process.
+// An analysis judges the constants and macros that it runs itself. It reads and
+// fills no store of macro proofs, whatever an editor keeps between analyses.
 GTI_UNIT_TEST_OWN_ENGINE(region_constants_from_no_store) {
   static std::map<std::string, std::string, std::less<>> proofs;
   static std::size_t reads = 0, writes = 0, hits = 0;
@@ -318,12 +315,9 @@ GTI_UNIT_TEST_OWN_ENGINE(region_constants_from_no_store) {
     }
   };
   int failures = 0;
-  // Without editor state the earlier check's proof has the very key that an
-  // analysis without stores asks for.
   for (const bool editor : {false, true}) {
-    const auto run = [&](EditorState &state, bool native) {
+    const auto run = [&](EditorState &state) {
       FrontendOptions options;
-      options.borrowCheck = {.enforce = native};
       options.stopAfter = FrontendPhase::Semantics;
       if (editor) {
         options.cache = state.cache;
@@ -353,40 +347,21 @@ GTI_UNIT_TEST_OWN_ENGINE(region_constants_from_no_store) {
                          : "import \"library.gti\";\n"
                            "int main() { return pick!({7}) - 7; }\n");
       };
-      // Filled by the earlier check, then read by the lifetime check.
       write(wrongBody, "wrong()");
       proofs.clear();
-      EditorState filled;
-      const auto off = run(filled, false);
-      expect(off.semanticValid, "the earlier check refused it", off);
-      expect(constant || writes != 0, "the store was not filled", off);
-      const auto again = run(filled, false);
-      expect(again.semanticValid && (constant || editor || hits != 0),
-             "the store was not used", again);
-      const auto on = run(filled, true);
-      expect(!on.semanticValid && reports(on, reason) && !reads && !writes,
-             "a stored program answered for the lifetime check", on);
-      const auto after = run(filled, false);
-      expect(after.semanticValid, "the lifetime check spoiled a store", after);
-
-      // Filled by the lifetime check, which leaves nothing.
-      proofs.clear();
-      EditorState fresh;
-      const auto first = run(fresh, true);
-      expect(!first.semanticValid && reports(first, reason) && !reads &&
-                 !writes,
-             "the lifetime check accepted it", first);
-      const auto second = run(fresh, false);
-      expect(second.semanticValid && !hits,
-             "the refusal answered for the earlier check", second);
+      EditorState state;
+      for (int time = 0; time < 2; ++time) {
+        const auto wrong = run(state);
+        expect(!wrong.semanticValid && reports(wrong, reason) && !reads &&
+                   !writes,
+               "the wrong program was accepted", wrong);
+      }
       write(rightBody, "right()");
-      proofs.clear();
-      const auto right = run(fresh, true);
-      expect(right.semanticValid && !reads && !writes && proofs.empty(),
-             "the lifetime check filled a store", right);
-      const auto last = run(fresh, false);
-      expect(last.semanticValid && !hits,
-             "the earlier check used what the other one accepted", last);
+      for (int time = 0; time < 2; ++time) {
+        const auto right = run(state);
+        expect(right.semanticValid && !reads && !writes && proofs.empty(),
+               "the corrected program was refused or filled a store", right);
+      }
     }
   }
   std::filesystem::remove_all(directory);

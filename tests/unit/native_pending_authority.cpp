@@ -23,8 +23,6 @@ struct MirNativePolicyTestAccess {
 } // namespace lang
 
 GTI_UNIT_TEST(native_pending_authority) {
-  gti_unit::useEarlierBorrowCheck("both checks, chosen by its own options");
-
   using namespace lang;
   int failures = 0;
   const auto require = [&](bool value, const char *why) {

@@ -1,6 +1,6 @@
 """Exact review records for generated RFC 0021 comparisons.
 
-The Rust language decisions and compatibility approvals belong to borrow_gate.
+`rust_borrow_decisions.json` has the reviewed differences from Rust.
 A replay review only explains observations that have complete evidence.
 """
 import hashlib
@@ -190,3 +190,32 @@ def assess(record: dict, context: dict, tags: list[str], review: dict | None) ->
         else:
             pending.add("stale_or_inapplicable_replay_review")
     return {"evidence_sha256": stamp, "review": accepted, "unresolved": sorted(pending)}
+
+
+def load_decisions(path: Path) -> dict[str, dict]:
+    """Reviewed language decisions are exact, separate from progress exemptions."""
+    entries = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(entries, list):
+        raise ValueError("decisions must be a list of exact reviewed cases")
+    found = {}
+    fields = {"key", "gti_sha256", "rust_sha256", "outcomes", "rationale", "review"}
+    for entry in entries:
+        if set(entry) - {"compatibility_review"} != fields or not entry["key"] or entry["key"] in found:
+            raise ValueError("malformed or repeated reviewed decision")
+        if any(not re.fullmatch(r"[0-9a-f]{64}", entry[field]) for field in ("gti_sha256", "rust_sha256")):
+            raise ValueError("reviewed decision requires exact source hashes")
+        if entry["outcomes"] not in ({"gti": "accept", "rust": "reject"}, {"gti": "reject", "rust": "accept"}):
+            raise ValueError("reviewed decisions cannot excuse unknown or equal outcomes")
+        if not entry["rationale"].strip() or not entry["review"].strip():
+            raise ValueError("reviewed decision requires a written rationale and review reference")
+        found[entry["key"]] = entry
+    return found
+
+
+def decision_matches(result: dict, decision: dict, gti: str, rust: str | None) -> bool:
+    if rust is None or result.get("elsewhere") or result.get("accepted_wrong"):
+        return False
+    actual = {"gti": result["new"]["kind"], "rust": result["rust"]["kind"]}
+    return (actual == decision["outcomes"] and result["key"] == decision["key"]
+            and hashlib.sha256(gti.encode("utf-8")).hexdigest() == decision["gti_sha256"]
+            and hashlib.sha256(rust.encode("utf-8")).hexdigest() == decision["rust_sha256"])

@@ -1552,9 +1552,9 @@ int32_t main() { return selected(true) == 1 ? 0 : 1; }
         std::numeric_limits<lang::MirValueId>::max());
     std::sort(forged.begin(), forged.end(), lang::mirTransformRecordLess);
   }
-  expect(sparse != forged.end() &&
-             !gti_test::verifyMirRewrites(frontend.mir, optimized.mir, forged)
-                  .valid(),
+  expect(sparse != forged.end() && !lang::verifyMirOptimizationCoherence(
+                                        frontend.mir, optimized.mir, forged)
+                                        .valid(),
          "SCCP coherence replay should reject forged sparse evidence");
 }
 

@@ -1,5 +1,5 @@
 // A type argument that names the last one twice has twice the parts at each step. The limit must be reached without walking each of them.
-import std;
+import std.memory; import std.optional;
 class Two<T> { public: T a; T b; Two(T a, T b) : a(a), b(b) {} };
 class Both<A, B> { public: A a; B b; Both(A a, B b) : a(a), b(b) {} };
 

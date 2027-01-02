@@ -10,9 +10,6 @@
 #include <iostream>
 
 GTI_UNIT_TEST(lowering_reuse) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   const auto root = std::filesystem::current_path() / "framework";
   const auto api = root / "transition.gti";

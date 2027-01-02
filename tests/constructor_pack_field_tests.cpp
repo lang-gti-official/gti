@@ -17,7 +17,7 @@ int main() {
     expect(frontend.canGenerateCode(), "owning constructor packs must verify");
     if (!frontend.canGenerateCode())
       continue;
-    expect(gti_test::verifyMir(frontend.mir).valid(),
+    expect(lang::verifyMirProgram(frontend.mir).valid(),
            "constructor pack fields must produce verified MIR");
     std::string error;
     expect(gti_test::llvmEmits(frontend, lang::OptimizationLevel::O0,
@@ -56,7 +56,7 @@ int main() {
                 .projections.front()
                 .constantIndex = UINT64_MAX;
           expect(
-              !gti_test::verifyMir(malformed).valid(),
+              !lang::verifyMirProgram(malformed).valid(),
               "constructor pack entry, binding and ordinal forgery must fail");
         }
       }

@@ -177,7 +177,7 @@ void testSemanticAndLoweringRoots() {
          "export rows should be canonicalized by public symbol");
   expect(
       lang::verifyHirProgramPlans(frontend.semantics, frontend.hir).valid() &&
-          gti_test::verifyMir(frontend.mir).valid(),
+          lang::verifyMirProgram(frontend.mir).valid(),
       "verified HIR and MIR should retain exact embedding roots");
   expect(!frontend.failureMetadata.sites().empty() &&
              frontend.failureMetadata == frontend.mir.failureMetadata(),
@@ -228,7 +228,7 @@ void testSemanticAndLoweringRoots() {
   if (corruptedMirPlan) {
     corruptedMirPlan->exports.front().symbol = "zz_out_of_order";
   }
-  expect(!gti_test::verifyMir(corruptedMir).valid(),
+  expect(!lang::verifyMirProgram(corruptedMir).valid(),
          "MIR verification should reject a forged export order");
 
   lang::OptimizationPipeline pipeline;

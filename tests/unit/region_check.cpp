@@ -5804,9 +5804,6 @@ int main() { return two() + read() + after(); }
 // Lowering can give up on a part of a body and go on. The check must not
 // accept what is left. An endless loop leaves nothing out.
 GTI_UNIT_TEST(region_check_incomplete_bodies) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   // One error can stand for a part that several bodies lack.
   const int instances = check(
       "instances", R"(

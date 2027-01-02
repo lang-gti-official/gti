@@ -4,9 +4,6 @@
 #include "unit_test.h"
 
 GTI_UNIT_TEST(copied_pack_result) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   const auto result = lang::Frontend().analyze("copied-pack.gti", R"(
 class View {
   int& value;
@@ -27,7 +24,7 @@ int main() {
   return read(View(x), 0, View(y));
 }
 )");
-  if (!result.canGenerateCode() || !gti_test::verifyMir(result.mir).valid())
+  if (!result.canGenerateCode() || !lang::verifyMirProgram(result.mir).valid())
     return 1;
   auto changed = result.mir;
   for (const auto &function : changed.functionInstances()) {
@@ -54,7 +51,7 @@ int main() {
       if (loan.source != first)
         return 2;
       loan.source = last;
-      return gti_test::verifyMir(changed).valid() ? 3 : 0;
+      return lang::verifyMirProgram(changed).valid() ? 3 : 0;
     }
   }
   return 4;

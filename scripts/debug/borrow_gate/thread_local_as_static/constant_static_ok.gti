@@ -1,5 +1,0 @@
-//@ execution-profile: concurrent
-int zero = 0;
-
-int&<static> number() { return zero; }
-int main() { return number(); }

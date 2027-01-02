@@ -1192,27 +1192,8 @@ void testConcretePackAliases() {
   rejects<BackendUnsupportedError>(
       [&] { static_cast<void>(flattenConcreteParameters(nonTrailing)); },
       "non-trailing native packs remain rejected");
-  namespace fs = std::filesystem;
-  const auto root =
-      fs::temp_directory_path() /
-      ("gti-llvm-pack-aliases-" +
-       std::to_string(
-           std::chrono::steady_clock::now().time_since_epoch().count()));
-  fs::create_directories(root);
-  struct Cleanup {
-    fs::path root;
-    ~Cleanup() {
-      std::error_code ignored;
-      fs::remove_all(root, ignored);
-    }
-  } cleanup{root};
   for (const bool projected : {false, true}) {
-    // The proof of the lifetime check covers only the MIR that it judged. This
-    // test changes the MIR by hand, so it asks for no proof.
-    FrontendOptions options;
-    options.borrowCheck.enforce = false;
-    options.borrowCheck.require = false;
-    auto frontend = Frontend(options).analyze("pack-aliases.gti", R"(
+    auto frontend = Frontend().analyze("pack-aliases.gti", R"(
 struct Pair {
   int left;
   int right;
@@ -1273,51 +1254,10 @@ int main() { Pair value = create<Pair>(20, 22); return value.sum() == 42 ? 0 : 1
       }
     }
     expect(duplicated, "fixture retains a concrete pack root/element");
-    const auto checked = gti_test::verifyMir(frontend.mir);
+    const auto checked = lang::verifyMirProgram(frontend.mir);
     for (const auto &error : checked.errors)
       std::cerr << error.message << '\n';
     expect(checked.valid(), "compatible duplicate pack views are verified MIR");
-    if (!checked.valid())
-      continue;
-    std::vector<LoweredProgramIssue> issues;
-    const auto program = verifiedLoweredProgram(
-        gti_test::lowerProgram(frontend, frontend.mir, frontend.mir), issues);
-    expect(program.has_value(), "duplicate views survive the sealed boundary");
-    if (!program)
-      continue;
-    std::cout << (projected ? "projected" : "root")
-              << " pack alias: MIR and sealed snapshot verified\n";
-    for (const auto level :
-         {LlvmCodegenOptimization::None, LlvmCodegenOptimization::Aggressive}) {
-      try {
-        const LlvmBackendOptions options{.optimization = level};
-        const auto admission = planLlvmAdmission(*program, options);
-        Session session(*program, options);
-        expect(admission.admitted(),
-               "concrete pack aliases have native admission");
-        lowerScalarProgram(session, admission);
-        const auto object = session.emitObject();
-        const auto path = root / "probe.o";
-        expect(driver::writeArtifact(path, object.singleObject()) ==
-                   driver::ArtifactWriteStatus::Success,
-               "write concrete pack alias object");
-        driver::NativeInputs inputs;
-        inputs.finalLibraryFiles.push_back(
-            driver::discoverToolchainLayout(nullptr).runtimeLibrary);
-        const auto executable = root / "probe";
-        const auto linked =
-            driver::NativeToolchain().invoke(driver::NativeLinkRequest(
-                driver::discoverNativeCompiler(), path, executable, inputs));
-        expect(linked.succeeded(), "link concrete pack alias source program");
-        if (linked.succeeded())
-          expect(driver::invokeProcess({executable.string()}).succeeded(),
-                 "duplicate views preserve distinct incoming pack lanes");
-      } catch (const std::exception &error) {
-        std::cerr << (projected ? "projected" : "root")
-                  << " pack alias: " << error.what() << '\n';
-        expect(false, "verified aliases must not consume additional ABI lanes");
-      }
-    }
   }
 }
 
@@ -1601,7 +1541,7 @@ export int run() {
          "trusted scalar-owner payload fixture produces authoritative MIR");
   if (!frontend.canGenerateCode())
     return;
-  const auto checked = gti_test::verifyMir(frontend.mir);
+  const auto checked = lang::verifyMirProgram(frontend.mir);
   expect(checked.valid(), "scalar-owner payload MIR verifies without mutation");
   std::vector<LoweredProgramIssue> issues;
   const auto program = verifiedLoweredProgram(

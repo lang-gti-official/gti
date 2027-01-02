@@ -10,7 +10,6 @@
 #include "gti/mir_effects.h"
 #include "gti/mir_verification_cache.h"
 #include "gti/region_check.h"
-#include "gti/semantic_analyzer.h"
 #include "unit_test.h"
 
 #include <algorithm>
@@ -38,10 +37,8 @@ using Inspect = std::function<int(RegionSchemeProvider &, const HirProgram &,
 int inspect(const std::string &source, const Inspect &inspect,
             std::string_view overlooked = {}, std::string_view added = {},
             const char *file = "std/thread.gti",
-            const std::filesystem::path &program = "made-up.gti",
-            bool enforce = false) {
+            const std::filesystem::path &program = "made-up.gti") {
   FrontendOptions options;
-  options.borrowCheck.enforce |= enforce;
   int failures = 1;
   if (!overlooked.empty())
     options.overlook = [overlooked](const Diagnostic &error) {
@@ -384,7 +381,7 @@ int main() { return first + look!(1) + Pair::size + eight + fields() - 41; }
         [](RegionSchemeProvider &, const HirProgram &, const MirProgram &) {
           return 0;
         },
-        {}, {}, "std/thread.gti", "made-up.gti", true);
+        {}, {}, "std/thread.gti", "made-up.gti");
     failures += expect(WrittenTypes::compareKept > before, "no table was kept");
   }
   return failures;
@@ -942,27 +939,6 @@ int main() { return make() - 2; }
       });
 }
 
-// A store of programs that an earlier compilation has verified does not say
-// what the lifetime check thinks of them.
-// The case asks `SemanticVisitor` directly. No program gets there:
-// `Frontend` already takes the store away (frontend.cpp:2512).
-GTI_UNIT_TEST(region_made_up_store_of_verified_programs) {
-  int failures = 0;
-  for (const bool first : {true, false})
-    for (const bool native : {true, false}) {
-      const auto cache = std::make_shared<MirVerificationCache>();
-      SemanticVisitor visitor;
-      if (first)
-        visitor.setNativeBorrowCheck(native);
-      visitor.setProceduralVerificationCache(cache);
-      if (!first)
-        visitor.setNativeBorrowCheck(native);
-      failures += expect((cache.use_count() == 1) == native,
-                         "the check has the wrong store");
-    }
-  return failures;
-}
-
 // A body for a type that is not known yet may name it. Then nothing in the body
 // has that type, or the check would have to know what it holds.
 // Changed: the type of what `one` computes, in a program that is taken for the
@@ -1162,7 +1138,7 @@ GTI_UNIT_TEST(region_function_pointer_inside_a_foreign_result) {
 // Changed: one fact at a time says that a part is missing. The program itself
 // is accepted, for `run` can only be `other`. No build with the check leaves a
 // body out: Frontend asks for every body then, reuses none of an earlier build
-// and binds no package (frontend.cpp, where `borrowCheck.require` is read).
+// and binds no package (frontend.cpp).
 GTI_UNIT_TEST(region_made_up_program_with_a_part_left_out) {
   return inspect(
       R"(import std.functional;

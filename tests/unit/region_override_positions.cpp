@@ -247,9 +247,6 @@ int main() { Impl value{}; return send(value); }
 }
 
 GTI_UNIT_TEST(region_check_captured_override_bound_receiver) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   using namespace lang;
   unsigned failures = 0, hooks = 0;
   const auto require = [&](bool ok, const char *what) {

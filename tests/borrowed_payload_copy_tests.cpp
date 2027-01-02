@@ -75,7 +75,7 @@ int main() {
   expect(positive.canGenerateCode(), "shared class and multi-origin enum "
                                      "copies retain exact dependency groups");
   if (positive.canGenerateCode()) {
-    expect(gti_test::verifyMir(positive.mir).valid(),
+    expect(lang::verifyMirProgram(positive.mir).valid(),
            "copied borrowed enums produce verified MIR");
     std::string error;
     expect(gti_test::llvmEmits(positive, lang::OptimizationLevel::O0,
@@ -83,12 +83,8 @@ int main() {
            "copied borrowed enums retain native representation: " + error);
     const auto library =
         std::filesystem::path(__FILE__).parent_path().parent_path() / "stdlib";
-    const auto records =
-        gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
-          return lang::Frontend(options).analyze("borrowed-copy.gti", copies,
-                                                 {library / "prelude.gti"}, {},
-                                                 {library});
-        });
+    const auto records = lang::Frontend().analyze(
+        "borrowed-copy.gti", copies, {library / "prelude.gti"}, {}, {library});
     std::size_t aliases = 0;
     for (const auto &function : records.mir.functionInstances())
       for (const auto &loan : function.body.loans) {
@@ -111,7 +107,7 @@ int main() {
               continue;
             changed.additionalDependencies.clear();
           }
-          expect(!gti_test::verifyMir(malformed).valid(),
+          expect(!lang::verifyMirProgram(malformed).valid(),
                  "copy aliases reject substituted tag/access/path or omitted "
                  "origin");
         }
@@ -196,7 +192,7 @@ Holder<a> nested<lifetime a>(int&<a> owner) {
 int main() { return 0; }
 )gti");
     expect(nestedReturn.canGenerateCode() &&
-               gti_test::verifyMir(nestedReturn.mir).valid(),
+               lang::verifyMirProgram(nestedReturn.mir).valid(),
            "a nested payload copy transfers the caller's external region");
     const auto localReturn =
         analyzeWithStandardLibrary("nested-local-return.gti", prefix + R"gti(

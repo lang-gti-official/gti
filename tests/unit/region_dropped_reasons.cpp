@@ -157,7 +157,6 @@ GTI_UNIT_TEST(region_static_call_through_a_class_of_another_module) {
                                     .modules = {{"keeper", keeper}}};
   FrontendOptions options;
   options.lowerEntryUnitOnly = true;
-  options.borrowCheck.enforce = true;
   const auto valid = [&](const std::string &main) {
     const auto result = Frontend(options).analyze(
         root / "main.gti", "import keeper;\n" + main, {library / "prelude.gti"},

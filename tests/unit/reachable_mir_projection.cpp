@@ -7,9 +7,6 @@
 #include <iostream>
 
 GTI_UNIT_TEST(reachable_mir_projection) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   const auto source = R"gti(
     mut int seed = 4;
@@ -85,9 +82,6 @@ GTI_UNIT_TEST(reachable_mir_projection) {
 }
 
 GTI_UNIT_TEST(reachable_mir_checks_unused_bodies) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   FrontendWorkMetrics work;
   FrontendOptions options;
@@ -140,9 +134,6 @@ GTI_UNIT_TEST(reachable_mir_checks_unused_bodies) {
 // Dynamic receivers and TLS still have their final closed-world contracts
 // when the discarded application declares another override.
 GTI_UNIT_TEST(reachable_mir_virtual_storage) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   FrontendWorkMetrics work;
   FrontendOptions options;

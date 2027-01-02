@@ -1,4 +1,0 @@
-enum class Tree { leaf, node(Tree inner) };
-int main() {
-  return 0;
-}

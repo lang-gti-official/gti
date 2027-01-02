@@ -1,8 +1,0 @@
-import std.string_view;
-interface Root { std::string_view<a> pick<lifetime a>(std::string_view<a> x); };
-class Stat : public Root {
-public:
-  Stat() = default;
-  std::string_view<static> pick<lifetime a>(std::string_view<a> x) override { return "ab"; }
-};
-int main() { Stat s{}; return s.pick("c") == "ab" ? 0 : 1; }

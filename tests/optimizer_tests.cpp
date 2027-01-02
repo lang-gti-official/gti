@@ -34,14 +34,10 @@ void expect(bool condition, const std::string &message) {
   }
 }
 
-// For the tests that damage loans, or that ask when a loan begins and ends.
-// Only the earlier checker's loans say it. The program itself is judged as
-// every program is.
+// For the tests that change MIR by hand, or ask what lowering recorded.
 lang::FrontendResult analyzeRecords(const std::string &name,
                                     const std::string &source) {
-  return gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
-    return lang::Frontend(options).analyze(name, source);
-  });
+  return lang::Frontend().analyze(name, source);
 }
 
 const lang::MirBody *findFunction(const lang::FrontendResult &frontend,
@@ -298,7 +294,8 @@ void testCheckedIntegerContract() {
          "checked unsigned arithmetic should match every uint8_t input pair");
 }
 
-void testMirIntegrityAndIdentityPipeline(lang::FrontendOptions options = {}) {
+void testMirIntegrityAndIdentityPipeline() {
+  lang::FrontendOptions options;
   const lang::FrontendResult frontend =
       lang::Frontend(options).analyze("optimizer-foundation.gti", R"(
 extern "C" {
@@ -484,7 +481,7 @@ int main() {
   }
 
   const lang::MirVerificationResult verified =
-      gti_test::verifyMir(frontend.mir);
+      lang::verifyMirProgram(frontend.mir);
   expect(verified.valid(),
          "the reusable verifier should accept frontend-produced MIR");
 
@@ -810,234 +807,13 @@ int main() {
 
   const auto hasProgramVerificationMessage = [](const lang::MirProgram &program,
                                                 std::string_view text) {
-    const lang::MirVerificationResult result = gti_test::verifyMir(program);
+    const lang::MirVerificationResult result = lang::verifyMirProgram(program);
     return !result.valid() &&
            std::any_of(result.errors.begin(), result.errors.end(),
                        [&](const lang::MirVerificationError &error) {
                          return error.message.find(text) != std::string::npos;
                        });
   };
-
-  // These damage loans and the summaries of what a call borrows, which only the
-  // earlier checker reads. Its own analysis gets them.
-  if (frontend.mir.requiresNativeBorrowProof()) {
-    options.borrowCheck.enforce = false;
-    testMirIntegrityAndIdentityPipeline(options);
-  } else {
-    if (aliasHir != nullptr && aliasMir != nullptr && aliasLoan != nullptr &&
-        aliasReturnLoan != nullptr) {
-      lang::MirBody missingFormalCarrier = aliasMir->body;
-      lang::MirLoan &missingCarrier =
-          missingFormalCarrier.loans[aliasLoan->id - 1];
-      std::erase(missingCarrier.carriers, aliasHir->parameterBindings.front());
-      const lang::MirVerificationResult missingCarrierResult =
-          lang::verifyMirBody(missingFormalCarrier);
-      expect(!missingCarrierResult.valid() &&
-                 std::any_of(missingCarrierResult.errors.begin(),
-                             missingCarrierResult.errors.end(),
-                             [](const lang::MirVerificationError &error) {
-                               return error.message.find(
-                                          "remains one of its carriers") !=
-                                      std::string::npos;
-                             }),
-             "the verifier should reject an entry loan that drops its formal "
-             "source binding from the carrier set");
-
-      lang::MirProgram wrongFormalCarrier = frontend.mir;
-      auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
-          wrongFormalCarrier.functionInstances());
-      lang::MirFunctionInstance &wrongAlias = functions[aliasHir->id - 1];
-      // The entry loan is the summarized formal source that also carries the
-      // local aliases; the published Return loan carries nothing.
-      lang::MirLoan &wrongLoan = wrongAlias.body.loans[aliasLoan->id - 1];
-      const auto localCarrier =
-          std::find_if(wrongLoan.carriers.begin(), wrongLoan.carriers.end(),
-                       [&](lang::HirBindingId binding) {
-                         return binding != aliasHir->parameterBindings.front();
-                       });
-      const lang::HirBindingId localAlias =
-          localCarrier == wrongLoan.carriers.end() ? 0 : *localCarrier;
-      const auto aliasPlace = std::find_if(
-          wrongAlias.body.places.begin(), wrongAlias.body.places.end(),
-          [&](const lang::MirPlace &place) {
-            return place.root == lang::MirPlaceRootKind::Binding &&
-                   place.binding == localAlias;
-          });
-      if (aliasPlace != wrongAlias.body.places.end()) {
-        wrongLoan.source = aliasPlace->id;
-      }
-      expect(
-          localCarrier != wrongLoan.carriers.end() &&
-              aliasPlace != wrongAlias.body.places.end() &&
-              hasProgramVerificationMessage(
-                  wrongFormalCarrier,
-                  "does not originate from the summarized formal parameter"),
-          "additional aliases may be carriers, but the verifier should reject "
-          "one substituted for the summarized formal source");
-    }
-
-    if (relayMir != nullptr) {
-      lang::MirProgram invalidSummary = frontend.mir;
-      auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
-          invalidSummary.functionInstances());
-      functions[relayMir->id - 1].returnBorrowParameter =
-          functions[relayMir->id - 1].parameterTypes.size();
-      expect(hasProgramVerificationMessage(invalidSummary,
-                                           "outside the formal parameters"),
-             "the verifier should reject an out-of-range return dependency "
-             "summary index");
-
-      lang::MirProgram wrongReturnSource = frontend.mir;
-      auto &wrongReturnFunctions =
-          const_cast<std::vector<lang::MirFunctionInstance> &>(
-              wrongReturnSource.functionInstances());
-      lang::MirFunctionInstance &wrongRelay =
-          wrongReturnFunctions[relayMir->id - 1];
-      const lang::HirBindingId wrongBinding = wrongRelay.parameterBindings[1];
-      const auto wrongPlace = std::find_if(
-          wrongRelay.body.places.begin(), wrongRelay.body.places.end(),
-          [&](const lang::MirPlace &place) {
-            return place.root == lang::MirPlaceRootKind::Binding &&
-                   place.binding == wrongBinding;
-          });
-      if (wrongPlace != wrongRelay.body.places.end()) {
-        for (lang::MirLoan &loan : wrongRelay.body.loans) {
-          if (loan.kind == lang::MirLoanKind::Return && loan.escapes) {
-            loan.source = wrongPlace->id;
-            loan.carriers = {wrongBinding};
-          }
-        }
-      }
-      expect(wrongPlace != wrongRelay.body.places.end() &&
-                 hasProgramVerificationMessage(
-                     wrongReturnSource,
-                     "does not originate from the summarized formal parameter"),
-             "the verifier should reject an escaping return loan whose source "
-             "is a different formal parameter");
-    }
-
-    if (mainMir != nullptr && relayCall != nullptr && relayCall->loan) {
-      lang::MirProgram wrongCallSource = frontend.mir;
-      auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
-          wrongCallSource.functionInstances());
-      lang::MirFunctionInstance &wrongMain = functions[mainHir->id - 1];
-      lang::MirInstruction *wrongCall = nullptr;
-      for (lang::MirBlock &block : wrongMain.body.blocks) {
-        const auto call = std::find_if(
-            block.instructions.begin(), block.instructions.end(),
-            [&](const lang::MirInstruction &instruction) {
-              return instruction.kind == lang::MirInstructionKind::Call &&
-                     instruction.functionTarget == relayHir->id;
-            });
-        if (call != block.instructions.end()) {
-          wrongCall = &*call;
-          break;
-        }
-      }
-      if (wrongCall != nullptr && wrongCall->loan) {
-        lang::MirLoan &loan = wrongMain.body.loans[*wrongCall->loan - 1];
-        const auto different = std::find_if(
-            wrongMain.body.places.begin(), wrongMain.body.places.end(),
-            [&](const lang::MirPlace &place) {
-              return place.id != loan.source &&
-                     place.root == lang::MirPlaceRootKind::Binding;
-            });
-        if (different != wrongMain.body.places.end()) {
-          loan.source = different->id;
-        }
-      }
-      expect(wrongCall != nullptr &&
-                 hasProgramVerificationMessage(
-                     wrongCallSource,
-                     "does not preserve the selected receiver or argument "
-                     "source identity"),
-             "the verifier should reject call-result metadata whose loan loses "
-             "the selected caller-side source identity");
-    }
-
-    if (mainMir != nullptr && viewConstruct != nullptr && viewConstruct->loan &&
-        viewConstructorHir != nullptr) {
-      lang::MirProgram wrongConstructParameter = frontend.mir;
-      auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
-          wrongConstructParameter.functionInstances());
-      lang::MirFunctionInstance &wrongMain = functions[mainHir->id - 1];
-      lang::MirInstruction *wrongConstruct = nullptr;
-      for (lang::MirBlock &block : wrongMain.body.blocks) {
-        const auto construct = std::find_if(
-            block.instructions.begin(), block.instructions.end(),
-            [&](const lang::MirInstruction &instruction) {
-              return instruction.kind == lang::MirInstructionKind::Construct &&
-                     instruction.constructorTarget == viewConstructorHir->id;
-            });
-        if (construct != block.instructions.end()) {
-          wrongConstruct = &*construct;
-          break;
-        }
-      }
-      const auto ignoredBinding = std::find_if(
-          mainHir->body.bindings.begin(), mainHir->body.bindings.end(),
-          [](const lang::HirBinding &binding) {
-            return binding.variable != nullptr &&
-                   binding.variable->name().lexeme == "ignored";
-          });
-      const auto ignoredPlace =
-          ignoredBinding == mainHir->body.bindings.end()
-              ? wrongMain.body.places.end()
-              : std::find_if(
-                    wrongMain.body.places.begin(), wrongMain.body.places.end(),
-                    [&](const lang::MirPlace &place) {
-                      return place.root == lang::MirPlaceRootKind::Binding &&
-                             place.binding == ignoredBinding->id;
-                    });
-      if (wrongConstruct != nullptr && wrongConstruct->loan &&
-          ignoredPlace != wrongMain.body.places.end()) {
-        wrongConstruct->borrowArgument = 0;
-        wrongMain.body.loans[*wrongConstruct->loan - 1].source =
-            ignoredPlace->id;
-      }
-      expect(wrongConstruct != nullptr &&
-                 ignoredBinding != mainHir->body.bindings.end() &&
-                 ignoredPlace != wrongMain.body.places.end() &&
-                 hasProgramVerificationMessage(
-                     wrongConstructParameter,
-                     "does not match the target constructor summary"),
-             "the verifier should reject a Construct that substitutes a "
-             "different argument and source for the selected constructor "
-             "dependency");
-    }
-
-    if (viewConstructorMir != nullptr && viewConstructorHir != nullptr &&
-        viewConstructorMir->parameterBindings.size() == 2) {
-      lang::MirProgram wrongStoredSource = frontend.mir;
-      auto &constructors =
-          const_cast<std::vector<lang::MirConstructorInstance> &>(
-              wrongStoredSource.constructorInstances());
-      lang::MirConstructorInstance &wrongConstructor =
-          constructors[viewConstructorHir->id - 1];
-      const auto wrongParameterPlace = std::find_if(
-          wrongConstructor.body.places.begin(),
-          wrongConstructor.body.places.end(), [&](const lang::MirPlace &place) {
-            return place.root == lang::MirPlaceRootKind::Binding &&
-                   place.binding == wrongConstructor.parameterBindings[0];
-          });
-      const auto storedLoan = std::find_if(
-          wrongConstructor.body.loans.begin(),
-          wrongConstructor.body.loans.end(), [](const lang::MirLoan &loan) {
-            return loan.kind == lang::MirLoanKind::Stored && loan.escapes;
-          });
-      if (wrongParameterPlace != wrongConstructor.body.places.end() &&
-          storedLoan != wrongConstructor.body.loans.end()) {
-        storedLoan->source = wrongParameterPlace->id;
-      }
-      expect(wrongParameterPlace != wrongConstructor.body.places.end() &&
-                 storedLoan != wrongConstructor.body.loans.end() &&
-                 hasProgramVerificationMessage(
-                     wrongStoredSource,
-                     "does not originate from the summarized formal parameter"),
-             "the verifier should reject a constructor body whose escaping "
-             "stored-reference loan is redirected to another formal binding");
-    }
-  }
 
   const auto external =
       std::find_if(frontend.mir.functionInstances().begin(),
@@ -1062,7 +838,7 @@ int main() {
     missingExternal->externalSymbol.clear();
   }
   const lang::MirVerificationResult missingExternalResult =
-      gti_test::verifyMir(missingExternalSymbol);
+      lang::verifyMirProgram(missingExternalSymbol);
   expect(!missingExternalResult.valid() &&
              std::any_of(missingExternalResult.errors.begin(),
                          missingExternalResult.errors.end(),
@@ -1086,7 +862,7 @@ int main() {
     ordinaryFunction->externalSymbol = "unexpected";
   }
   const lang::MirVerificationResult unexpectedExternalResult =
-      gti_test::verifyMir(unexpectedExternalSymbol);
+      lang::verifyMirProgram(unexpectedExternalSymbol);
   expect(!unexpectedExternalResult.valid() &&
              std::any_of(unexpectedExternalResult.errors.begin(),
                          unexpectedExternalResult.errors.end(),
@@ -1464,7 +1240,7 @@ int main() {
   const lang::MirFunctionInstance *mirMain =
       main == nullptr ? nullptr : frontend.mir.findFunctionInstance(main->id);
   expect(frontend.canGenerateCode() && member != nullptr && main != nullptr &&
-             mirMain != nullptr && gti_test::verifyMir(frontend.mir).valid(),
+             mirMain != nullptr && lang::verifyMirProgram(frontend.mir).valid(),
          "the ordered-call verifier fixture should produce valid MIR");
   if (!frontend.canGenerateCode() || member == nullptr || main == nullptr ||
       mirMain == nullptr) {
@@ -1667,7 +1443,7 @@ int main() {
   const lang::MirFunctionInstance *mirMain =
       main == nullptr ? nullptr : frontend.mir.findFunctionInstance(main->id);
   expect(frontend.canGenerateCode() && accept != nullptr && main != nullptr &&
-             mirMain != nullptr && gti_test::verifyMir(frontend.mir).valid(),
+             mirMain != nullptr && lang::verifyMirProgram(frontend.mir).valid(),
          "the class-value call-input verifier fixture should produce valid "
          "MIR");
   if (!frontend.canGenerateCode() || accept == nullptr || main == nullptr ||
@@ -2097,8 +1873,8 @@ int main() {
   expect(o0.valid() && o0.report.passes.empty() &&
              lang::MirPrinter().print(o0.sourceMir()) == original &&
              lang::MirPrinter().print(o0.mir) == original &&
-             gti_test::verifyMirRewrites(o0.sourceMir(), o0.mir,
-                                         o0.report.transformations)
+             lang::verifyMirOptimizationCoherence(o0.sourceMir(), o0.mir,
+                                                  o0.report.transformations)
                  .valid(),
          "O0 should preserve the owned MIR snapshot byte-for-byte and schedule "
          "no transform");
@@ -2127,10 +1903,10 @@ int main() {
           !report.invalidation.reachability && !report.invalidation.dominance,
       "the literal-identity report should expose exact edits, shadow "
       "agreement, repair, and bounded invalidation");
-  expect(gti_test::verifyMir(o1.mir).valid() &&
+  expect(lang::verifyMirProgram(o1.mir).valid() &&
              lang::MirPrinter().print(o1.sourceMir()) == original &&
-             gti_test::verifyMirRewrites(o1.sourceMir(), o1.mir,
-                                         o1.report.transformations)
+             lang::verifyMirOptimizationCoherence(o1.sourceMir(), o1.mir,
+                                                  o1.report.transformations)
                  .valid() &&
              lang::MirPrinter().print(o1.mir) != original &&
              lang::MirPrinter().print(frontend.mir) == original,
@@ -2145,9 +1921,9 @@ int main() {
     forgedFunctions.front().constexprFunction =
         !forgedFunctions.front().constexprFunction;
   }
-  expect(changedHeader && gti_test::verifyMir(forgedHeader).valid() &&
-             !gti_test::verifyMirRewrites(o1.sourceMir(), forgedHeader,
-                                          o1.report.transformations)
+  expect(changedHeader && lang::verifyMirProgram(forgedHeader).valid() &&
+             !lang::verifyMirOptimizationCoherence(o1.sourceMir(), forgedHeader,
+                                                   o1.report.transformations)
                   .valid(),
          "optimization coherence should reject a generically valid constexpr "
          "header mutation omitted by the MIR printer");
@@ -2172,11 +1948,11 @@ int main() {
       }
     }
   }
-  expect(changedDomain && gti_test::verifyMir(forgedDomain).valid() &&
+  expect(changedDomain && lang::verifyMirProgram(forgedDomain).valid() &&
              lang::MirPrinter().print(forgedDomain) ==
                  lang::MirPrinter().print(o1.mir) &&
-             !gti_test::verifyMirRewrites(o1.sourceMir(), forgedDomain,
-                                          o1.report.transformations)
+             !lang::verifyMirOptimizationCoherence(o1.sourceMir(), forgedDomain,
+                                                   o1.report.transformations)
                   .valid(),
          "optimization coherence should compare the exact place snapshot "
          "even though the MIR printer normalizes that identity");
@@ -2242,7 +2018,7 @@ int main() {
   const std::vector<lang::MirBodyAddress> forgedHostedAddresses =
       lang::enumerateMirBodyAddresses(forgedHostedAddress);
   const lang::MirVerificationResult forgedHostedVerification =
-      gti_test::verifyMir(forgedHostedAddress);
+      lang::verifyMirProgram(forgedHostedAddress);
   expect(canRetargetHostedAddress && forgedHostedVerification.valid() &&
              !forgedHostedAddresses.empty() &&
              forgedHostedAddresses.back() ==
@@ -2250,8 +2026,9 @@ int main() {
                                       .owner = replacementEntry == nullptr
                                                    ? 0
                                                    : replacementEntry->id} &&
-             !gti_test::verifyMirRewrites(o1.sourceMir(), forgedHostedAddress,
-                                          o1.report.transformations)
+             !lang::verifyMirOptimizationCoherence(o1.sourceMir(),
+                                                   forgedHostedAddress,
+                                                   o1.report.transformations)
                   .valid(),
          "optimization coherence should freeze the exact final hosted body "
          "address even after a structurally valid entry retarget");
@@ -2513,7 +2290,8 @@ int main() {
     if (rewritten != nullptr) {
       rewritten->literalProvenance = {};
     }
-    expect(rewritten != nullptr && !gti_test::verifyMir(missingProof).valid(),
+    expect(rewritten != nullptr &&
+               !lang::verifyMirProgram(missingProof).valid(),
            "the verifier should reject a rewritten literal with its MIR "
            "provenance removed");
   }
@@ -2525,7 +2303,7 @@ int main() {
       rewritten->literalProvenance.sourceValue = *rewritten->result;
     }
     expect(rewritten != nullptr && rewritten->result &&
-               !gti_test::verifyMir(nonDominatingProof).valid(),
+               !lang::verifyMirProgram(nonDominatingProof).valid(),
            "the verifier should reject a literal rewrite whose claimed "
            "source does not strictly dominate it");
   }
@@ -2542,7 +2320,8 @@ int main() {
     if (rewritten != nullptr && rewritten->literal) {
       rewritten->literal = lang::Literal{std::uint64_t{41}};
     }
-    expect(rewritten != nullptr && !gti_test::verifyMir(unequalLiteral).valid(),
+    expect(rewritten != nullptr &&
+               !lang::verifyMirProgram(unequalLiteral).valid(),
            "the verifier should reject an in-domain rewrite literal that is "
            "not exact along its retained identity chain");
   }
@@ -2553,7 +2332,7 @@ int main() {
     if (rewritten != nullptr) {
       rewritten->literalProvenance.kind = lang::MirLiteralProvenanceKind::Count;
     }
-    expect(rewritten != nullptr && !gti_test::verifyMir(invalidKind).valid(),
+    expect(rewritten != nullptr && !lang::verifyMirProgram(invalidKind).valid(),
            "the verifier should reject an unknown literal provenance kind");
   }
   {
@@ -2565,7 +2344,7 @@ int main() {
           .kind = lang::MirLiteralProvenanceKind::IdentityFold,
           .sourceValue = candidates.front().sourceValue};
     }
-    expect(identity != nullptr && !gti_test::verifyMir(leakedProof).valid(),
+    expect(identity != nullptr && !lang::verifyMirProgram(leakedProof).valid(),
            "the verifier should reject literal-rewrite provenance attached "
            "to a non-literal instruction");
   }
@@ -2576,7 +2355,8 @@ int main() {
     if (identity != nullptr) {
       identity->literal = lang::Literal{std::uint64_t{42}};
     }
-    expect(identity != nullptr && !gti_test::verifyMir(leakedLiteral).valid(),
+    expect(identity != nullptr &&
+               !lang::verifyMirProgram(leakedLiteral).valid(),
            "the verifier should reject literal payload metadata attached to "
            "a non-literal instruction");
   }
@@ -2596,7 +2376,7 @@ int main() {
         {.body = candidates.back().address.body,
          .instruction = std::numeric_limits<lang::MirInstructionId>::max()},
         lang::MirOperation::Identity, candidates.back().literal);
-    const lang::MirEditResult edited = gti_test::applyEdits(editor, invalid);
+    const lang::MirEditResult edited = editor.apply();
     expect(!edited.valid() && !edited.changed &&
                lang::MirPrinter().print(invalid) == before,
            "a mixed valid/out-of-range patch batch should fail atomically");
@@ -2607,7 +2387,7 @@ int main() {
     lang::MirEditor editor(invalid, "editor-duplicate-test");
     queue(editor, candidates.front());
     queue(editor, candidates.front());
-    const lang::MirEditResult edited = gti_test::applyEdits(editor, invalid);
+    const lang::MirEditResult edited = editor.apply();
     expect(!edited.valid() && !edited.changed &&
                lang::MirPrinter().print(invalid) == before,
            "duplicate patches should be rejected without partial mutation");
@@ -2620,7 +2400,7 @@ int main() {
         {.body = candidates.front().address.body,
          .instruction = std::numeric_limits<lang::MirInstructionId>::max()},
         lang::MirOperation::Identity, candidates.front().literal);
-    const lang::MirEditResult edited = gti_test::applyEdits(editor, invalid);
+    const lang::MirEditResult edited = editor.apply();
     expect(!edited.valid() && !edited.changed &&
                lang::MirPrinter().print(invalid) == before,
            "a stale instruction guard should reject the complete patch set");
@@ -2633,7 +2413,7 @@ int main() {
         {.body = candidates.front().address.body,
          .instruction = candidates.front().instruction},
         lang::MirOperation::Identity, lang::Literal{true});
-    const lang::MirEditResult edited = gti_test::applyEdits(editor, invalid);
+    const lang::MirEditResult edited = editor.apply();
     expect(!edited.valid() && !edited.changed &&
                !edited.verification.errors.empty() &&
                lang::MirPrinter().print(invalid) == before,
@@ -2649,7 +2429,7 @@ int main() {
          .instruction = candidates.front().instruction},
         lang::MirOperation::Identity,
         lang::Literal{std::numeric_limits<std::uint64_t>::max()});
-    const lang::MirEditResult edited = gti_test::applyEdits(editor, invalid);
+    const lang::MirEditResult edited = editor.apply();
     expect(!edited.valid() && !edited.changed &&
                !edited.verification.errors.empty() &&
                lang::MirPrinter().print(invalid) == before,
@@ -2672,7 +2452,7 @@ int main() {
     const std::string before = lang::MirPrinter().print(invalid);
     lang::MirEditor editor(invalid, "editor-proof-test");
     queue(editor, candidates.front());
-    const lang::MirEditResult edited = gti_test::applyEdits(editor, invalid);
+    const lang::MirEditResult edited = editor.apply();
     expect(identity != nullptr && !edited.valid() && !edited.changed &&
                lang::MirPrinter().print(invalid) == before,
            "the editor should reject an identity with no exact source before "
@@ -2693,10 +2473,8 @@ int main() {
   expect(lang::MirPrinter().print(forward) == original &&
              forwardEditor.pendingPatchCount() == candidates.size(),
          "queued patches should not mutate MIR before the apply boundary");
-  const lang::MirEditResult forwardEdit =
-      gti_test::applyEdits(forwardEditor, forward);
-  const lang::MirEditResult reverseEdit =
-      gti_test::applyEdits(reverseEditor, reverse);
+  const lang::MirEditResult forwardEdit = forwardEditor.apply();
+  const lang::MirEditResult reverseEdit = reverseEditor.apply();
   expect(forwardEdit.valid() && reverseEdit.valid() && forwardEdit.changed &&
              reverseEdit.changed &&
              forwardEdit.transformations == reverseEdit.transformations &&
@@ -2717,7 +2495,7 @@ int main() {
   lang::MirEditor revisionedEditor(revisioned, "editor-revision-test");
   queue(revisionedEditor, candidates.front());
   const lang::MirEditResult revisionedEdit =
-      gti_test::applyEdits(revisionedEditor, revisioned, revisionedAnalyses);
+      revisionedEditor.apply(revisionedAnalyses);
   expect(revisionedEdit.valid() && revisionedEdit.changed &&
              revisionedEdit.analysesInvalidated &&
              revisionedAnalyses.revision(revisionedBody) == 1 &&
@@ -2767,7 +2545,7 @@ int main() {
       }
     }
   }
-  expect(!gti_test::verifyMir(wrongIdentity).valid(),
+  expect(!lang::verifyMirProgram(wrongIdentity).valid(),
          "MIR verification should reject an identity whose operand and result "
          "types differ");
 }
@@ -3599,7 +3377,7 @@ int effect_recursive(int value) {
         underApproximated.functionInstances());
     functions[leaf->id - 1].effectSummary.traits.mayTrap = false;
     functions[leaf->id - 1].effectSummary.traits.readsPlace = false;
-    expect(!gti_test::verifyMir(underApproximated).valid(),
+    expect(!lang::verifyMirProgram(underApproximated).valid(),
            "MIR verification should reject an under-approximated concrete "
            "effect summary");
 
@@ -3610,7 +3388,7 @@ int effect_recursive(int value) {
         lang::MirInstruction{.kind = lang::MirInstructionKind::Call});
     overFunctions[leaf->id - 1].effectSummary.argumentsEscape.assign(
         leaf->parameterTypes.size(), true);
-    expect(gti_test::verifyMir(overApproximated).valid(),
+    expect(lang::verifyMirProgram(overApproximated).valid(),
            "MIR verification should permit a conservative effect "
            "over-approximation");
 
@@ -3620,7 +3398,7 @@ int effect_recursive(int value) {
             declarationBoundary.functionInstances());
     declarationFunctions[leaf->id - 1].definitionKind =
         lang::MirDefinitionKind::Declaration;
-    expect(!gti_test::verifyMir(declarationBoundary).valid(),
+    expect(!lang::verifyMirProgram(declarationBoundary).valid(),
            "a declaration boundary should invalidate a source-body effect "
            "under-approximation");
   }
@@ -3687,7 +3465,7 @@ int main() {
       hirMain == nullptr ? nullptr
                          : frontend.mir.findFunctionInstance(hirMain->id);
   expect(frontend.canGenerateCode() && hirMain != nullptr &&
-             mirMain != nullptr && gti_test::verifyMir(frontend.mir).valid(),
+             mirMain != nullptr && lang::verifyMirProgram(frontend.mir).valid(),
          "defined failures should reach validated HIR and MIR");
   if (!frontend.canGenerateCode() || hirMain == nullptr || mirMain == nullptr) {
     return;
@@ -3961,7 +3739,7 @@ int main() {
         lang::FailurePropagationKind::None;
   }
   const lang::MirVerificationResult missingPropagationResult =
-      gti_test::verifyMir(missingPropagation);
+      lang::verifyMirProgram(missingPropagation);
   expect(propagatingCall != nullptr && !missingPropagationResult.valid() &&
              std::any_of(missingPropagationResult.errors.begin(),
                          missingPropagationResult.errors.end(),
@@ -4002,7 +3780,7 @@ int32_t cycle_right(int32_t value) { return cycle_left(value); }
 int main() { return stable_top(0); }
 )");
   expect(frontend.canGenerateCode() &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "the scalar/static-call failure-effect fixture should produce "
          "verified MIR");
   if (!frontend.canGenerateCode()) {
@@ -4097,7 +3875,7 @@ int main() { return stable_top(0); }
     prototypeFunctions[declaredScalar->id - 1].mayRaiseDefinedFailure = false;
   }
   expect(declaredScalar != nullptr &&
-             !gti_test::verifyMir(forgedPrototype).valid(),
+             !lang::verifyMirProgram(forgedPrototype).valid(),
          "generic MIR verification should reject a failure-free claim for a "
          "bodyless GTI declaration");
 
@@ -4107,7 +3885,7 @@ int main() { return stable_top(0); }
   if (cycleLeft != nullptr) {
     cycleFunctions[cycleLeft->id - 1].mayRaiseDefinedFailure = false;
   }
-  expect(cycleLeft != nullptr && !gti_test::verifyMir(forgedCycle).valid(),
+  expect(cycleLeft != nullptr && !lang::verifyMirProgram(forgedCycle).valid(),
          "generic MIR verification should reject a failure-free claim for a "
          "recursive scalar call cycle");
 
@@ -4175,7 +3953,7 @@ int main() {
 )",
       {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
   expect(frontend.canGenerateCode() &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "the passive-move failure-effect fixture should produce verified "
          "MIR");
   if (!frontend.canGenerateCode()) {
@@ -4285,7 +4063,7 @@ int main() {
         const lang::MirDefinedFailureEffects effects =
             lang::deriveMirDefinedFailureEffects(mutated);
         expect(applied && effects.functions[target.id - 1] &&
-                   !gti_test::verifyMir(mutated).valid(),
+                   !lang::verifyMirProgram(mutated).valid(),
                message);
       };
   expectFunctionRefused(
@@ -4331,7 +4109,7 @@ int main() {
   expect(lifecycleApplied &&
              lang::deriveMirDefinedFailureEffects(lifecycleMove)
                  .constructors[tagged->id - 1] &&
-             !gti_test::verifyMir(lifecycleMove).valid(),
+             !lang::verifyMirProgram(lifecycleMove).valid(),
          "a passive constructor move with lifecycle work is not failure-free");
 
   lang::MirProgram misboundParameter = frontend.mir;
@@ -4432,7 +4210,7 @@ int main() {
 )",
       {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
   expect(frontend.canGenerateCode() &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "the passive-value constructor fixture should produce verified MIR");
   if (!frontend.canGenerateCode()) {
     return;
@@ -4521,7 +4299,7 @@ int main() {
     expect(applied &&
                lang::deriveMirDefinedFailureEffects(mutated)
                    .constructors[target.id - 1] &&
-               !gti_test::verifyMir(mutated).valid(),
+               !lang::verifyMirProgram(mutated).valid(),
            message);
   };
   const auto eachInstruction = [](lang::MirBody &body, const auto &mutate) {
@@ -4663,7 +4441,7 @@ int main() {
                  lang::ExecutionProfile::Concurrent &&
              spawnInstruction->synchronization.kind ==
                  lang::SynchronizationOperationKind::ThreadSpawn &&
-             !gti_test::verifyMir(lowered.program).valid(),
+             !lang::verifyMirProgram(lowered.program).valid(),
          "staged HIR synchronization must survive lowering, but an ordinary "
          "call cannot impersonate an exact thread-spawn operation");
   if (loweredMain == nullptr || spawnInstruction == nullptr) {
@@ -4792,7 +4570,7 @@ int main() {
         lang::SynchronizationOperationKind::ThreadSpawn;
   }
   const lang::MirVerificationResult singleResult =
-      gti_test::verifyMir(forgedSingle);
+      lang::verifyMirProgram(forgedSingle);
   expect(singleCall != nullptr && !singleResult.valid() &&
              std::any_of(singleResult.errors.begin(), singleResult.errors.end(),
                          [](const lang::MirVerificationError &error) {
@@ -4843,7 +4621,7 @@ int main() {
 }
 )gti");
   expect(frontend.canGenerateCode() &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "value copies from a reference formal independently retain its "
          "external dependency");
   if (!frontend.canGenerateCode()) {
@@ -4864,7 +4642,7 @@ int main() {
         loan.carriers.push_back(lambda.parameterBindings.front());
         changed = true;
       }
-    const auto verified = gti_test::verifyMir(forged);
+    const auto verified = lang::verifyMirProgram(forged);
     expect(changed && !verified.valid() &&
                std::any_of(verified.errors.begin(), verified.errors.end(),
                            [](const auto &error) {
@@ -4892,7 +4670,7 @@ int main() {
         loan.access = lang::AccessMode::Mutable;
         changed = true;
       }
-    const auto result = gti_test::verifyMir(forged);
+    const auto result = lang::verifyMirProgram(forged);
     expect(changed && !result.valid() &&
                std::any_of(result.errors.begin(), result.errors.end(),
                            [](const auto &error) {
@@ -4930,7 +4708,7 @@ int main() {
         forged.functionInstances());
     auto &changed = functions[instance->id - 1];
     mutate(changed, changed.body.loans[entry->id - 1]);
-    const auto verified = gti_test::verifyMir(forged);
+    const auto verified = lang::verifyMirProgram(forged);
     if (verified.valid() ||
         std::none_of(verified.errors.begin(), verified.errors.end(),
                      [&](const auto &error) {
@@ -5054,7 +4832,7 @@ int main() {
 }
 )gti");
   expect(frontend.canGenerateCode() &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "an exact abstract stored referent supports ordinary nested mutable "
          "helper calls without becoming a competing sibling loan");
   if (!frontend.canGenerateCode()) {
@@ -5097,7 +4875,7 @@ int main() {
   // Body-local flow legitimately permits a disjoint owning field. The
   // independent program verifier owns the class layout and must reject a
   // forged designated field before that disjointness can grant authority.
-  expect(!gti_test::verifyMir(forgedField).valid(),
+  expect(!lang::verifyMirProgram(forgedField).valid(),
          "a forged field cannot inherit abstract referent authority");
   expect(rejects([](auto &,
                     auto &loan) { loan.access = lang::AccessMode::ReadOnly; },
@@ -5129,10 +4907,9 @@ void testLifecycleCarrierAbstractEntry() {
   target.runtimeCapabilities.threads = true;
   const auto standardLibrary =
       std::filesystem::path(__FILE__).parent_path().parent_path() / "stdlib";
-  const auto frontend = gti_test::earlierRecords(
-      [&](const lang::FrontendOptions &options) {
-        return lang::Frontend(options).analyze(
-            "lifecycle-carrier-abstract-entry.gti", R"gti(
+  const auto frontend =
+      lang::Frontend({.target = target})
+          .analyze("lifecycle-carrier-abstract-entry.gti", R"gti(
 import std.mutex;
 int32_t observe(std::mutex_guard<int32_t>& guard) { return guard.get(); }
 void update(mut std::mutex_guard<int32_t>& guard) {
@@ -5151,11 +4928,9 @@ int main() {
   return observe(guard) - 2;
 }
 )gti",
-            {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
-      },
-      {.target = target});
+                   {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
   expect(frontend.canGenerateCode() &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "noncopyable lifecycle carriers preserve caller-owned abstract "
          "receiver and reference-formal dependencies");
   if (!frontend.canGenerateCode()) {
@@ -5209,7 +4984,7 @@ int main() {
           entry.lifecycleBound = true;
         else
           entry.access = lang::AccessMode::Mutable;
-        const auto verified = gti_test::verifyMir(forged);
+        const auto verified = lang::verifyMirProgram(forged);
         const std::string expected =
             forgeLifecycle ? "abstract stored dependency cannot own"
                            : "stored entry dependency access does not match "
@@ -5888,7 +5663,7 @@ int switch_reactivation(mut int& parent) {
     }
     return;
   }
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "exclusive reborrow MIR should satisfy the reusable verifier");
 
   const lang::MirBody *nested = findFunction(frontend, "nested");
@@ -7179,7 +6954,7 @@ int main() {
 }
 )");
   expect(frontend.canGenerateCode() &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "deep receiver/argument chains, projected receivers, comma-wrapped "
          "references, and stored temporaries should produce valid MIR");
   if (!frontend.canGenerateCode()) {
@@ -7306,10 +7081,8 @@ void testExactValueRootBorrowProducerIdentity() {
   const std::filesystem::path standardLibrary = repository / "stdlib";
   // expected<T, E>::value() is a source accessor whose result borrows its
   // named carrier, so a fresh by-value call result supplies the Value root.
-  const lang::FrontendResult frontend =
-      gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
-        return lang::Frontend(options).analyze(
-            "value-root-borrow-producer.gti", R"(
+  const lang::FrontendResult frontend = lang::Frontend().analyze(
+      "value-root-borrow-producer.gti", R"(
 class Reader {
   int value = 7;
 public:
@@ -7325,8 +7098,7 @@ int main() {
   return first + second - 14;
 }
 )",
-            {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
-      });
+      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
   const lang::HirFunctionInstance *main = findHirFunction(frontend, "main");
   const lang::MirFunctionInstance *mirMain =
       main == nullptr ? nullptr : frontend.mir.findFunctionInstance(main->id);
@@ -7400,7 +7172,8 @@ int main() {
                          : distinctValueRoot(mirMain->body, acceptedSource);
   expect(frontend.canGenerateCode() && main != nullptr && mirMain != nullptr &&
              !accepted.empty() && acceptedSource != nullptr &&
-             distinct != nullptr && gti_test::verifyMir(frontend.mir).valid(),
+             distinct != nullptr &&
+             lang::verifyMirProgram(frontend.mir).valid(),
          "an exact Value-root receiver should preserve its own call-result "
          "loan identity when the producer has no earlier borrow source");
   if (!frontend.canGenerateCode() || main == nullptr || mirMain == nullptr ||
@@ -7424,7 +7197,8 @@ int main() {
     wrongMain.body.loans[wrongCandidates.front().loan - 1].source =
         wrongDistinct->id;
   }
-  const lang::MirVerificationResult rejected = gti_test::verifyMir(wrongSource);
+  const lang::MirVerificationResult rejected =
+      lang::verifyMirProgram(wrongSource);
   expect(!wrongCandidates.empty() && wrongDistinct != nullptr &&
              !rejected.valid() &&
              std::any_of(rejected.errors.begin(), rejected.errors.end(),
@@ -7647,7 +7421,7 @@ int main() {
   }
   expect(ownedArgumentCall != nullptr &&
              lang::verifyMirBody(ownedArgumentMain->body).valid() &&
-             !gti_test::verifyMir(mismatchedOwnedArgument).valid(),
+             !lang::verifyMirProgram(mismatchedOwnedArgument).valid(),
          "an owned callable argument descriptor should be locally shaped "
          "but must match an exact owned target contract");
 
@@ -7726,7 +7500,7 @@ int main() {
     missingTargetInvocation->callableInvocation.reset();
   }
   expect(missingTargetInvocation != nullptr &&
-             !gti_test::verifyMir(missingTargetCapability).valid(),
+             !lang::verifyMirProgram(missingTargetCapability).valid(),
          "a concrete lambda target must retain its selected invocation "
          "capability even if its confined marker is forged away");
 
@@ -7742,7 +7516,7 @@ int main() {
   }
   expect(missingBoundaryInvocation != nullptr &&
              lang::verifyMirBody(missingBoundaryApply->body).valid() &&
-             !gti_test::verifyMir(missingInvocationBoundary).valid(),
+             !lang::verifyMirProgram(missingInvocationBoundary).valid(),
          "an invocation of an enclosing callable parameter must retain its "
          "confined boundary independently from target capability");
 
@@ -7756,7 +7530,7 @@ int main() {
         .requiredCapability = lang::CallableInvocationCapability::Mutable;
   }
   expect(requiredApply != nullptr &&
-             !gti_test::verifyMir(mismatchedRequiredCapability).valid(),
+             !lang::verifyMirProgram(mismatchedRequiredCapability).valid(),
          "a callable signature's required capability must match its formal "
          "parameter access");
 
@@ -7771,7 +7545,7 @@ int main() {
         .lambdaTarget = invalidLambdaTarget.lambdaInstances().size() + 1;
   }
   expect(lambdaTargetApply != nullptr &&
-             !gti_test::verifyMir(invalidLambdaTarget).valid(),
+             !lang::verifyMirProgram(invalidLambdaTarget).valid(),
          "a callable signature must name an existing exact lambda target");
 
   lang::MirProgram mismatchedLambdaResult = frontend.mir;
@@ -7782,7 +7556,7 @@ int main() {
     mismatchedResultLambdas.front().returnType = lang::SemanticType::Int32;
   }
   expect(!mismatchedResultLambdas.empty() &&
-             !gti_test::verifyMir(mismatchedLambdaResult).valid(),
+             !lang::verifyMirProgram(mismatchedLambdaResult).valid(),
          "a callable signature must match its exact lambda result type");
 
   lang::MirProgram missingTargetDescriptors = frontend.mir;
@@ -7796,7 +7570,7 @@ int main() {
     missingDescriptorsCall->callableArguments.clear();
   }
   expect(missingDescriptorsCall != nullptr &&
-             !gti_test::verifyMir(missingTargetDescriptors).valid(),
+             !lang::verifyMirProgram(missingTargetDescriptors).valid(),
          "a call must carry the exact callable argument descriptors required "
          "by its concrete target");
 
@@ -7826,7 +7600,7 @@ int main() {
           ? nullptr
           : stateful.mir.findFunctionInstance(runStateful->id);
   expect(stateful.canGenerateCode() && mirRunStateful != nullptr &&
-             gti_test::verifyMir(stateful.mir).valid(),
+             lang::verifyMirProgram(stateful.mir).valid(),
          "the mutable callable MIR fixture should retain a valid exact "
          "operator() target");
   if (runStateful != nullptr && mirRunStateful != nullptr) {
@@ -7841,7 +7615,7 @@ int main() {
     }
     expect(forgedInvocation != nullptr &&
                !lang::verifyMirBody(forgedRun->body).valid() &&
-               !gti_test::verifyMir(forgedSelectedCapability).valid(),
+               !lang::verifyMirProgram(forgedSelectedCapability).valid(),
            "MIR verification must bind a call site's selected capability to "
            "its ordered receiver and concrete mutable operator() target");
 
@@ -7861,7 +7635,7 @@ int main() {
       operatorTarget->overloadedOperator.reset();
     }
     expect(operatorTarget != nullptr &&
-               !gti_test::verifyMir(missingOperatorIdentity).valid(),
+               !lang::verifyMirProgram(missingOperatorIdentity).valid(),
            "a function-object capability must remain attached to an exact "
            "operator() target identity");
   }
@@ -7884,7 +7658,7 @@ int main() {
   expect(forwarding.canGenerateCode() && mirOuter != nullptr &&
              !mirOuter->callableParameters.empty() &&
              mirOuter->callableParameters.front().forwardings.size() == 1 &&
-             gti_test::verifyMir(forwarding.mir).valid(),
+             lang::verifyMirProgram(forwarding.mir).valid(),
          "the forwarding MIR fixture should retain one exact confined edge");
   if (outer != nullptr && mirOuter != nullptr &&
       !mirOuter->callableParameters.empty() &&
@@ -7895,7 +7669,7 @@ int main() {
     invalidTargetOuter->callableParameters.front()
         .forwardings.front()
         .functionTarget.reset();
-    expect(!gti_test::verifyMir(invalidForwardingTarget).valid(),
+    expect(!lang::verifyMirProgram(invalidForwardingTarget).valid(),
            "a forwarding contract must retain its exact target identity");
 
     lang::MirProgram invalidForwardingParameter = forwarding.mir;
@@ -7904,7 +7678,7 @@ int main() {
     invalidParameterOuter->callableParameters.front()
         .forwardings.front()
         .parameterIndex = std::numeric_limits<std::size_t>::max();
-    expect(!gti_test::verifyMir(invalidForwardingParameter).valid(),
+    expect(!lang::verifyMirProgram(invalidForwardingParameter).valid(),
            "a forwarding contract must name an in-range confined target "
            "parameter");
 
@@ -7913,7 +7687,7 @@ int main() {
         mutableFunction(duplicateForwarding, outer->id);
     duplicateOuter->callableParameters.front().forwardings.push_back(
         duplicateOuter->callableParameters.front().forwardings.front());
-    expect(!gti_test::verifyMir(duplicateForwarding).valid(),
+    expect(!lang::verifyMirProgram(duplicateForwarding).valid(),
            "a forwarding contract must not duplicate one concrete edge");
 
     lang::MirProgram missingForwardingCallDescriptor = forwarding.mir;
@@ -7933,7 +7707,7 @@ int main() {
       }
     }
     expect(clearedDescriptor &&
-               !gti_test::verifyMir(missingForwardingCallDescriptor).valid(),
+               !lang::verifyMirProgram(missingForwardingCallDescriptor).valid(),
            "a forwarding record and its concrete call descriptor must remain "
            "consistent");
 
@@ -7987,7 +7761,7 @@ int main() {
     const auto forgedForwardingBody =
         lang::verifyMirBody(wrongOperandOuter->body);
     const auto forgedForwardingProgram =
-        gti_test::verifyMir(wrongForwardingOperand);
+        lang::verifyMirProgram(wrongForwardingOperand);
     expect(forwardingInput != nullptr && forgedForwardingBody.valid() &&
                !forgedForwardingProgram.valid(),
            "a forwarding summary must prove that the descriptor operand is "
@@ -8028,7 +7802,7 @@ int main() { return outer_once(Once()) - 1; }
   expect(onceForwarding.canGenerateCode() && mirOuterOnce != nullptr &&
              !mirOuterOnce->callableParameters.empty() &&
              !mirOuterOnce->callableParameters.front().forwardings.empty() &&
-             gti_test::verifyMir(onceForwarding.mir).valid(),
+             lang::verifyMirProgram(onceForwarding.mir).valid(),
          "the transitive once-forwarding MIR fixture should retain a valid "
          "ownership move into its confined target");
 
@@ -8093,7 +7867,7 @@ int main() { return outer_once(Once()) - 1; }
     (void)lang::rebuildMirValueUses(copiedOuterOnce->body);
   }
   const lang::MirVerificationResult copiedOnceForwardingResult =
-      gti_test::verifyMir(copiedOnceForwarding);
+      lang::verifyMirProgram(copiedOnceForwarding);
   expect(replacedOnceMoveWithLoad && copiedOuterOnce != nullptr &&
              !lang::verifyMirBody(copiedOuterOnce->body).valid() &&
              !copiedOnceForwardingResult.valid(),
@@ -8125,7 +7899,7 @@ int main() {
           ? nullptr
           : linearOnce.mir.findFunctionInstance(linearInvoke->id);
   expect(linearOnce.canGenerateCode() && mirLinearInvoke != nullptr &&
-             gti_test::verifyMir(linearOnce.mir).valid(),
+             lang::verifyMirProgram(linearOnce.mir).valid(),
          "a once-callable receiver should have one linear use of its exact "
          "ownership move");
 
@@ -8223,7 +7997,7 @@ int main() {
     (void)lang::rebuildMirValueUses(duplicatedLinearInvoke->body);
   }
   const lang::MirVerificationResult duplicatedOnceResult =
-      gti_test::verifyMir(duplicatedOnceInvocation);
+      lang::verifyMirProgram(duplicatedOnceInvocation);
   expect(
       clonedOnceCall && duplicatedLinearInvoke != nullptr &&
           !lang::verifyMirBody(duplicatedLinearInvoke->body).valid() &&
@@ -8291,7 +8065,7 @@ int main() {
   expect(frontend.canGenerateCode() && relay != nullptr && own != nullptr &&
              main != nullptr && mirRelay != nullptr && mirOwn != nullptr &&
              mirMain != nullptr && ownedConstructor != nullptr &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "the owned callable transport MIR fixture should retain exact return "
          "and field proofs");
   if (!frontend.canGenerateCode() || relay == nullptr || own == nullptr ||
@@ -8373,7 +8147,7 @@ int main() {
       replaceMoveWithCopy(copiedMain->body,
                           copiedRelayCall->operands.front().value);
   const lang::MirVerificationResult copiedCallResult =
-      gti_test::verifyMir(copiedCall);
+      lang::verifyMirProgram(copiedCall);
   expect(copiedArgument && !copiedCallResult.valid() &&
              std::any_of(
                  copiedCallResult.errors.begin(), copiedCallResult.errors.end(),
@@ -8402,7 +8176,7 @@ int main() {
     }
   }
   const lang::MirVerificationResult copiedReturnResult =
-      gti_test::verifyMir(copiedReturn);
+      lang::verifyMirProgram(copiedReturn);
   expect(copiedReturnedValue && !copiedReturnResult.valid() &&
              std::any_of(
                  copiedReturnResult.errors.begin(),
@@ -8445,7 +8219,7 @@ int main() {
     (void)lang::rebuildMirValueUses(duplicatedRelay->body);
   }
   const lang::MirVerificationResult duplicatedReturnResult =
-      gti_test::verifyMir(duplicatedReturnUse);
+      lang::verifyMirProgram(duplicatedReturnUse);
   expect(duplicatedReturnedValue && !duplicatedReturnResult.valid() &&
              std::any_of(
                  duplicatedReturnResult.errors.begin(),
@@ -8465,7 +8239,8 @@ int main() {
       wrongFieldOwn->callableParameters.front().ownedTransport) {
     wrongFieldOwn->callableParameters.front().ownedTransport->field += 100000;
   }
-  expect(wrongFieldOwn != nullptr && !gti_test::verifyMir(wrongField).valid(),
+  expect(wrongFieldOwn != nullptr &&
+             !lang::verifyMirProgram(wrongField).valid(),
          "an owned exact-field contract should retain the exact destination "
          "field symbol");
 
@@ -8479,7 +8254,7 @@ int main() {
     }
   }
   expect(missingProof != nullptr &&
-             !gti_test::verifyMir(missingConstructorProof).valid(),
+             !lang::verifyMirProgram(missingConstructorProof).valid(),
          "an owned exact-field contract should require constructor "
          "parameter-to-field move evidence");
 }
@@ -8521,12 +8296,12 @@ int main() {
                 << '\n';
     }
     for (const lang::MirVerificationError &error :
-         gti_test::verifyMir(frontend.mir).errors) {
+         lang::verifyMirProgram(frontend.mir).errors) {
       std::cerr << "Pack-fold MIR verification: " << error.message << '\n';
     }
   }
   expect(frontend.canGenerateCode() &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "frontend-produced empty and non-empty pack folds should verify");
   if (!frontend.canGenerateCode()) {
     return;
@@ -8648,7 +8423,7 @@ int main() {
     wrongIndexPlaces.back()->projections.front().constantIndex = 3;
   }
   expect(wrongIndexPlaces.size() == 3 &&
-             !gti_test::verifyMir(wrongIndex).valid(),
+             !lang::verifyMirProgram(wrongIndex).valid(),
          "MIR verification should reject an out-of-range concrete pack "
          "element projection");
 
@@ -8661,7 +8436,7 @@ int main() {
     wrongTypePlaces.front()->type = lang::SemanticType::Bool;
   }
   expect(!wrongTypePlaces.empty() &&
-             !gti_test::verifyMir(wrongElementType).valid(),
+             !lang::verifyMirProgram(wrongElementType).valid(),
          "MIR verification should reject a pack-element projection whose "
          "type differs from its concrete pack entry");
 
@@ -8674,7 +8449,7 @@ int main() {
     wrongCalls.front()->parameterTypes.back() = lang::SemanticType::Bool;
   }
   expect(!wrongCalls.empty() &&
-             !gti_test::verifyMir(wrongCallSignature).valid(),
+             !lang::verifyMirProgram(wrongCallSignature).valid(),
          "MIR verification should reject an expanded call whose exact target "
          "signature was forged");
 
@@ -8692,7 +8467,7 @@ int main() {
       second->place = first->place;
   }
   expect(wrongPlaceCalls.size() == 3 &&
-             !gti_test::verifyMir(wrongCallPlace).valid(),
+             !lang::verifyMirProgram(wrongCallPlace).valid(),
          "MIR verification should reject an expanded call retargeted to a "
          "different concrete pack element");
 }
@@ -8735,9 +8510,9 @@ int main() { if (lt()) { return 0; } return 1; }
                                 .level = lang::OptimizationLevel::O1,
                                 .compatibility = &compatibility,
                                 .nativeProof = frontend.nativeRegionProof()});
-  expect(o1.valid() && gti_test::verifyMir(o1.mir).valid() &&
-             gti_test::verifyMirRewrites(o1.sourceMir(), o1.mir,
-                                         o1.report.transformations)
+  expect(o1.valid() && lang::verifyMirProgram(o1.mir).valid() &&
+             lang::verifyMirOptimizationCoherence(o1.sourceMir(), o1.mir,
+                                                  o1.report.transformations)
                  .valid(),
          "the folded program should verify with coherent retained source");
   const std::string optimized = lang::MirPrinter().print(o1.mir);
@@ -8763,7 +8538,7 @@ int main() { if (lt()) { return 0; } return 1; }
       }
     }
   }
-  expect(flipped && !gti_test::verifyMir(forged).valid(),
+  expect(flipped && !lang::verifyMirProgram(forged).valid(),
          "a forged compute-fold literal must fail the dominating replay");
 }
 
@@ -8787,16 +8562,17 @@ void testBinaryFloatComputeFold() {
                                 .compatibility = &compatibility,
                                 .nativeProof = frontend.nativeRegionProof()});
   const std::string printed = lang::MirPrinter().print(optimized.mir);
-  expect(optimized.valid() && gti_test::verifyMir(optimized.mir).valid() &&
-             gti_test::verifyMirRewrites(optimized.sourceMir(), optimized.mir,
-                                         optimized.report.transformations)
+  expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid() &&
+             lang::verifyMirOptimizationCoherence(
+                 optimized.sourceMir(), optimized.mir,
+                 optimized.report.transformations)
                  .valid() &&
              printed.find("compute-fold:convert:") != std::string::npos &&
              printed.find("compute-fold:add:") != std::string::npos,
          "O1 should fold binary-float conversion and arithmetic with "
          "replayable MIR provenance");
-  expect(!gti_test::verifyMirRewrites(optimized.mir, optimized.mir,
-                                      optimized.report.transformations)
+  expect(!lang::verifyMirOptimizationCoherence(optimized.mir, optimized.mir,
+                                               optimized.report.transformations)
               .valid(),
          "optimized compute-fold provenance must not be accepted as a "
          "canonical source MIR snapshot");
@@ -8834,9 +8610,9 @@ int main() { if (pick() == 3) { return 0; } return 1; }
                                 .level = lang::OptimizationLevel::O1,
                                 .compatibility = &compatibility,
                                 .nativeProof = frontend.nativeRegionProof()});
-  expect(o1.valid() && gti_test::verifyMir(o1.mir).valid() &&
-             gti_test::verifyMirRewrites(o1.sourceMir(), o1.mir,
-                                         o1.report.transformations)
+  expect(o1.valid() && lang::verifyMirProgram(o1.mir).valid() &&
+             lang::verifyMirOptimizationCoherence(o1.sourceMir(), o1.mir,
+                                                  o1.report.transformations)
                  .valid(),
          "the folded branch should verify with coherent retained source");
   const std::string optimized = lang::MirPrinter().print(o1.mir);
@@ -8868,11 +8644,12 @@ int main() { if (pick() == 3) { return 0; } return 1; }
       lang::rebuildMirReachability(const_cast<lang::MirBody &>(candidate.body));
     }
   }
-  expect(redirected && !gti_test::verifyMirRewrites(o1.sourceMir(), forged,
-                                                    o1.report.transformations)
+  expect(redirected && !lang::verifyMirOptimizationCoherence(
+                            o1.sourceMir(), forged, o1.report.transformations)
                             .valid(),
          "a forged branch-fold target must fail the coherence replay");
-  expect(!gti_test::verifyMirRewrites(o1.mir, o1.mir, o1.report.transformations)
+  expect(!lang::verifyMirOptimizationCoherence(o1.mir, o1.mir,
+                                               o1.report.transformations)
               .valid(),
          "optimized branch-fold provenance must not be accepted as a "
          "canonical source MIR snapshot");
@@ -8931,7 +8708,7 @@ int choose(bool flag) {
       break;
     }
   }
-  expect(retargeted && !gti_test::verifyMir(forged).valid(),
+  expect(retargeted && !lang::verifyMirProgram(forged).valid(),
          "a branch fold must reject a literal condition from a non-dominating "
          "sibling branch");
 }
@@ -9293,7 +9070,8 @@ int main() {
         }
         forge(*found);
         std::sort(forged.begin(), forged.end(), lang::mirTransformRecordLess);
-        expect(!gti_test::verifyMirRewrites(first.mir, optimized.mir, forged)
+        expect(!lang::verifyMirOptimizationCoherence(first.mir, optimized.mir,
+                                                     forged)
                     .valid(),
                message);
       };
@@ -9338,7 +9116,7 @@ int main() {
 )gti",
                    {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
   expect(frontend.canGenerateCode() &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "record-published initializer fixture should lower to verified MIR");
   if (!frontend.canGenerateCode()) {
     for (const auto &diagnostic : frontend.diagnostics)
@@ -9399,7 +9177,7 @@ int main() {
         instruction = lang::makeMirInstructionTombstone(instruction);
   (void)lang::rebuildMirValueUses(*missingBody);
   expect(
-      !gti_test::verifyMir(missingStage).valid(),
+      !lang::verifyMirProgram(missingStage).valid(),
       "metadata alone cannot replace a required text-field publication stage");
 
   lang::MirProgram rewritten = frontend.mir;
@@ -9507,7 +9285,7 @@ int main() {
       editor.queueLiteralReplacement({address, instruction.id},
                                      instruction.operation,
                                      lang::Literal{std::uint64_t{7}});
-      const auto rejected = gti_test::applyEdits(editor, unchanged, analyses);
+      const auto rejected = editor.apply(analyses);
       expect(!rejected.valid() && !rejected.changed &&
                  std::any_of(rejected.verification.errors.begin(),
                              rejected.verification.errors.end(),
@@ -9537,8 +9315,9 @@ int main() {
     const auto *result = lang::findMirBody(optimized.mir, address);
     expect(optimized.valid() && result &&
                result->rangeIterations == body->rangeIterations &&
-               gti_test::verifyMirRewrites(optimized.sourceMir(), optimized.mir,
-                                           optimized.report.transformations)
+               lang::verifyMirOptimizationCoherence(
+                   optimized.sourceMir(), optimized.mir,
+                   optimized.report.transformations)
                    .valid(),
            "O0/O2/O3 preserve and independently replay range publication");
     if (level == lang::OptimizationLevel::O0) {
@@ -9571,10 +9350,11 @@ int main() {
       auto forged = optimized.mir;
       lang::findMirBody(forged, address)->rangeIterations.front().elementOwner =
           range.owner;
-      expect(!gti_test::verifyMirRewrites(optimized.sourceMir(), forged,
-                                          optimized.report.transformations)
-                  .valid(),
-             "evidence replay rejects substituted range publication storage");
+      expect(
+          !lang::verifyMirOptimizationCoherence(
+               optimized.sourceMir(), forged, optimized.report.transformations)
+               .valid(),
+          "evidence replay rejects substituted range publication storage");
     }
   }
 }
@@ -9614,10 +9394,9 @@ int main() {
 void testPointerViewMethodLoanSources() {
   const auto standardLibrary =
       std::filesystem::path(__FILE__).parent_path().parent_path() / "stdlib";
-  const auto frontend = gti_test::earlierRecords(
-      [&](const lang::FrontendOptions &options) {
-        return lang::Frontend(options).analyze(
-            "pointer-view-method-loans.gti", R"gti(
+  const auto frontend =
+      lang::Frontend({.target = lang::TargetInfo::host()})
+          .analyze("pointer-view-method-loans.gti", R"gti(
 import std.string;
 import std.memory;
 class Hv {
@@ -9647,11 +9426,9 @@ int raw() {
 }
 int main() { return direct() + through_call() + raw(); }
 )gti",
-            {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
-      },
-      {.target = lang::TargetInfo::host()});
+                   {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
   expect(frontend.canGenerateCode() &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "view methods through smart and raw pointers should lower to "
          "verified MIR");
   if (!frontend.canGenerateCode()) {
@@ -9730,7 +9507,7 @@ int main() { return direct() + through_call() + raw(); }
   method->loan = forgedLoan.id;
   method->borrowOrigin = lang::BorrowOriginKind::Argument;
   method->borrowArgument = argument;
-  const lang::MirVerificationResult result = gti_test::verifyMir(forged);
+  const lang::MirVerificationResult result = lang::verifyMirProgram(forged);
   expect(!result.valid() &&
              std::any_of(result.errors.begin(), result.errors.end(),
                          [](const lang::MirVerificationError &error) {
