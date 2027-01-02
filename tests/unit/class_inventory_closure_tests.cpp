@@ -3,6 +3,7 @@
 // the answer the whole program gives, through callers and recursion; a body
 // the few do not reach is marked as requiring it.
 #include "../../src/compiler/mir_storage_effects.h"
+#include "../mir_proof_mark.h"
 #include "gti/frontend.h"
 #include "unit_test.h"
 
@@ -67,7 +68,9 @@ GTI_UNIT_TEST(class_inventory_closure) {
       std::cerr << diagnostic.message << '\n';
     return 1;
   }
-  const auto whole = packageStorageSummaries(result.mir);
+  // A program that the lifetime check judged gives no summaries away.
+  const auto mir = gti_test::needingNoProof(result.mir);
+  const auto whole = packageStorageSummaries(mir);
   const auto required = [](const MirStorageSummaries &summaries,
                            HirFunctionInstanceId id) {
     return id && id <= summaries.functions.size() &&
@@ -92,14 +95,14 @@ GTI_UNIT_TEST(class_inventory_closure) {
        {"transfer", "middle", "outer", "even", "odd", "version", "main"}) {
     const auto id = function(result, name);
     const std::vector<MirBodyAddress> wanted{{MirBodyKind::Function, id}};
-    const auto some = packageStorageSummaries(result.mir, &wanted);
+    const auto some = packageStorageSummaries(mir, &wanted);
     if (required(some, id) != required(whole, id)) {
       std::cerr << name << " is decided differently on its own\n";
       return 1;
     }
   }
   const std::vector<MirBodyAddress> only{{MirBodyKind::Function, outer}};
-  if (!required(packageStorageSummaries(result.mir, &only), version)) {
+  if (!required(packageStorageSummaries(mir, &only), version)) {
     std::cerr << "a body nothing wanted reaches is not marked\n";
     return 1;
   }

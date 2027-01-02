@@ -2614,7 +2614,7 @@ int main(mut int argc, mut arguments_type argv) {
     lang::MirVerificationCache cache;
     lang::mir_detail::VerificationSession session(&cache, nullptr);
     const auto incremental =
-        lang::MirLowerer(&session).lower(valid.hir, valid.failureMetadata);
+        gti_test::lowerAgain(valid, lang::MirLowerer(&session));
     expect(incremental.valid() && incremental.program == valid.mir,
            "reused lowering rounds must preserve the complete hosted program");
   }

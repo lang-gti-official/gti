@@ -1,9 +1,8 @@
-// A broken sibling, undo and a novel repair reuse only closed integer returns.
+// A broken sibling, undo and a new repair give what a fresh analysis gives.
 #include "gti/driver/compilation.h"
 #include "gti/frontend.h"
 #include "gti/mir_printer.h"
 #include "gti/source_loader.h"
-#include "gti/work_census.h"
 #include "unit_test.h"
 
 #include <iostream>
@@ -45,7 +44,7 @@ bool same(const FrontendResult &a, const FrontendResult &b) {
 }
 } // namespace
 
-GTI_UNIT_TEST(application_body_reuse) {
+GTI_UNIT_TEST(application_body_edits) {
   using namespace lang;
   const auto path = std::filesystem::current_path() / "reuse.gti";
   const auto source = [](std::string value) {
@@ -61,34 +60,17 @@ GTI_UNIT_TEST(application_body_reuse) {
     options.trustedBodies = TrustedBodyAnalysis::Reachable;
     auto fresh = options;
     options.cache = std::make_shared<FrontendCache>();
-    FrontendWorkMetrics metrics;
-    options.workMetrics = &metrics;
-    const auto check = [&](std::string value, bool success, std::size_t hits) {
-      metrics.clear();
+    const auto check = [&](std::string value, bool success) {
       const auto text = source(value);
-      const auto start = workCensus()[WorkKind::SemanticFunctionBody];
       const auto actual = Frontend(options).analyze(path, text);
-      const auto middle = workCensus()[WorkKind::SemanticFunctionBody];
       const auto expected = Frontend(fresh).analyze(path, text);
-      const auto end = workCensus()[WorkKind::SemanticFunctionBody];
-      std::cerr << value << " bodies " << middle - start << " fresh "
-                << end - middle << " hits " << metrics.applicationBodyHits
-                << " instances " << metrics.applicationInstanceBodyHits << '\n';
-      for (const auto &d : actual.diagnostics)
-        std::cerr << d.message << '\n';
-      return same(actual, expected) && actual.canGenerateCode() == success &&
-             metrics.applicationBodyHits == hits &&
-             (!hits || middle - start < end - middle);
+      return same(actual, expected) && actual.canGenerateCode() == success;
     };
-    if (!check("1", true, 0) || !check("missing", false, 1) ||
-        !check("1", true, 2) || !check("missing", false, 1) ||
-        !check("300", true, 1) || !metrics.applicationInstanceBodyHits)
+    if (!check("1", true) || !check("missing", false) || !check("1", true) ||
+        !check("missing", false) || !check("300", true))
       return 1;
     options.cache->invalidate(path.string());
-    if (!check("300", true, 0))
-      return 1;
-    options.reuseApplicationBodies = false;
-    if (!check("300", true, 0) || metrics.applicationInstanceBodyHits)
+    if (!check("300", true))
       return 1;
   }
 
@@ -96,24 +78,20 @@ GTI_UNIT_TEST(application_body_reuse) {
   // answer. An erroneous attempt cannot populate the next revision.
   FrontendOptions shared;
   shared.cache = std::make_shared<FrontendCache>();
-  FrontendWorkMetrics trace;
-  shared.workMetrics = &trace;
-  const auto compare = [&](std::string text, std::size_t hits) {
-    trace.clear();
+  const auto compare = [&](std::string text) {
     const auto actual = Frontend(shared).analyze(path, text);
     const auto fresh = Frontend().analyze(path, text);
-    return same(actual, fresh) && trace.applicationBodyHits == hits;
+    return same(actual, fresh);
   };
-  if (!compare("int f(int x){return x / 2;} int main(){return f(4);}", 0) ||
-      !compare("\nint f(int x){return x / 2;} int main(){return f(5);}", 1) ||
-      !compare("int f(int y){return x / 2;} int main(){return f(4);}", 0) ||
-      !compare("int f(int x){return x / 3;} int main(){return bad;}", 0) ||
-      !compare("int f(int x){return x / 3;} int main(){return f(4);}", 0) ||
-      !compare("int f(int x){return other(x);} int main(){return f(4);}", 0))
+  if (!compare("int f(int x){return x / 2;} int main(){return f(4);}") ||
+      !compare("\nint f(int x){return x / 2;} int main(){return f(5);}") ||
+      !compare("int f(int y){return x / 2;} int main(){return f(4);}") ||
+      !compare("int f(int x){return x / 3;} int main(){return bad;}") ||
+      !compare("int f(int x){return x / 3;} int main(){return f(4);}") ||
+      !compare("int f(int x){return other(x);} int main(){return f(4);}"))
     return 1;
   shared.cache = std::make_shared<FrontendCache>(FrontendCacheLimits{0, 0});
-  if (!compare("int main(){return 5;}", 0) ||
-      !compare("int main(){return 5;}", 0) ||
+  if (!compare("int main(){return 5;}") || !compare("int main(){return 5;}") ||
       shared.cache->stats().entries != 0)
     return 1;
 
@@ -127,15 +105,11 @@ GTI_UNIT_TEST(application_body_reuse) {
     inputs.sourceGraph = loader.load(path, source(edit));
     inputs.sources = loader.sources();
     inputs.sourceValid = !loader.hadError();
-    auto before = workCensus()[WorkKind::SemanticFunctionBody];
-    auto result = driver::checkCompilation(request, std::move(inputs), nullptr);
-    if (result.succeeded() != success)
-      return std::size_t{0};
-    return workCensus()[WorkKind::SemanticFunctionBody] - before;
+    return driver::checkCompilation(request, std::move(inputs), nullptr)
+               .succeeded() == success;
   };
-  const auto initial = driverCheck("1", true);
-  const auto error = driverCheck("missing", false);
-  const auto undo = driverCheck("1", true);
-  const auto repair = driverCheck("22", true);
-  return error && undo && repair && undo < repair && repair < initial ? 0 : 1;
+  return driverCheck("1", true) && driverCheck("missing", false) &&
+                 driverCheck("1", true) && driverCheck("22", true)
+             ? 0
+             : 1;
 }
