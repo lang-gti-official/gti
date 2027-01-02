@@ -27,7 +27,7 @@ def fingerprint(path):
 def build(compiler, work, compare, log):
     env = os.environ.copy()
     for name in ("GTI_REGION_CHECK", "GTI_STDLIB", "GTI_STDLIB_ROOT", "GTI_STDLIB_PATH",
-                 "GTI_RUNTIME_INCLUDE", "GTI_RUNTIME_LIBRARY", "GTI_NATIVE_BORROW_CHECK"):
+                 "GTI_RUNTIME_INCLUDE", "GTI_RUNTIME_LIBRARY"):
         env.pop(name, None)
     if compare:
         env["GTI_REGION_CHECK"] = "1"
