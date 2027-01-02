@@ -4343,6 +4343,36 @@ void Frontend::verifyLowering(
     result.mirValid = false;
     return;
   }
+  // MIR that breaks a rule of its own is never judged, so the program is
+  // refused. If the function holds a borrow, what is missing is a proof about
+  // it, and the error says so at the place. A loan record that contradicts its
+  // body, or a function without a borrow, is an internal error.
+  const auto refuseUnjudged = [](MirBorrowCheck &check,
+                                 const MirLoweringResult &made,
+                                 const MirProgram &refused) {
+    if (!check.diagnostics.empty())
+      return;
+    for (const auto address : enumerateMirBodyAddresses(refused))
+      if (const auto *body = lang::findMirBody(refused, address);
+          body &&
+          !mir_detail::verifyMirLoanRecords(refused, *body, address.owner)
+               .valid())
+        return;
+    for (const MirLoweringError &error : made.errors) {
+      const auto *body = lang::findMirBody(refused, error.body);
+      if (!body || body->loans.empty() || !error.source)
+        continue;
+      Diagnostic diagnostic = makeDiagnostic(
+          DiagnosticId::RegionProofIncomplete, *error.source,
+          {"this function: the compiler has no form yet for a borrow in it (" +
+           error.message + ")"});
+      diagnostic.hints.emplace_back(
+          "This is a limit of the compiler, and the program may be right. Give "
+          "the borrowed value a variable of its own, or end its use earlier.");
+      check.diagnostics.push_back(std::move(diagnostic));
+      return;
+    }
+  };
   MirLowerer lowerer(verification.enabled() ? &verification : nullptr);
   verification.lowerings = reuse;
   verification.bodyJobs = options.mirLoweringJobs;
@@ -4519,6 +4549,7 @@ void Frontend::verifyLowering(
         MirBorrowCheck check = mirBorrowDiagnostics(
             complete, complete.program, checked, result.sourceGraph);
         persistentStorageRejection(check, complete.program, checked);
+        refuseUnjudged(check, complete, complete.program);
         const bool borrowRejection = !check.diagnostics.empty();
         // A body only this check lowers must not hide an internal failure.
         if (check.internal && check.diagnostics.empty())
@@ -4646,6 +4677,7 @@ void Frontend::verifyLowering(
     MirBorrowCheck check =
         mirBorrowDiagnostics(mir, result.mir, result.hir, result.sourceGraph);
     persistentStorageRejection(check, result.mir, result.hir);
+    refuseUnjudged(check, mir, result.mir);
     // Another body's failure can follow from the one rejected here.
     if (!check.diagnostics.empty()) {
       result.semanticValid = false;
