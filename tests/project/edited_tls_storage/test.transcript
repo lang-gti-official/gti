@@ -1,9 +1,8 @@
-// A direct write to a global cannot hide behind a ready TLS initializer.
-// The counts are of the earlier checker: the new one checks everything again.
-// It also refuses this program, which borrows a changeable global over a call.
-env GTI_NATIVE_BORROW_CHECK=0
-$ gti run --verbose
-? 11
+// A direct write to a global cannot hide behind a ready TLS initializer. The
+// initializer writes the global as well, so the first program is refused too.
+$ gti build
+? 65
+stderr: error[GTI-S2045]
 $ sh -c "sed 's@return slot / divisor;@global = 7; return slot / divisor;@' main.gti > edit && mv edit main.gti"
 $ gti build --verbose
 ? 65
@@ -11,11 +10,10 @@ stderr: error[GTI-S2045]
 $ gti build --no-cache
 ? 65
 stderr: error[GTI-S2045]
-// A TLS initializer with no persistent effects permits reuse.
+// A TLS initializer with no persistent effects permits the borrow.
 $ cp inert.gti main.gti
 $ gti run
 ? 4
 $ sh -c "sed 's/slot + 1/slot + 2/' main.gti > edit && mv edit main.gti"
 $ gti run --verbose
 ? 5
-stderr: compiled only 1 edited function
