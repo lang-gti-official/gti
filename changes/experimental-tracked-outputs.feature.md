@@ -1,0 +1,1 @@
+- Register a GTI producer in `[outputs]` to publish checked data files alongside an executable. Use `gti output` to read a verified file from a successful generation.

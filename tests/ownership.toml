@@ -39,6 +39,8 @@ tests = [
   "lsp_configuration",
   "lsp_completion_work",
   "lsp_include_suggestions",
+  "tracked_output_pairs",
+  "tracked_output_failures",
   "lsp_project_facts",
   "lsp_protocol",
   "lsp_scalability_benchmark_smoke",
@@ -1250,6 +1252,30 @@ consumers = [
   "gti_unit_tests",
 ]
 risk = "system"
+
+[[area]]
+area = "tracked-outputs"
+paths = [
+  "include/gti/tracked_outputs.h",
+  "include/gti/driver/output_publication.h",
+  "src/driver/output_publication.cpp",
+  "tests/output_publication_tests.cpp",
+  "tests/tracked_output_pairs.py",
+  "tests/tracked_output_failures.py",
+  "tests/fixtures/tracked_outputs/",
+  "benchmarks/outputs/",
+]
+owners = [
+  "output_publication",
+  "tracked_output_pairs",
+  "tracked_output_failures",
+  "project_model",
+]
+consumers = [
+  "lsp_project_facts",
+  "driver_pipeline",
+]
+risk = "shared"
 
 [[area]]
 area = "declaration-generation"

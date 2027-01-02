@@ -96,6 +96,9 @@ public:
   void setDeclarationGenerationInputs(bool enabled) {
     declarationGenerationInputs = enabled;
   }
+  void setForbiddenOutputTree(std::filesystem::path root) {
+    forbiddenOutputTree = std::move(root);
+  }
   [[nodiscard]] bool hadError() const;
 
   [[nodiscard]] const std::vector<SourceDiagnostic> &errors() const;
@@ -164,6 +167,7 @@ private:
   std::shared_ptr<class ProceduralInputs> proceduralInputs;
   CompileLimits inputLimits;
   bool declarationGenerationInputs = false;
+  std::filesystem::path forbiddenOutputTree;
   std::function<bool()> inputCancelled;
   std::size_t errorLimit = 0;
   std::vector<SourceDiagnostic> diagnostics;

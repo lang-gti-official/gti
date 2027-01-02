@@ -945,6 +945,23 @@ std::string serializeBuildProvenanceJson(const BuildProvenance &provenance) {
   writeBuildFileJson(stream, provenance.runtime.archive);
   stream << "\n    }\n  },\n  \"artifact\": ";
   writeBuildFileJson(stream, provenance.artifact);
+  if (!provenance.outputs.empty()) {
+    stream << ",\n  \"outputs_reused\": "
+           << (provenance.outputsReused ? "true" : "false")
+           << ",\n  \"outputs\": [";
+    bool first = true;
+    for (const auto &file : provenance.outputs) {
+      stream << (first ? "" : ",") << "{\"name\":";
+      first = false;
+      writeJsonString(stream, file.name);
+      stream << ",\"owner\":";
+      writeJsonString(stream, file.owner);
+      stream << ",\"bytes\":" << file.size << ",\"sha256\":";
+      writeJsonString(stream, file.digest);
+      stream << '}';
+    }
+    stream << ']';
+  }
   if (provenance.embeddingHeader) {
     stream << ",\n  \"embedding_header\": ";
     writeBuildFileJson(stream, *provenance.embeddingHeader);
@@ -1258,6 +1275,27 @@ parseBuildProvenanceJson(std::string_view text, std::string &errorMessage) {
                         errorMessage)) {
     return std::nullopt;
   }
+  if (document->member("outputs") || document->member("outputs_reused")) {
+    const JsonValue *files = nullptr;
+    if (!requireMember(*document, "outputs", JsonValue::Kind::Array, "report",
+                       files, errorMessage) ||
+        !requireBoolean(*document, "outputs_reused", "report",
+                        provenance.outputsReused, errorMessage))
+      return std::nullopt;
+    for (const auto &item : files->elements) {
+      TrackedOutputEntry file;
+      if (!requireString(item, "name", "report.outputs", file.name,
+                         errorMessage) ||
+          !requireString(item, "owner", "report.outputs", file.owner,
+                         errorMessage) ||
+          !requireUnsigned(item, "bytes", "report.outputs", file.size,
+                           errorMessage) ||
+          !requireString(item, "sha256", "report.outputs", file.digest,
+                         errorMessage))
+        return std::nullopt;
+      provenance.outputs.push_back(std::move(file));
+    }
+  }
   if (document->member("embedding_header") ||
       (provenance.project && provenance.project->targetKind == "library")) {
     BuildFileProvenance header;
@@ -1282,6 +1320,8 @@ normalizeNativeCommandForComparison(const std::vector<std::string> &command) {
             path.parent_path() == staging &&
             path.filename().string().starts_with("compiled-library-"))
           operand = "<staged-library>/" + path.filename().string();
+        else if (path.parent_path() == staging / "tracked-inputs")
+          operand = "<tracked-inputs>/" + path.filename().string();
       normalized[index + 1] = "<staged-output>";
       ++index;
       continue;
@@ -1340,6 +1380,19 @@ compareBuildProvenance(const BuildProvenance &recorded,
   compareRuntime(differences, recorded.runtime, observed.runtime);
   compareFile(differences, "built artifact", recorded.artifact,
               observed.artifact);
+  compareValue(differences, "tracked outputs", "count",
+               std::to_string(recorded.outputs.size()),
+               std::to_string(observed.outputs.size()));
+  for (std::size_t i = 0;
+       i < std::min(recorded.outputs.size(), observed.outputs.size()); ++i) {
+    const auto &a = recorded.outputs[i];
+    const auto &b = observed.outputs[i];
+    compareValue(differences, "tracked output", "name", a.name, b.name);
+    compareValue(differences, a.name, "owner", a.owner, b.owner);
+    compareValue(differences, a.name, "bytes", std::to_string(a.size),
+                 std::to_string(b.size));
+    compareValue(differences, a.name, "sha256", a.digest, b.digest);
+  }
   if (recorded.embeddingHeader.has_value() !=
       observed.embeddingHeader.has_value())
     compareValue(differences, "embedding header", "presence",

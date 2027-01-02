@@ -2520,7 +2520,9 @@ FrontendResult Frontend::analyze(
     return options.cancellation && options.cancellation->load();
   });
   sourceLoader.setDeclarationGenerationInputs(
-      static_cast<bool>(options.consumeDeclarationGeneration));
+      options.consumeDeclarationGeneration ||
+      !options.forbiddenOutputTree.empty());
+  sourceLoader.setForbiddenOutputTree(options.forbiddenOutputTree);
   const auto sourceLoadStart = std::chrono::steady_clock::now();
   {
     const PhaseTimeScope timeScope("gti-source-load");
@@ -3106,7 +3108,10 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
            : "") +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
       (options.declarationsOnly ? "\nbodies:declarations" : "") +
-      (options.consumeDeclarationGeneration ? "\nmacro-data:inputs-only" : "") +
+      (options.consumeDeclarationGeneration ||
+               !options.forbiddenOutputTree.empty()
+           ? "\nmacro-data:inputs-only"
+           : "") +
       "\nsource-owners:" +
       (result.sourceGraph.sourceOwners()
            ? result.sourceGraph.sourceOwners()->resolutionIdentity()

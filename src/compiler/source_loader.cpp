@@ -578,7 +578,8 @@ SourceGraph SourceLoader::load(
       if (file.bytes)
         embeddedBytes += file.bytes->size();
   graph.macroInputSnapshot = std::make_shared<MacroInputSnapshot>(
-      graph.owners, embeddedBytes, declarationGenerationInputs);
+      graph.owners, embeddedBytes, declarationGenerationInputs,
+      forbiddenOutputTree);
   return std::move(graph);
 }
 
@@ -634,6 +635,11 @@ void SourceLoader::loadEmbeddedFiles() {
         return;
       }
       const auto requested = unit.path.parent_path() / relative;
+      if (producerOutputTreePath(forbiddenOutputTree, requested)) {
+        file.error = "Tracked output producers cannot embed from this "
+                     "build's output tree.";
+        return;
+      }
       const auto authored = authoredPath(requested);
       const auto rejectsSource = [&](const std::filesystem::path &path) {
         return declarationGenerationInputs &&
@@ -683,6 +689,11 @@ void SourceLoader::loadEmbeddedFiles() {
       if (rejectsSource(canonical)) {
         file.error = "Declaration generators cannot embed GTI source or "
                      "compiled source inputs.";
+        return;
+      }
+      if (producerOutputTreePath(forbiddenOutputTree, canonical)) {
+        file.error = "Tracked output producers cannot embed from this "
+                     "build's output tree.";
         return;
       }
       if (!allowed(canonical)) {
@@ -891,6 +902,17 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
                        SourceUnitRole role) {
   if (errorLimitReached(diagnostics, errorLimit))
     return 0;
+  if (producerOutputTreePath(forbiddenOutputTree, path)) {
+    const auto message = "Tracked output producers cannot import from this "
+                         "build's output tree.";
+    if (includeToken)
+      report(*includeToken, message, "GTI-I0001");
+    else
+      diagnostics.push_back(makeDiagnostic("GTI-I0001",
+                                           DiagnosticPhase::SourceLoading,
+                                           SourceSpan{path.string()}, message));
+    return 0;
+  }
   const std::string key = path.string();
   SourceUnitId unitId = 0;
   if (const auto state = states.find(key); state != states.end()) {

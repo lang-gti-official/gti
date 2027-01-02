@@ -1,0 +1,57 @@
+export module inventory;
+import std.syntax;
+import std.string;
+import std.string_view;
+import std.macro;
+
+constexpr std::string_view field(std::syntax::tokens row, uint64_t i) {
+  return std::syntax::string_value(std::syntax::read_string_literal(row, i));
+}
+
+export #macro(proc) std::syntax::expr emit(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto flags = std::syntax::group(input, 4u64);
+  auto names = std::syntax::group(input, 4u64 + std::syntax::size(flags));
+  auto rows = std::syntax::group(input, 4u64 + std::syntax::size(flags) + std::syntax::size(names));
+  auto layout = std::macro::definition().read("layout.txt");
+  if (!layout) return std::syntax::fail(at, "missing component layout");
+  auto style = layout->contents();
+  if (style != "compact" and style != "wide") return std::syntax::fail(at, "invalid component layout");
+  mut std::string api{"{\"protocol\":1,\"actions\":["};
+  for (mut uint64_t i = 1u64; i + 1u64 < std::syntax::size(rows);) {
+    auto row = std::syntax::group(rows, i);
+    auto parameters = std::syntax::group(row, 10u64);
+    auto arg = std::syntax::group(parameters, 1u64);
+    if (i != 1u64) api.append(",");
+    api.append("{\"route\":");
+    api.append(field(row, 9u64));
+    api.append(",\"name\":\"");
+    api.append(field(row, 6u64));
+    api.append("\",\"argument\":\"");
+    api.append(field(arg, 2u64));
+    api.append("\",\"result\":\"");
+    api.append(field(row, 8u64));
+    api.append("\"}");
+    i = i + std::syntax::size(row);
+  }
+  api.append("]}");
+  mut std::string components{"{\"version\":1,\"component\":\"Profile\",\"layout\":\""};
+  components.append(style);
+  components.append("\"}");
+  mut auto out = std::syntax::identifier("outputs", at);
+  out = std::syntax::join(out, std::syntax::punctuation("(", at));
+  out = std::syntax::join(out, std::syntax::identifier("file", at));
+  out = std::syntax::join(out, std::syntax::punctuation("(", at));
+  out = std::syntax::join(out, std::syntax::string_literal("api.json", at));
+  out = std::syntax::join(out, std::syntax::punctuation(",", at));
+  out = std::syntax::join(out, std::syntax::string_literal(api.view(), at));
+  out = std::syntax::join(out, std::syntax::punctuation(")", at));
+  out = std::syntax::join(out, std::syntax::punctuation(",", at));
+  out = std::syntax::join(out, std::syntax::identifier("file", at));
+  out = std::syntax::join(out, std::syntax::punctuation("(", at));
+  out = std::syntax::join(out, std::syntax::string_literal("ui/components.json", at));
+  out = std::syntax::join(out, std::syntax::punctuation(",", at));
+  out = std::syntax::join(out, std::syntax::string_literal(components.view(), at));
+  out = std::syntax::join(out, std::syntax::punctuation(")", at));
+  return std::syntax::parse(std::syntax::join(out, std::syntax::punctuation(")", at)));
+}

@@ -21,6 +21,7 @@
 #include "gti/semantic_preamble.h"
 #include "gti/source_graph.h"
 #include "gti/target.h"
+#include "gti/tracked_outputs.h"
 
 #include <atomic>
 #include <cstddef>
@@ -66,6 +67,7 @@ struct FrontendOptions {
   ConfigurationFlags declaredConfigurationFlags;
   EnvironmentSelection environment;
   std::vector<DeclarationGenerationRegistration> generations;
+  std::filesystem::path forbiddenOutputTree;
   // The isolated RFC 0024 adapter consumes the selected invocation's
   // sealed expression before ordinary expression checking.
   std::function<bool(const Call &, const FunctionDecl &, const Expr &)>
@@ -300,6 +302,7 @@ struct FrontendResult {
   std::vector<GeneratedDeclaration> generatedDeclarations;
   std::vector<std::filesystem::path> generationInputs;
   std::vector<MacroHostInput> generationMacroInputs;
+  TrackedOutputSet trackedOutputs;
   // Sorted semantic test names; empty for ordinary and legacy main programs.
   std::vector<std::string> testCases;
   bool sourceValid = false;

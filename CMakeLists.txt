@@ -968,6 +968,7 @@ add_library(gti_project_services STATIC
   "src/driver/process.cpp"
   "src/driver/project_facts.cpp"
   "src/driver/declaration_generation.cpp"
+  "src/driver/output_publication.cpp"
   "src/driver/workspace.cpp"
 )
 target_include_directories(gti_project_services PUBLIC

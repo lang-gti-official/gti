@@ -4,6 +4,7 @@
 #include "gti/driver/compilation.h"
 #include "gti/driver/compiled_library.h"
 #include "gti/driver/native_toolchain.h"
+#include "gti/driver/output_publication.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -258,6 +259,8 @@ struct BuildProjectProvenance {
 };
 
 struct BuildProvenance {
+  std::vector<TrackedOutputEntry> outputs;
+  bool outputsReused = false;
   int schema = currentBuildProvenanceSchema;
   // Additive schema-2 policy field. Older reports imply false.
   bool debugInfo = false;
@@ -287,6 +290,7 @@ struct BuildReportRequest {
   std::filesystem::path producerExecutable;
   // Supplied by project commands; direct compilation leaves it empty.
   std::optional<BuildProjectProvenance> project;
+  bool verifyOnly = false;
 };
 
 // Resolves compiler-rt and native toolchain facts, not backend mode admission.
@@ -410,6 +414,7 @@ struct ExecutableBuildResult {
   // failure, including native argv/output when available. Not a cache input.
   std::optional<DiagnosticLogResult> backendDiagnosticLog;
   BuildCacheResult cache;
+  std::optional<TrackedOutputPublication> publication;
   std::optional<BuildProvenance> provenance;
   std::optional<NativeInstrumentationPlan> nativeInstrumentation;
   bool generatedSourceRetained = false;

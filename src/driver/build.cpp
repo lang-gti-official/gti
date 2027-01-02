@@ -4,7 +4,9 @@
 #include "checked_library.h"
 #include "gti/build_inputs.h"
 #include "gti/driver/build_memo.h"
+#include "gti/driver/build_report.h"
 #include "gti/driver/compiled_scalar_library.h"
+#include "gti/driver/declaration_generation.h"
 #include "gti/driver/embedding_library.h"
 
 #include "build_source_identity.h"
@@ -2782,6 +2784,7 @@ ArtifactPublishResult copyFileAtomically(
 }
 
 bool storeCacheEntry(const ExecutableBuildRequest &request,
+                     const std::filesystem::path &linkedImage,
                      const std::filesystem::path &entry, std::string_view key,
                      const BackendArtifact &artifact,
                      const std::vector<std::string> &testCases,
@@ -2830,7 +2833,7 @@ bool storeCacheEntry(const ExecutableBuildRequest &request,
         {.hash = digestText(bytes), .size = bytes.size()});
   }
   const ArtifactPublishResult executablePublished =
-      copyFileAtomically(request.output(), executablePath, errorMessage);
+      copyFileAtomically(linkedImage, executablePath, errorMessage);
   if (!executablePublished.succeeded()) {
     return false;
   }
@@ -4962,12 +4965,76 @@ private:
   std::vector<std::thread> workers_;
 };
 
+// The logical slot remains stable across edits. Keep the exact build key in
+// a private cache receipt, since it may encode checkout-specific inputs.
+std::optional<TrackedOutputPlan>
+trackedPlan(const ExecutableBuildRequest &request) {
+  const auto &c = request.compilation();
+  const auto &selection = c.generation();
+  if (!selection.plan || !selection.plan->appliesOutputsTo(selection.target))
+    return std::nullopt;
+  IdentityBuilder slot;
+  slot.add("schema", "outputs-v1");
+  slot.add("package", selection.plan->packageName);
+  slot.add("target", selection.target);
+  slot.add("profile", selection.profile);
+  slot.add("environment", c.program().environment.selected);
+  slot.add("arch", c.target().arch);
+  slot.add("os", c.target().os);
+  slot.add("vendor", c.target().vendor);
+  for (const auto &flag : c.configurationFlags())
+    slot.add("flag", flag);
+  const auto key = slot.finish();
+  IdentityBuilder plan;
+  plan.add("slot", key);
+  plan.add("optimization", static_cast<std::uint64_t>(c.optimization()));
+  plan.add("debug", static_cast<std::uint64_t>(c.debugInfo()));
+  plan.add("limits", compileLimitsIdentity(c.compileLimits()));
+  IdentityBuilder compiler;
+  compiler.add("commit", GTI_COMPILER_SOURCE_COMMIT);
+  compiler.add("state", GTI_COMPILER_SOURCE_STATE);
+  if (request.cache())
+    compiler.add("version", request.cache()->compilerIdentity);
+  return TrackedOutputPlan{key, plan.finish(), compiler.finish()};
+}
+
+std::string outputReceipt(std::string_view cacheKey,
+                          const TrackedOutputPublication &p) {
+  IdentityBuilder id;
+  id.add("build", cacheKey);
+  id.add("generation", p.generation);
+  id.add("binary", p.executable.digest);
+  for (const auto &file : p.files) {
+    id.add("path", file.name);
+    id.add("owner", file.owner);
+    id.add("digest", file.digest);
+  }
+  for (const auto &producer : p.producers) {
+    id.add("owner", producer.owner);
+    id.add("producer", producer.producer);
+    id.add("snapshot", producer.publicSnapshot);
+    for (const auto &input : producer.inputs) {
+      id.add("input", input.name);
+      id.add("digest", input.digest);
+    }
+  }
+  return id.finish();
+}
+
 ExecutableBuildResult
 buildResolvedExecutable(const ExecutableBuildRequest &request,
                         ProgressObserver *progress) {
   const PhaseTimeScope buildTime("gti-build-executable");
   ExecutableBuildResult result;
   const bool library = embeddingBuild(request);
+  const auto outputs = trackedPlan(request);
+  const auto outputRoot = request.output().parent_path();
+  if (outputs && (library || request.compiledLibrary())) {
+    result.status = ExecutableBuildStatus::ToolchainConfigurationFailure;
+    result.driverDiagnostic =
+        "gti: tracked outputs require an executable target";
+    return result;
+  }
   if (library && request.compilation().backend() != BackendKind::Llvm) {
     result.status = ExecutableBuildStatus::ToolchainConfigurationFailure;
     result.driverDiagnostic =
@@ -5309,6 +5376,24 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   }
   std::optional<BuildProvenance> buildProvenance;
   if (request.buildReport()) {
+    const auto &path = request.buildReport()->output;
+    std::error_code ec;
+    const auto resolved = std::filesystem::weakly_canonical(path, ec);
+    const auto reserved = [](const auto &name) {
+      return std::ranges::any_of(name, [](const auto &component) {
+        auto part = component.string();
+        for (auto &c : part)
+          if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+        return part == ".gti-outputs";
+      });
+    };
+    if (ec || reserved(path) || reserved(resolved)) {
+      result.status = ExecutableBuildStatus::ArtifactPathConflict;
+      result.driverDiagnostic = "gti: invalid build report path or conflict "
+                                "with tracked output storage";
+      return result;
+    }
     if (const std::optional<std::string> diagnostic =
             loadedSourceCollisionDiagnostic(request.buildReport()->output,
                                             "build report",
@@ -5467,8 +5552,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       // generation consumes no link inputs. Always rebuild native inputs and
       // relink a reused object; a requested report/catalog must remain
       // complete.
-      if (linkIdentityPlan.hasUnresolvedLibrary && nativeObjectCache(request) &&
-          request.managedOutput() && !library &&
+      if (!outputs && linkIdentityPlan.hasUnresolvedLibrary &&
+          nativeObjectCache(request) && request.managedOutput() && !library &&
           !request.compilation().program().testSuite &&
           !request.compilation().optimizationOutputs().requested()) {
         std::string error, policyDetail;
@@ -5559,6 +5644,25 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                 request.compilation().target().os == "macos",
             library, request.compilation().llvmCodegenUnits().units,
             keepsRecords);
+        if (outputs && lookup.status == CacheLookupStatus::Hit) {
+          std::string error;
+          auto publication =
+              readTrackedOutputPublication(outputRoot, outputs->key, error);
+          const auto receiptPath = *cacheEntry / "outputs-v1";
+          const auto receipt = managedPathDiagnostic(*request.managedOutput(),
+                                                     receiptPath, false)
+                                   ? std::nullopt
+                                   : readTextFile(receiptPath, error, 128);
+          if (!publication || publication->plan != *outputs ||
+              publication->executable.digest != lookup.executableDigest.hash ||
+              !receipt || *receipt != outputReceipt(*key, *publication)) {
+            lookup.status = CacheLookupStatus::Miss;
+            lookup.detail = "tracked outputs missing, changed or corrupt";
+          } else {
+            publication->cacheHit = true;
+            result.publication = std::move(publication);
+          }
+        }
         // A result from the cache is not analysed, so it would not be judged.
         if (lookup.status == CacheLookupStatus::Hit &&
             !regionCheckRequested()) {
@@ -5605,7 +5709,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
               return result;
             }
             result.artifactWriteStatus = ArtifactWriteStatus::Success;
-          } else {
+          } else if (!outputs) {
             std::error_code removeError;
             std::filesystem::remove(request.generatedSource(), removeError);
             if (removeError) {
@@ -5733,7 +5837,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         // earlier entry valid. Compile the native inputs and link them again.
         const auto &native = request.nativeInputs();
         const bool relinks =
-            object && !library && !request.compilation().program().testSuite &&
+            !outputs && object && !library &&
+            !request.compilation().program().testSuite &&
             !request.compilation().optimizationOutputs().requested() &&
             (!native.cSources.empty() || !native.cppSources.empty() ||
              !native.libraryFiles.empty() || !native.libraries.empty() ||
@@ -6202,9 +6307,55 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   const std::string_view primaryRepresentation =
       nativeArtifact ? backendArtifact.objects.front()
                      : backendArtifact.contents;
+  // The native linker derives output-identity metadata from the output
+  // basename (for example the macOS ad-hoc code-signature identifier), so
+  // the staged link output keeps the final filename inside a unique staging
+  // directory. Staging under a uniquely named file would make otherwise
+  // identical builds produce different bytes.
+  const std::filesystem::path stagedOutputDirectory = stagedArtifactPath(
+      library ? request.output().parent_path() : request.output());
+  std::error_code stagedDirectoryError;
+  if (!std::filesystem::create_directory(stagedOutputDirectory,
+                                         stagedDirectoryError)) {
+    result.driverDiagnostic =
+        "gti: failed to create staged output directory '" +
+        stagedOutputDirectory.string() + "': " + stagedDirectoryError.message();
+    result.status = ExecutableBuildStatus::OutputDirectoryFailure;
+    return result;
+  }
+  TemporaryArtifact stagedDirectoryCleanup(stagedOutputDirectory, true);
+  // A mutable intermediate can be replaced between launching the linker and
+  // its first read. Keep every link operand produced by this invocation private
+  // until the executable and its data have committed together.
+  const auto privateInputs = stagedOutputDirectory / "tracked-inputs";
+  if (outputs &&
+      !std::filesystem::create_directory(privateInputs, stagedDirectoryError)) {
+    result.status = ExecutableBuildStatus::OutputDirectoryFailure;
+    result.driverDiagnostic = "gti: cannot stage tracked link inputs: " +
+                              stagedDirectoryError.message();
+    return result;
+  }
+  TemporaryArtifact inputsCleanup(privateInputs, outputs.has_value());
+  std::vector<std::unique_ptr<TemporaryArtifact>> nativeCleanup;
+  if (outputs) {
+    for (auto &path : nativeObjects) {
+      path = privateInputs / path.filename();
+      nativeCleanup.push_back(std::make_unique<TemporaryArtifact>(path, true));
+    }
+    std::size_t index = 0;
+    for (auto &job : jobs)
+      job.object = nativeObjects.at(index++);
+  }
+  const auto primaryInput =
+      outputs ? privateInputs / request.generatedSource().filename()
+              : request.generatedSource();
+  TemporaryArtifact privateCleanup(primaryInput, outputs.has_value());
   std::string generatedWriteError;
-  if (!publishTextAtomically(request.generatedSource(), primaryRepresentation,
-                             generatedWriteError)) {
+  if (!publishTextAtomically(primaryInput, primaryRepresentation,
+                             generatedWriteError) ||
+      (outputs && request.keepGeneratedSource() &&
+       !publishTextAtomically(request.generatedSource(), primaryRepresentation,
+                              generatedWriteError))) {
     result.artifactWriteStatus = ArtifactWriteStatus::WriteFailure;
     result.driverDiagnostic =
         "gti: failed to publish backend representation '" +
@@ -6214,8 +6365,15 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   }
   result.artifactWriteStatus = ArtifactWriteStatus::Success;
 
-  TemporaryArtifact generatedArtifact(request.generatedSource(),
-                                      !request.keepGeneratedSource());
+  TemporaryArtifact generatedArtifact(
+      request.generatedSource(), !outputs && !request.keepGeneratedSource());
+  const auto retainRepresentation = [&] {
+    generatedArtifact.keep();
+    result.generatedSourceRetained =
+        !outputs || request.keepGeneratedSource() ||
+        publishTextAtomically(request.generatedSource(), primaryRepresentation,
+                              generatedWriteError);
+  };
   result.resourceError = validateToolchainLayout(request.toolchain());
   if (result.resourceError) {
     result.status = ExecutableBuildStatus::ToolchainConfigurationFailure;
@@ -6288,8 +6446,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         result.driverDiagnostic = "gti: failed to publish native object '" +
                                   job.object.string() +
                                   "': " + published->error.message();
-      generatedArtifact.keep();
-      result.generatedSourceRetained = true;
+      retainRepresentation();
       return false;
     }
     jobs.pop_front();
@@ -6299,26 +6456,6 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     if (!finishNext())
       return result;
 
-  // The native linker derives output-identity metadata from the output
-  // basename (for example the macOS ad-hoc code-signature identifier), so
-  // the staged link output keeps the final filename inside a unique staging
-  // directory. Staging under a uniquely named file would make otherwise
-  // identical builds produce different bytes.
-  const std::filesystem::path stagedOutputDirectory = stagedArtifactPath(
-      library ? request.output().parent_path() : request.output());
-  std::error_code stagedDirectoryError;
-  std::filesystem::create_directory(stagedOutputDirectory,
-                                    stagedDirectoryError);
-  if (stagedDirectoryError) {
-    generatedArtifact.keep();
-    result.generatedSourceRetained = true;
-    result.driverDiagnostic =
-        "gti: failed to create staged output directory '" +
-        stagedOutputDirectory.string() + "': " + stagedDirectoryError.message();
-    result.status = ExecutableBuildStatus::OutputDirectoryFailure;
-    return result;
-  }
-  TemporaryArtifact stagedDirectoryCleanup(stagedOutputDirectory, true);
   const auto stagedGeneration = stagedOutputDirectory / "generation";
   TemporaryArtifact generationCleanup(stagedGeneration, library);
   const std::filesystem::path stagedOutput =
@@ -6390,7 +6527,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   } else if (backendArtifactKind == BackendArtifactKind::Source) {
     const PhaseTimeScope nativeLinkTime("gti-build-native-link");
     const NativeCompileRequest nativeRequest(
-        request.nativeCompiler(), request.generatedSource(), stagedOutput,
+        request.nativeCompiler(), primaryInput, stagedOutput,
         request.compilation().cppStandard(),
         request.compilation().optimization(), effectiveInputs,
         request.buildReport()
@@ -6402,7 +6539,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         nativeRequest,
         {.captureSuccessfulOutput = request.captureSuccessfulNativeOutput()});
   } else {
-    std::vector<std::filesystem::path> objects{request.generatedSource()};
+    std::vector<std::filesystem::path> objects{primaryInput};
     auto unitDirectory = stagedOutputDirectory / "codegen-units";
     if (unitDirectory == stagedOutput)
       unitDirectory = stagedOutputDirectory / "codegen-inputs";
@@ -6449,8 +6586,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     result.driverDiagnostic = result.nativeProcess->driverDiagnostic;
   }
   if (!result.nativeProcess->succeeded()) {
-    generatedArtifact.keep();
-    result.generatedSourceRetained = true;
+    retainRepresentation();
     result.status = ExecutableBuildStatus::NativeCompilerFailure;
     std::ostringstream evidence;
     evidence << "GTI backend build failure\nBackend: "
@@ -6460,7 +6596,9 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                      ? "source"
                      : "native object")
              << "\nStage: native compilation and linking\nRepresentation: "
-             << request.generatedSource().string()
+             << (result.generatedSourceRetained
+                     ? request.generatedSource().string()
+                     : "unavailable: " + generatedWriteError)
              << "\nCommand: " << renderCommand(result.nativeCommand)
              << "\nExit code: " << result.nativeProcess->exitCode << '\n';
     if (result.nativeProcess->driverDiagnostic) {
@@ -6479,8 +6617,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       const std::optional<std::string> depfile =
           readTextFile(nativeDependencyFile, provenanceError);
       if (!depfile) {
-        generatedArtifact.keep();
-        result.generatedSourceRetained = true;
+        retainRepresentation();
         result.status = ExecutableBuildStatus::BuildReportCaptureFailure;
         result.driverDiagnostic =
             "gti: failed to read native build-report dependencies: " +
@@ -6490,8 +6627,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       std::optional<std::vector<std::filesystem::path>> parsedDependencies =
           parseNativeDependencyFile(*depfile, provenanceError);
       if (!parsedDependencies) {
-        generatedArtifact.keep();
-        result.generatedSourceRetained = true;
+        retainRepresentation();
         result.status = ExecutableBuildStatus::BuildReportCaptureFailure;
         result.driverDiagnostic =
             "gti: failed to parse native build-report dependencies: " +
@@ -6513,8 +6649,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         nativeCompiler ? captureFileProvenance(*nativeCompiler, provenanceError)
                        : std::nullopt;
     if (!runtime || !producer || !nativeCompilerIdentity) {
-      generatedArtifact.keep();
-      result.generatedSourceRetained = true;
+      retainRepresentation();
       result.status = ExecutableBuildStatus::BuildReportCaptureFailure;
       if (!nativeCompiler) {
         provenanceError = "cannot resolve native compiler executable '" +
@@ -6552,8 +6687,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           {"dsymutil", stagedOutput.string(), "-o", stagedSymbols.string()},
           {.captureSuccessfulOutput = request.captureSuccessfulNativeOutput()});
       if (!symbolProcess.succeeded()) {
-        generatedArtifact.keep();
-        result.generatedSourceRetained = true;
+        retainRepresentation();
         result.status = ExecutableBuildStatus::ArtifactPublicationFailure;
         result.driverDiagnostic =
             "gti: failed to collect native debug symbols: " +
@@ -6580,8 +6714,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     if (const auto diagnostic =
             library ? std::optional<std::string>{}
                     : debugPublication.publish(stagedSymbols, symbols)) {
-      generatedArtifact.keep();
-      result.generatedSourceRetained = true;
+      retainRepresentation();
       result.status = ExecutableBuildStatus::ArtifactPublicationFailure;
       result.driverDiagnostic = "gti: failed to publish debug bundle '" +
                                 symbols.string() + "': " + *diagnostic;
@@ -6589,6 +6722,19 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     }
   }
 
+  // Retain our own link result until all fallible native publication steps
+  // finish. A concurrent build can replace the conventional target path.
+  const auto outputCopy = privateInputs / "tracked-linked-image";
+  TemporaryArtifact cleanupOutputCopy(outputCopy, outputs.has_value());
+  if (outputs) {
+    std::error_code ec;
+    if (!std::filesystem::copy_file(stagedOutput, outputCopy, ec)) {
+      result.status = ExecutableBuildStatus::ArtifactPublicationFailure;
+      result.driverDiagnostic =
+          "gti: cannot stage tracked executable: " + ec.message();
+      return result;
+    }
+  }
   const ProgressScope publicationProgress(
       progress, ProgressPhase::Publishing,
       cacheEntry && !result.cache.key.empty() ? "executable and build cache"
@@ -6599,8 +6745,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
               : publishArtifact(stagedOutput, request.output());
   if (!result.artifactPublishResult->succeeded()) {
     const auto restore = debugPublication.rollback();
-    generatedArtifact.keep();
-    result.generatedSourceRetained = true;
+    retainRepresentation();
     result.driverDiagnostic =
         "gti: failed to publish executable '" + request.output().string() +
         "': " + result.artifactPublishResult->error.message() +
@@ -6638,6 +6783,44 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     }
   }
 
+  if (outputs) {
+    std::string error;
+    const auto &set = result.compilation.trackedOutputs;
+    if (request.buildReport() && request.buildReport()->verifyOnly) {
+      // A reproduction compares data but cannot replace the evidence it checks.
+      for (const auto &file : set.files)
+        result.provenance->outputs.push_back(
+            {file.name, file.owner, file.bytes.size(), digestText(file.bytes)});
+      std::ranges::sort(result.provenance->outputs, {},
+                        &TrackedOutputEntry::name);
+    } else {
+      const auto report = [&](const TrackedOutputPublication &candidate,
+                              std::string &failure) {
+        if (!result.provenance)
+          return true;
+        auto &capture = *result.provenance;
+        capture.outputs = candidate.files;
+        capture.outputsReused = candidate.cacheHit;
+        capture.artifact.sha256 = candidate.executable.digest;
+        capture.artifact.bytes = candidate.executable.size;
+        return publishTextAtomically(request.buildReport()->output,
+                                     serializeBuildProvenanceJson(capture),
+                                     failure);
+      };
+      if (!set.files.empty())
+        result.publication =
+            publishTrackedOutputs(outputRoot, *outputs, outputCopy,
+                                  set.producers, set.files, error, report);
+      if (!result.publication) {
+        result.status = ExecutableBuildStatus::ArtifactPublicationFailure;
+        result.driverDiagnostic =
+            "gti: tracked output publication failed: " +
+            (error.empty() ? std::string("missing producer results") : error);
+        return result;
+      }
+    }
+  }
+
   // Only a diagnostic-free ordinary program can be replayed from bare object
   // bytes. Preserve warning output and test catalogs by recompiling others.
   if (objectEntry && !reusedObject && macroInputRecord &&
@@ -6656,12 +6839,25 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                              pathError.value_or(error);
   }
 
-  if (cacheEntry && !result.cache.key.empty() && macroInputsHeld) {
+  if (cacheEntry && !result.cache.key.empty() && macroInputsHeld &&
+      (!outputs || result.publication)) {
     std::string cacheStoreError;
-    if (storeCacheEntry(request, *cacheEntry, result.cache.key,
-                        *result.compilation.artifact,
-                        result.compilation.testCases, hasEditObject,
-                        cacheStoreError)) {
+    if (storeCacheEntry(
+            request, outputs ? outputCopy : request.output(), *cacheEntry,
+            result.cache.key, *result.compilation.artifact,
+            result.compilation.testCases, hasEditObject, cacheStoreError)) {
+      if (result.publication) {
+        const auto receiptPath = *cacheEntry / "outputs-v1";
+        if (managedPathDiagnostic(*request.managedOutput(), receiptPath,
+                                  true) ||
+            !publishTextAtomically(
+                receiptPath,
+                outputReceipt(result.cache.key, *result.publication),
+                cacheStoreError))
+          result.cache.warning =
+              "gti: could not record tracked output cache receipt: " +
+              cacheStoreError;
+      }
       // Without this row, a later native change only compiles more.
       if (std::string ignored; objectReference &&
                                result.compilation.diagnostics.empty() &&

@@ -1,0 +1,26 @@
+export module inventory;
+import std.syntax;
+import std.string;
+import std.string_view;
+
+export #macro(proc) std::syntax::expr emit(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto flags = std::syntax::group(input, 4u64);
+  auto names = std::syntax::group(input, 4u64 + std::syntax::size(flags));
+  auto rows = std::syntax::group(input, 4u64 + std::syntax::size(flags) + std::syntax::size(names));
+  mut std::string json{"{\"channels\":["};
+  for (mut uint64_t i = 1u64; i + 1u64 < std::syntax::size(rows);) {
+    auto row = std::syntax::group(rows, i);
+    auto channel = std::syntax::string_value(std::syntax::read_string_literal(row, 9u64));
+    if (i != 1u64) json.append(",");
+    json.append(channel);
+    i = i + std::syntax::size(row);
+  }
+  json.append("]}");
+  mut auto out = std::syntax::identifier("file", at);
+  out = std::syntax::join(out, std::syntax::punctuation("(", at));
+  out = std::syntax::join(out, std::syntax::string_literal("channels.json", at));
+  out = std::syntax::join(out, std::syntax::punctuation(",", at));
+  out = std::syntax::join(out, std::syntax::string_literal(json.view(), at));
+  return std::syntax::parse(std::syntax::join(out, std::syntax::punctuation(")", at)));
+}

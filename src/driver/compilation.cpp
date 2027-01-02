@@ -65,6 +65,7 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   options.environment = request.program().environment;
   if (inputs.generations)
     options.generations = *inputs.generations;
+  const auto outputEvaluator = inputs.outputEvaluator;
   options.cache = request.frontendReuse().parses;
   options.mirVerificationCache = request.frontendReuse().mir;
   options.mirLoweringJobs = request.mirLoweringJobs();
@@ -130,6 +131,8 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   }
   const auto finish = [&](FrontendResult result) {
     expansions.clear();
+    if (outputEvaluator && result.canGenerateCode())
+      (*outputEvaluator)(result, options);
     // Include-fix trials analyse one-off import graphs. Each would select a
     // trusted prefix of its own, which costs more than the trial; they
     // report the same advice without one.
@@ -316,6 +319,7 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
                                            FrontendResult *retain) {
   CompilationResult result;
   result.testCases = std::move(frontend.testCases);
+  result.trackedOutputs = std::move(frontend.trackedOutputs);
   if (!frontend.canGenerateCode()) {
     result.status = CompilationStatus::FrontendFailure;
     result.sources = std::move(frontend.sources);
@@ -711,6 +715,7 @@ CompilationInputs loadCompilationInputs(
     inputs.sourceValid = !hasErrorDiagnostics(inputs.diagnostics);
     if (inputs.sourceValid) {
       inputs.generationIdentity = std::move(prepared.identity);
+      inputs.outputEvaluator = std::move(prepared.outputEvaluator);
       inputs.generations = std::make_shared<
           const std::vector<DeclarationGenerationRegistration>>(
           std::move(options.generations));

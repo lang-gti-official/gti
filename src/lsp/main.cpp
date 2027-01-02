@@ -1957,6 +1957,8 @@ struct DiagnosticPublication {
 struct ProjectAnalysisInputs {
   std::vector<lang::DeclarationGenerationRegistration> generations;
   std::vector<std::filesystem::path> generationInputs;
+  std::shared_ptr<const lang::TrackedOutputEvaluator> outputEvaluator;
+  std::filesystem::path outputTargetRoot;
   bool configurationValid = true;
   lang::RawPointerAuditMode rawPointerAudit = lang::RawPointerAuditMode::Off;
   bool rawPointerAuditLibraryFindings = false;
@@ -2120,9 +2122,18 @@ ProjectAnalysisInputs resolveProjectAnalysisInputs(
     for (const auto &input : prepared.macroInputs)
       result.generationInputs.push_back(input.root / input.path);
     result.generations = std::move(options.generations);
+    if (prepared.outputEvaluator) {
+      result.outputEvaluator = std::move(prepared.outputEvaluator);
+      result.outputTargetRoot = canonicalPath(projectTarget->root);
+      result.sources = std::move(project.sources);
+    }
     if (!prepared.diagnostics.empty() || prepared.cancelled) {
       result.configurationValid = false;
-      result.sources = std::move(prepared.sources);
+      for (const auto &name : prepared.sources.names())
+        result.sources.set(name, *prepared.sources.find(name));
+      for (const auto &name : project.sources.names())
+        if (!result.sources.find(name))
+          result.sources.set(name, *project.sources.find(name));
       result.diagnostics = std::move(prepared.diagnostics);
     }
   }
@@ -3977,6 +3988,59 @@ private:
     return syntax;
   }
 
+  void evaluateDocumentOutputs(lang::FrontendResult &frontend,
+                               const AnalysisRequest &request,
+                               const ProjectAnalysisInputs &project,
+                               lang::FrontendOptions options,
+                               const std::string &rootPath) const {
+    if (request.audit || frontend.cancelled || !frontend.sourceValid ||
+        !frontend.syntaxValid || !frontend.semanticValid ||
+        lang::hasErrorDiagnostics(frontend.diagnostics))
+      return;
+    if (project.outputTargetRoot == rootPath) {
+      (*project.outputEvaluator)(frontend, options);
+    } else {
+      // Resolve contracts in the target's import scope when editing a module.
+      options.workMetrics = nullptr;
+      options.retainBodyQueryContext = false;
+      options.editedRange.reset();
+      options.stopAfter = lang::FrontendPhase::Semantics;
+      auto target = lang::Frontend(options).analyze(
+          project.outputTargetRoot, std::nullopt, {standardLibrary.prelude},
+          request.inputs->sourceOverrides, {standardLibrary.root},
+          project.packageSourceRoots);
+      frontend.cancelled |= target.cancelled;
+      for (const auto &unit : target.sourceGraph.sourceUnits())
+        if (!target.sourceGraph.isCompilerTrusted(unit.id))
+          frontend.generationInputs.push_back(unit.path);
+      if (!target.cancelled && target.sourceValid && target.syntaxValid &&
+          target.semanticValid &&
+          !lang::hasErrorDiagnostics(target.diagnostics)) {
+        target.diagnostics.clear();
+        (*project.outputEvaluator)(target, options);
+        frontend.diagnostics.insert(
+            frontend.diagnostics.end(),
+            std::make_move_iterator(target.diagnostics.begin()),
+            std::make_move_iterator(target.diagnostics.end()));
+        frontend.generationMacroInputs.insert(
+            frontend.generationMacroInputs.end(),
+            target.generationMacroInputs.begin(),
+            target.generationMacroInputs.end());
+        frontend.generationInputs.insert(frontend.generationInputs.end(),
+                                         target.generationInputs.begin(),
+                                         target.generationInputs.end());
+        for (const auto &name : target.sources.names())
+          if (!frontend.sources.find(name))
+            frontend.sources.set(name, *target.sources.find(name));
+      }
+    }
+    for (const auto &name : project.sources.names())
+      if (!frontend.sources.find(name))
+        frontend.sources.set(name, *project.sources.find(name));
+    frontend.trackedOutputs = {};
+    lang::applyErrorLimit(frontend.diagnostics, options.limits.errorLimit);
+  }
+
   DocumentAnalysis analyzeDocument(
       const AnalysisRequest &request, const ProjectAnalysisInputs &project,
       ParsedDocument *resume,
@@ -4122,6 +4186,9 @@ private:
         frontendOptions, [&](const lang::FrontendOptions &checked) {
           return analyzeSource(*filePath, request, project, checked);
         });
+    if (project.outputEvaluator)
+      evaluateDocumentOutputs(frontend, request, project, frontendOptions,
+                              rootPath);
     result.frontendElapsedMicroseconds = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
             SteadyClock::now() - frontendStart)
@@ -4147,7 +4214,8 @@ private:
       result.includeSuggestionOptions->workMetrics = nullptr;
     }
     auto snapshot = std::make_shared<lang::FrontendResult>(std::move(frontend));
-    result.bodyContext = lang::EditorBodyDiagnostics::takeFrom(snapshot);
+    if (!project.outputEvaluator)
+      result.bodyContext = lang::EditorBodyDiagnostics::takeFrom(snapshot);
     result.frontend = std::move(snapshot);
     if (result.frontend->cancelled)
       return result;

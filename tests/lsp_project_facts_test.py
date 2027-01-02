@@ -16,11 +16,16 @@ def write(path, text):
     path.write_text(text, encoding="utf-8")
 
 
-def initialize(session, watched_files=False, initialization_options=None):
+def initialize(session, watched_files=False, initialization_options=None,
+               related_information=False):
     workspace = {}
     if watched_files:
         workspace["didChangeWatchedFiles"] = {"dynamicRegistration": True}
     params = {"capabilities": {"workspace": workspace}}
+    if related_information:
+        params["capabilities"]["textDocument"] = {
+            "publishDiagnostics": {"relatedInformation": True}
+        }
     if initialization_options is not None:
         params["initializationOptions"] = initialization_options
     session.send(
@@ -756,6 +761,91 @@ def test_generated_declarations(executable, root):
         session.close()
 
 
+def test_tracked_output_diagnostics(executable, root):
+    project = root / "tracked-outputs"
+    app = project / "app"
+    manifest = app / "gti.toml"
+    target = app / "src/main.gti"
+    producer = project / "gen/src/inventory.gti"
+    input_file = project / "gen/name.txt"
+    source = "int main() { return 0; }\n"
+    write(target, source)
+    write(
+        manifest,
+        """manifest-version = 1
+[package]
+name = "app"
+version = "0.1.0"
+[targets.app]
+kind = "executable"
+root = "src/main.gti"
+[build-dependencies]
+gen = { path = "../gen" }
+[outputs.inventory]
+producer = "gen.inventory.emit"
+targets = ["app"]
+files = ["inventory.json"]
+""",
+    )
+    write(
+        project / "gen/gti.toml",
+        """manifest-version = 1
+[package]
+name = "gen"
+version = "0.1.0"
+[modules]
+inventory = "src/inventory.gti"
+""",
+    )
+    write(
+        producer,
+        """export module inventory;
+import std.macro;
+import std.syntax;
+import std.string_view;
+
+export #macro(proc) std::syntax::expr emit(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto observed = std::macro::definition().read("name.txt");
+  if (!observed) return std::syntax::fail(at, "missing output name");
+  mut auto result = std::syntax::identifier("file", at);
+  result = std::syntax::join(result, std::syntax::punctuation("(", at));
+  result = std::syntax::join(result, std::syntax::string_literal(observed->contents(), at));
+  result = std::syntax::join(result, std::syntax::punctuation(",", at));
+  result = std::syntax::join(result, std::syntax::string_literal("{}", at));
+  return std::syntax::parse(std::syntax::join(result, std::syntax::punctuation(")", at)));
+}
+""",
+    )
+    write(input_file, "wrong.json")
+    session = LspSession(executable)
+    try:
+        initialize(session, watched_files=True, related_information=True)
+        open_document(session, target, source)
+        manifest_uri = manifest.resolve().as_uri()
+        producer_uri = producer.resolve().as_uri()
+        received = diagnostics_for(
+            session, manifest_uri,
+            predicate=lambda rows: any("undeclared output" in row["message"] for row in rows),
+        )
+        problem = next(row for row in received if "undeclared output" in row["message"])
+        assert problem["source"] == "gti", problem
+        assert any(
+            info["location"]["uri"] == producer_uri
+            for info in problem["relatedInformation"]
+        ), problem
+        assert not (app / "build").exists()
+        write(input_file, "inventory.json")
+        session.send({
+            "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+            "params": {"changes": [{"uri": input_file.resolve().as_uri(), "type": 2}]},
+        })
+        assert diagnostics_for(session, manifest_uri, predicate=lambda rows: not rows) == []
+        assert not (app / "build").exists()
+    finally:
+        session.close()
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit("usage: lsp_project_facts_test.py /path/to/gti_lsp")
@@ -768,6 +858,7 @@ def main():
         test_contract_edits(sys.argv[1], root)
         test_environment_switch(sys.argv[1], root)
         test_generated_declarations(sys.argv[1], root)
+        test_tracked_output_diagnostics(sys.argv[1], root)
         test_standalone_compatibility(sys.argv[1], root)
 
 

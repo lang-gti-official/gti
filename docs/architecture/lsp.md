@@ -2020,3 +2020,11 @@ join a checked definition span to the generation record for that exact
 overload. Hover, definition and the existing `gti/inspectMacroExpansion`
 request use this record. A preview is read-only. Generator files, selected
 interfaces and tracked data inputs invalidate dependent snapshots.
+
+### Tracked output diagnostics
+
+[Output producers](tracked-outputs.md) run in read-only project analysis.
+The selected target supplies the checked records. Diagnostics identify the
+manifest registration and producer source. Clients advertising related
+diagnostic information receive both locations. Changes to tracked files
+invalidate the associated analysis. The server never publishes a generation.

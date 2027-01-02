@@ -15,6 +15,7 @@
 #include "gti/source_graph.h"
 #include "gti/standard_library.h"
 #include "gti/target.h"
+#include "gti/tracked_outputs.h"
 
 #include <filesystem>
 #include <map>
@@ -281,6 +282,7 @@ struct CompilationInputs {
   std::string generationIdentity;
   std::shared_ptr<const std::vector<DeclarationGenerationRegistration>>
       generations;
+  std::shared_ptr<const TrackedOutputEvaluator> outputEvaluator;
   std::vector<std::string> packageFunctionReceipts;
   std::vector<std::string> packageHirExpressions;
   std::map<std::string, std::string> packageStagedPrograms;
@@ -302,6 +304,7 @@ struct CompilationResult {
   std::optional<BackendArtifact> artifact;
   SourceManager sources;
   std::vector<Diagnostic> diagnostics;
+  TrackedOutputSet trackedOutputs;
   std::vector<std::string> testCases;
   std::vector<MirVerificationError> mirErrors;
   std::optional<std::string> preOptimizationMir;

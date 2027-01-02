@@ -428,6 +428,22 @@ std::string ProjectWorkspace::modelIdentity() const {
             ":" + label;
     }
   }
+  for (const auto &output : manifest.trackedOutputs()) {
+    identity += "\ntracked-output:" + output.name + ":" + output.module + "." +
+                output.function;
+    for (const auto &target : output.targets)
+      identity += "\noutput-target:" + target;
+    for (const auto &file : output.files)
+      identity += "\noutput-file:" + file;
+    for (const auto &module : output.sourceModules)
+      identity += "\noutput-source-module:" + module;
+    if (!output.markerModule.empty())
+      identity +=
+          "\noutput-marker:" + output.markerModule + ":" + output.markerName;
+    if (output.declarationGenerator)
+      identity +=
+          "\noutput-declaration-generator:" + *output.declarationGenerator;
+  }
   for (const ResolvedProjectPackage &package : resolvedPackages) {
     identity += "\npackage:" + package.identity();
     if (package.manifest.package().defaultLibrary)
@@ -740,6 +756,26 @@ std::string projectSelectionJson(const ProjectWorkspace &workspace,
   }
   if (!generators.empty())
     plan["declaration_generators"] = std::move(generators);
+  Array outputs;
+  for (const auto &registration : manifest.trackedOutputs()) {
+    if (std::ranges::find(registration.targets, target.name) ==
+        registration.targets.end())
+      continue;
+    Object output{
+        {"name", registration.name},
+        {"producer", registration.module + "." + registration.function},
+        {"files", jsonStrings(registration.files)}};
+    if (registration.declarationGenerator)
+      output["declaration_generator"] = *registration.declarationGenerator;
+    if (!registration.sourceModules.empty()) {
+      output["source_modules"] = jsonStrings(registration.sourceModules);
+      output["marker"] =
+          registration.markerModule + ":" + registration.markerName;
+    }
+    outputs.push_back(std::move(output));
+  }
+  if (!outputs.empty())
+    plan["outputs"] = std::move(outputs);
   std::string text;
   llvm::raw_string_ostream output(text);
   output << llvm::json::Value(std::move(plan)) << '\n';

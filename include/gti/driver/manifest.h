@@ -305,6 +305,20 @@ struct ProjectDeclarationGenerator {
   SourceSpan declaration;
 };
 
+struct ProjectTrackedOutput {
+  std::string name;
+  std::string dependency;
+  std::string module;
+  std::string function;
+  std::vector<std::string> targets;
+  std::vector<std::string> files;
+  std::vector<std::string> sourceModules;
+  std::string markerModule;
+  std::string markerName;
+  std::optional<std::string> declarationGenerator;
+  SourceSpan declaration;
+};
+
 struct ProjectProfile {
   std::string name;
   OptimizationLevel optimization = OptimizationLevel::O0;
@@ -373,7 +387,8 @@ public:
       std::vector<ProjectFeature> features = {},
       std::vector<ProjectEnvironment> environments = {},
       std::vector<ProjectDependencyPolicy> policies = {},
-      std::vector<ProjectDeclarationGenerator> generators = {});
+      std::vector<ProjectDeclarationGenerator> generators = {},
+      std::vector<ProjectTrackedOutput> outputs = {});
 
   [[nodiscard]] const std::filesystem::path &path() const;
   [[nodiscard]] const std::filesystem::path &packageRoot() const;
@@ -400,6 +415,10 @@ public:
   declarationGenerators() const {
     return projectDeclarationGenerators;
   }
+  [[nodiscard]] const std::vector<ProjectTrackedOutput> &
+  trackedOutputs() const {
+    return projectTrackedOutputs;
+  }
   [[nodiscard]] const ProjectFeature *findFeature(std::string_view name) const;
   [[nodiscard]] const ProjectEnvironment *
   findEnvironment(std::string_view name) const;
@@ -425,6 +444,7 @@ private:
   std::vector<ProjectEnvironment> projectEnvironments;
   std::vector<ProjectDependencyPolicy> projectPolicies;
   std::vector<ProjectDeclarationGenerator> projectDeclarationGenerators;
+  std::vector<ProjectTrackedOutput> projectTrackedOutputs;
 };
 
 enum class ManifestDiscoveryStatus {

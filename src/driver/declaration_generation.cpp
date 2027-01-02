@@ -3,6 +3,7 @@
 #include "build_source_identity.h"
 #include "gti/driver/project_facts.h"
 #include "gti/frontend.h"
+#include "gti/lexer.h"
 #include "gti/source_loader.h"
 #include "gti/support.h"
 
@@ -12,6 +13,7 @@
 #include <map>
 #include <ranges>
 #include <set>
+#include <tuple>
 #include <utility>
 
 namespace lang::driver {
@@ -178,17 +180,18 @@ void validateProducerRoles(const ProjectGenerationPlan &plan,
 // Freeze generator source bytes when computing artifact identity. The same
 // source overlays are used later for every invocation of this registration.
 void loadGeneratorSources(DeclarationGenerationRegistration &resolved,
-                          const ProjectGenerationPlan::Registration &entry,
-                          const FrontendOptions &options,
+                          const auto &entry, const FrontendOptions &options,
                           const StandardLibraryLayout &library,
                           const SourceOverlays &overlays,
                           PreparedProjectGeneration &prepared,
-                          detail::IdentityBuilder &identity) {
+                          detail::IdentityBuilder &identity,
+                          const std::filesystem::path &forbiddenOutputTree = {},
+                          SourceSpan *interfaceSpan = nullptr) {
   if (entry.compileTimeSources.empty()) {
     prepared.diagnostics.push_back(registrationError(
         entry.manifest.declaration,
         "Unable to resolve build dependency '" + entry.manifest.dependency +
-            "' for declaration generator '" + entry.manifest.name + "'."));
+            "' for generator '" + entry.manifest.name + "'."));
     return;
   }
   // The synthetic caller belongs to the application package so an explicit
@@ -196,6 +199,7 @@ void loadGeneratorSources(DeclarationGenerationRegistration &resolved,
   const auto importSource = "import " + resolved.module + ";\n";
   SourceLoader loader;
   loader.setDeclarationGenerationInputs(true);
+  loader.setForbiddenOutputTree(forbiddenOutputTree);
   loader.setCompileLimits(options.limits, [&] {
     return options.cancellation &&
            options.cancellation->load(std::memory_order_relaxed);
@@ -206,13 +210,26 @@ void loadGeneratorSources(DeclarationGenerationRegistration &resolved,
       options.configurationFlags, options.declaredConfigurationFlags);
   if (loader.hadError()) {
     appendSources(prepared.sources, loader.sources());
-    prepared.diagnostics.insert(prepared.diagnostics.end(),
-                                loader.errors().begin(), loader.errors().end());
+    for (auto diagnostic : loader.errors()) {
+      if (diagnostic.primary.source == resolved.entry.string())
+        diagnostic.primary = entry.manifest.declaration;
+      prepared.diagnostics.push_back(std::move(diagnostic));
+    }
     prepared.diagnostics.push_back(
         registrationError(entry.manifest.declaration,
                           "Cannot load the declared module for generator '" +
                               resolved.name + "'."));
     return;
+  }
+  if (interfaceSpan) {
+    for (const auto &edge : graph.imports())
+      if (edge.requester == graph.entryUnit() &&
+          edge.spelling == resolved.module && edge.target)
+        if (const auto unit = std::ranges::find(graph.sourceUnits(),
+                                                *edge.target, &SourceUnit::id);
+            unit != graph.sourceUnits().end())
+          *interfaceSpan = unit->moduleDeclarationSpan.value_or(
+              SourceSpan{unit->path.string()});
   }
   SourceOverlays frozen;
   std::map<std::filesystem::path, std::shared_ptr<const std::string>> embedded;
@@ -224,14 +241,21 @@ void loadGeneratorSources(DeclarationGenerationRegistration &resolved,
     if (!text)
       continue;
     identity.add("generator-source-owner", unit.packageIdentity.value_or(""));
-    identity.add("generator-source-path", unit.path.generic_string());
+    identity.add("generator-source-path",
+                 forbiddenOutputTree.empty()
+                     ? unit.path.generic_string()
+                     : unit.packageRelativePath.value_or(
+                           unit.standardLibraryName.value_or(
+                               unit.path.filename().generic_string())));
     identity.add("generator-source-text", *text);
     prepared.inputs.push_back(unit.path);
     prepared.sources.set(path, *text);
     if (!graph.isCompilerTrusted(unit.id))
       frozen.emplace(path, *text);
     for (const auto &file : unit.embeddedFiles) {
-      identity.add("generator-embedded-path", file.path.generic_string());
+      identity.add("generator-embedded-path", forbiddenOutputTree.empty()
+                                                  ? file.path.generic_string()
+                                                  : file.spelling);
       if (file.bytes)
         identity.add("generator-embedded-contents", *file.bytes);
       embedded.try_emplace(file.path, file.bytes);
@@ -287,13 +311,586 @@ void addInterfaceInputs(PreparedProjectGeneration &prepared,
   }
 }
 
+struct OutputProducer {
+  ProjectTrackedOutput manifest;
+  DeclarationGenerationRegistration invocation;
+  std::string identity;
+  SourceSpan source;
+};
+
+void findOutputMacro(std::span<const StmtPtr> declarations,
+                     std::string_view name, const SourceGraph &graph,
+                     SourceUnitId unit, const TargetInfo &target,
+                     std::vector<SourceSpan> &matches) {
+  for (const auto &statement : declarations) {
+    if (const auto *space = stmtAs<NamespaceDecl>(statement.get())) {
+      const auto prefix = std::string(space->name().lexeme) + "::";
+      if (name.starts_with(prefix))
+        findOutputMacro(space->declarations(), name.substr(prefix.size()),
+                        graph, unit, target, matches);
+    } else if (const auto *conditional =
+                   stmtAs<ConditionalStmt>(statement.get())) {
+      if (const auto *branch = conditional->activeBranch(target))
+        findOutputMacro(*branch, name, graph, unit, target, matches);
+    } else if (const auto *function = stmtAs<FunctionDecl>(statement.get());
+               function && function->name().lexeme == name &&
+               function->isProceduralMacro() &&
+               graph.isExported(unit, function->name().position)) {
+      matches.push_back(tokenSpan(function->name()));
+    }
+  }
+}
+
+void resolveOutputMacro(OutputProducer &producer,
+                        const FrontendOptions &options,
+                        const std::filesystem::path &outputRoot,
+                        PreparedProjectGeneration &prepared) {
+  const auto &invocation = producer.invocation;
+  if (!invocation.loadGenerator)
+    return;
+  auto parsing = collectionOptions(options);
+  parsing.environment = {};
+  parsing.stopAfter = FrontendPhase::Parsing;
+  parsing.forbiddenOutputTree = outputRoot;
+  const auto parsed = invocation.loadGenerator(
+      invocation.entry, "import " + invocation.module + ";\n", parsing);
+  if (parsed.cancelled) {
+    prepared.cancelled = true;
+    return;
+  }
+  const auto &graph = parsed.sourceGraph;
+  std::vector<SourceSpan> matches;
+  const auto declarations =
+      std::span<const StmtPtr>(parsed.program.declarations());
+  for (const auto &edge : graph.imports()) {
+    if (edge.requester != graph.entryUnit() ||
+        edge.spelling != invocation.module || !edge.target)
+      continue;
+    const auto unit =
+        std::ranges::find(graph.sourceUnits(), *edge.target, &SourceUnit::id);
+    if (unit != graph.sourceUnits().end() &&
+        unit->declarationStart <= declarations.size() &&
+        unit->declarationCount <= declarations.size() - unit->declarationStart)
+      findOutputMacro(
+          declarations.subspan(unit->declarationStart, unit->declarationCount),
+          invocation.generator, graph, unit->id, options.target, matches);
+  }
+  if (matches.size() == 1 && parsed.syntaxValid && parsed.sourceValid) {
+    producer.source = std::move(matches.front());
+    return;
+  }
+  auto diagnostic = registrationError(
+      producer.manifest.declaration,
+      "Expected one exported procedural macro named '" + invocation.generator +
+          "' in module '" + invocation.module + "'.");
+  if (!producer.source.source.empty())
+    diagnostic.related.push_back(
+        {producer.source, "The selected producer module is here."});
+  prepared.diagnostics.push_back(std::move(diagnostic));
+  for (auto parseError : parsed.diagnostics) {
+    if (parseError.primary.source == invocation.entry.string())
+      parseError.primary = producer.manifest.declaration;
+    else
+      parseError.related.push_back(
+          {producer.manifest.declaration, "Registered here."});
+    prepared.diagnostics.push_back(std::move(parseError));
+  }
+}
+
+struct OutputRow {
+  std::string_view role;
+  const FunctionContractSnapshot *snapshot;
+  const FunctionContract *contract;
+};
+
+void writeToken(std::string &source, std::string_view text) {
+  source += " \"";
+  for (const char c : text) {
+    switch (c) {
+    case '\n':
+      source += "\\n";
+      break;
+    case '\r':
+      source += "\\r";
+      break;
+    case '\t':
+      source += "\\t";
+      break;
+    case '\0':
+      source += "\\0";
+      break;
+    case '\\':
+      source += "\\\\";
+      break;
+    case '"':
+      source += "\\\"";
+      break;
+    default:
+      source += c;
+    }
+  }
+  source += '"';
+}
+
+std::string markerInteger(const OutputRow &row) {
+  const auto &attributes = row.contract->attributes;
+  const auto attribute = std::ranges::find(attributes, row.snapshot->marker,
+                                           &FunctionContractAttribute::type);
+  if (attribute == attributes.end())
+    return {};
+  const auto &value = attribute->value;
+  const auto &scalar = value.elements.empty() ? value : value.elements.front();
+  const auto *integer = std::get_if<ConstantInteger>(&scalar.scalar);
+  if (!integer)
+    return {};
+  return (integer->negative ? "-" : "") + std::to_string(integer->magnitude);
+}
+
+std::optional<std::string_view> literalText(const ExprPtr &expression) {
+  const auto *literal = exprAs<LiteralExpr>(expression.get());
+  if (literal)
+    if (const auto *text = std::get_if<std::string>(&literal->value()))
+      return *text;
+  return std::nullopt;
+}
+
+const Call *operation(const Expr &expression, std::string_view name) {
+  const auto *call = exprAs<Call>(&expression);
+  const auto *callee = call ? exprAs<Variable>(call->callee().get()) : nullptr;
+  return callee && callee->name().lexeme == name && !call->macroBang() &&
+                 call->typeArguments().empty()
+             ? call
+             : nullptr;
+}
+
+std::optional<std::string> readOutputFiles(const Expr &expression,
+                                           const ProjectTrackedOutput &manifest,
+                                           TrackedOutputSet &result,
+                                           std::size_t &totalBytes) {
+  std::set<std::string> missing(manifest.files.begin(), manifest.files.end());
+  const auto read = [&](const Expr &item) -> std::optional<std::string> {
+    if (const auto *reject = operation(item, "reject");
+        reject && reject->arguments().size() == 1)
+      if (const auto reason = literalText(reject->arguments().front()))
+        return "Producer rejected the output request. " + std::string(*reason);
+    const auto *file = operation(item, "file");
+    if (!file || file->arguments().size() != 2)
+      return "Expected file(name, bytes) or reject(message) in the output "
+             "batch.";
+    const auto name = literalText(file->arguments()[0]);
+    const auto bytes = literalText(file->arguments()[1]);
+    if (!name || !bytes)
+      return "A producer file requires literal path and byte data.";
+    if (!std::ranges::binary_search(manifest.files, *name, std::less<>{}))
+      return "Producer returned undeclared output '" + std::string(*name) +
+             "'.";
+    if (!missing.erase(std::string(*name)))
+      return "Producer returned duplicate output '" + std::string(*name) + "'.";
+    if (bytes->size() > kMaxTrackedOutputBytes ||
+        bytes->size() > kMaxTrackedOutputTotalBytes - totalBytes)
+      return "Producer exceeded the tracked output byte limit.";
+    totalBytes += bytes->size();
+    result.files.push_back(
+        {std::string(*name), manifest.name, std::string(*bytes)});
+    return std::nullopt;
+  };
+  if (const auto *batch = operation(expression, "outputs")) {
+    for (const auto &item : batch->arguments())
+      if (const auto error = read(*item))
+        return error;
+  } else if (const auto error = read(expression)) {
+    return error;
+  }
+  if (!missing.empty())
+    return "Producer did not return declared output '" + *missing.begin() +
+           "'.";
+  return std::nullopt;
+}
+
+void outputDiagnostic(FrontendResult &result, const OutputProducer &producer,
+                      std::string message, const SourceSpan &producerSource) {
+  auto diagnostic =
+      registrationError(producer.manifest.declaration, std::move(message));
+  if (!producerSource.source.empty())
+    diagnostic.related.push_back(
+        {producerSource, "The output producer is declared here."});
+  result.diagnostics.push_back(std::move(diagnostic));
+  result.semanticValid = false;
+}
+
+struct OutputInvocation {
+  std::string source;
+  std::string publicSnapshot;
+  std::size_t end = 0;
+};
+
+OutputInvocation
+makeOutputInvocation(const OutputProducer &producer,
+                     const FrontendOptions &options, std::string_view target,
+                     std::string_view profile, std::span<const OutputRow> rows,
+                     const std::map<ContractNominalType, std::string> &types,
+                     const std::set<ContractNominalType> &markers) {
+  OutputInvocation request;
+  auto &input = request.source;
+  input = "import " + producer.invocation.module +
+          ";\nbool gti_tracked_output_invocation() { return " +
+          producer.invocation.generator + "!({";
+  writeToken(input, target);
+  writeToken(input, options.environment.selected);
+  writeToken(input, options.target.arch + "-" + options.target.vendor + "-" +
+                        options.target.os);
+  input += " {";
+  for (const auto &flag : options.configurationFlags)
+    writeToken(input, flag);
+  input += " } {";
+  for (const auto &file : producer.manifest.files)
+    writeToken(input, file);
+  input += " } {";
+  detail::IdentityBuilder identity;
+  identity.add("schema", "gti-tracked-public-snapshot-v1");
+  const auto addNominal = [&](const ContractNominalType &type) {
+    identity.add("package", type.package);
+    identity.add("module", type.module);
+    identity.add("name", type.name);
+  };
+  for (const auto &marker : markers) {
+    identity.add("record", "marker");
+    addNominal(marker);
+  }
+  for (std::size_t index = 0; index < rows.size(); ++index) {
+    if (input.size() > options.limits.syntaxBytes)
+      return {};
+    const auto &row = rows[index];
+    const auto &contract = *row.contract;
+    const auto record = functionContractJson(contract);
+    identity.add("record", "function");
+    addNominal(row.snapshot->marker);
+    identity.add("role", row.role);
+    identity.add("function", record);
+    input += " {" + std::to_string(index);
+    writeToken(input, contract.owner.name);
+    writeToken(input, contract.signature);
+    writeToken(input, row.role);
+    writeToken(input, record);
+    const auto separator = contract.owner.name.rfind("::");
+    writeToken(input,
+               std::string_view(contract.owner.name)
+                   .substr(separator == std::string::npos ? 0 : separator + 2));
+    input += contract.async ? " true" : " false";
+    writeToken(input, contract.resultSpelling);
+    writeToken(input, markerInteger(row));
+    input += " {";
+    for (const auto &parameter : contract.parameters) {
+      input += " {";
+      writeToken(input, parameter.name);
+      writeToken(input, parameter.typeSpelling);
+      input += " }";
+    }
+    input += " } {";
+    writeToken(input, row.snapshot->marker.package);
+    writeToken(input, row.snapshot->marker.module);
+    writeToken(input, row.snapshot->marker.name);
+    input += " } }";
+  }
+  input += " } {";
+  for (const auto &[type, shape] : types) {
+    if (input.size() > options.limits.syntaxBytes)
+      return {};
+    identity.add("record", "type");
+    addNominal(type);
+    identity.add("shape", shape);
+    input += " {";
+    writeToken(input, type.package);
+    writeToken(input, type.module);
+    writeToken(input, type.name);
+    writeToken(input, shape);
+    input += " }";
+  }
+  input += " }";
+  writeToken(input, profile);
+  input += " })";
+  request.end = input.size() - 1;
+  input += "; }\n";
+  if (input.size() > options.limits.syntaxBytes)
+    return {};
+  request.publicSnapshot = identity.finish();
+  return request;
+}
+
+bool runOutputProducer(FrontendResult &result, const FrontendOptions &options,
+                       const OutputProducer &producer, std::string_view target,
+                       std::string_view profile,
+                       const std::filesystem::path &outputRoot,
+                       TrackedOutputSet &outputs, std::size_t &totalBytes) {
+  const auto &manifest = producer.manifest;
+  const PhaseTimeScope timing("gti-tracked-output-producer", manifest.name);
+  const auto &invocation = producer.invocation;
+  std::optional<FunctionContractSnapshot> local;
+  std::vector<OutputRow> rows;
+  std::map<ContractNominalType, std::string> types;
+  std::set<ContractNominalType> markers;
+  const auto append = [&](const FunctionContractSnapshot &snapshot,
+                          std::string_view role) {
+    markers.insert(snapshot.marker);
+    for (const auto &type : snapshot.types)
+      types.try_emplace(type.type, type.shape);
+    for (const auto &contract : snapshot.functions)
+      rows.push_back({role, &snapshot, &contract});
+  };
+  if (manifest.declarationGenerator) {
+    const auto registration =
+        std::ranges::find(options.generations, *manifest.declarationGenerator,
+                          &DeclarationGenerationRegistration::name);
+    if (registration == options.generations.end()) {
+      outputDiagnostic(
+          result, producer,
+          "The declaration generator's checked contracts are unavailable.",
+          producer.source);
+      return false;
+    }
+    for (const auto &batch : registration->contracts) {
+      const auto marker =
+          std::ranges::find(registration->markers, batch.snapshot.marker,
+                            &DeclarationGenerationMarker::type);
+      if (marker != registration->markers.end() &&
+          hasRole(marker->producerRoles, batch.role))
+        append(batch.snapshot, batch.role);
+    }
+  } else if (!manifest.sourceModules.empty()) {
+    auto checked = discoverFunctionContracts(
+        result,
+        {manifest.sourceModules, manifest.markerModule, manifest.markerName});
+    for (auto &diagnostic : checked.diagnostics) {
+      diagnostic.related.push_back(
+          {manifest.declaration, "Selecting tracked output contracts here."});
+      result.diagnostics.push_back(std::move(diagnostic));
+    }
+    if (!checked.snapshot) {
+      result.semanticValid = false;
+      return false;
+    }
+    local = std::move(checked.snapshot);
+    append(*local, "");
+  }
+  std::ranges::sort(rows, [](const auto &a, const auto &b) {
+    return std::tie(a.snapshot->marker, a.contract->identity, a.role) <
+           std::tie(b.snapshot->marker, b.contract->identity, b.role);
+  });
+  const auto request = makeOutputInvocation(producer, options, target, profile,
+                                            rows, types, markers);
+  if (request.source.empty()) {
+    outputDiagnostic(result, producer,
+                     "The producer's checked inputs exceed syntax-bytes.",
+                     producer.source);
+    return false;
+  }
+
+  auto isolated = collectionOptions(options);
+  isolated.declarationsOnly = false;
+  // The selected environment is data in the request. The tool's own module
+  // must always be available to the synthetic caller.
+  isolated.environment = {};
+  isolated.forbiddenOutputTree = outputRoot;
+  const auto path = invocation.entry.lexically_normal().string();
+  SourceSpan source = producer.source;
+  bool consumed = false;
+  std::optional<std::string> failure;
+  isolated.consumeDeclarationGeneration = [&](const Call &call,
+                                              const FunctionDecl &definition,
+                                              const Expr &expression) {
+    if (call.paren().position != request.end ||
+        call.paren().source.text() != path)
+      return false;
+    source = tokenSpan(definition.name());
+    consumed = true;
+    failure = readOutputFiles(expression, manifest, outputs, totalBytes);
+    return true;
+  };
+  auto generated =
+      invocation.loadGenerator(invocation.entry, request.source, isolated);
+  if (generated.cancelled) {
+    result.cancelled = true;
+    result.semanticValid = false;
+    return false;
+  }
+  const bool valid = checked(generated);
+  for (const auto &name : generated.sources.names())
+    if (name != path && !result.sources.find(name))
+      result.sources.set(name, *generated.sources.find(name));
+  for (auto &diagnostic : generated.diagnostics) {
+    if (diagnostic.primary.source == path)
+      diagnostic.primary = manifest.declaration;
+    else
+      diagnostic.related.push_back(
+          {manifest.declaration, "Invoking this tracked output producer."});
+    for (auto &related : diagnostic.related)
+      if (related.span.source == path)
+        related.span = manifest.declaration;
+    if (!source.source.empty() &&
+        diagnostic.primary.source == manifest.declaration.source)
+      diagnostic.related.push_back(
+          {source, "The output producer is declared here."});
+    std::erase_if(diagnostic.fixes,
+                  [&](const FixIt &fix) { return fix.span.source == path; });
+    result.diagnostics.push_back(std::move(diagnostic));
+  }
+
+  TrackedOutputProducerIdentity identity{manifest.name, producer.identity,
+                                         request.publicSnapshot};
+  std::map<std::string, std::string> tracked;
+  const auto owners = generated.sourceGraph.sourceOwners();
+  const auto addInput = [&](const std::filesystem::path &root,
+                            std::string_view path, std::string digest) {
+    const auto *owner = owners ? owners->ownerForPath(root / path) : nullptr;
+    const auto label = owner ? owner->identity : std::string("toolchain");
+    const auto [row, inserted] =
+        tracked.try_emplace(label + ":" + std::string(path), digest);
+    return inserted || row->second == digest;
+  };
+  bool consistent = true;
+  for (const auto &unit : generated.sourceGraph.sourceUnits()) {
+    if (!unit.entry && !generated.sourceGraph.isCompilerTrusted(unit.id))
+      result.generationInputs.push_back(unit.path);
+    for (const auto &file : unit.embeddedFiles) {
+      result.generationInputs.push_back(file.path);
+      if (!file.bytes)
+        continue;
+      Sha256 digest;
+      digest.update(*file.bytes);
+      const auto *owner = owners ? owners->ownerForPath(file.path) : nullptr;
+      const auto base = owner ? owner->packageRoot : unit.path.parent_path();
+      consistent &=
+          addInput(base, file.path.lexically_relative(base).generic_string(),
+                   digest.finishHex());
+    }
+  }
+  if (const auto *snapshot = generated.sourceGraph.macroInputs()) {
+    auto inputs = snapshot->hostInputs();
+    for (const auto &read : inputs) {
+      result.generationInputs.push_back(read.root / read.path);
+      consistent &= addInput(read.root, read.path,
+                             read.digest.empty() ? "absent" : read.digest);
+    }
+    result.generationMacroInputs.insert(result.generationMacroInputs.end(),
+                                        inputs.begin(), inputs.end());
+  }
+  if (!valid) {
+    if (!hasErrorDiagnostics(result.diagnostics))
+      outputDiagnostic(result, producer,
+                       "The output producer could not be checked.", source);
+    result.semanticValid = false;
+    return false;
+  }
+  if (!consistent) {
+    outputDiagnostic(result, producer,
+                     "A tracked producer input changed during evaluation.",
+                     source);
+    return false;
+  }
+  if (!consumed || failure) {
+    outputDiagnostic(
+        result, producer,
+        failure.value_or(
+            "The registered producer did not return a procedural result."),
+        source);
+    return false;
+  }
+  for (auto &[name, digest] : tracked)
+    identity.inputs.push_back({name, std::move(digest)});
+  outputs.producers.push_back(std::move(identity));
+  return true;
+}
+
+void prepareTrackedOutputs(PreparedProjectGeneration &prepared,
+                           const ProjectGenerationPlan &plan,
+                           const FrontendOptions &options,
+                           std::string_view target, std::string_view profile,
+                           const StandardLibraryLayout &library,
+                           const SourceOverlays &overlays,
+                           detail::IdentityBuilder &identity) {
+  std::vector<OutputProducer> producers;
+  for (const auto &entry : plan.outputs) {
+    const auto &manifest = entry.manifest;
+    if (std::ranges::find(manifest.targets, target) == manifest.targets.end())
+      continue;
+    OutputProducer producer{
+        .manifest = manifest,
+        .invocation = {.name = manifest.name,
+                       .module = manifest.module,
+                       .generator = manifest.function,
+                       .entry = plan.packageRoot /
+                                (".gti-output-" + manifest.name + ".gti")}};
+    detail::IdentityBuilder producerIdentity;
+    producerIdentity.add("schema", "gti-tracked-output-producer-v1");
+    producerIdentity.add("import", manifest.module);
+    producerIdentity.add("function", manifest.function);
+    loadGeneratorSources(producer.invocation, entry, options, library, overlays,
+                         prepared, producerIdentity, plan.outputRoot,
+                         &producer.source);
+    resolveOutputMacro(producer, options, plan.outputRoot, prepared);
+    producer.identity = manifest.module + "." + manifest.function + "@" +
+                        producerIdentity.finish();
+    identity.add("tracked-output", manifest.name);
+    identity.add("tracked-output-source", producer.identity);
+    identity.add("tracked-output-generator",
+                 manifest.declarationGenerator.value_or(""));
+    identity.add("tracked-output-marker-module", manifest.markerModule);
+    identity.add("tracked-output-marker", manifest.markerName);
+    for (const auto &module : manifest.sourceModules)
+      identity.add("tracked-output-module", module);
+    for (const auto &file : manifest.files)
+      identity.add("tracked-output-file", file);
+    producers.push_back(std::move(producer));
+  }
+  if (!producers.empty() && !prepared.cancelled &&
+      !hasErrorDiagnostics(prepared.diagnostics))
+    prepared.outputEvaluator = std::make_shared<const TrackedOutputEvaluator>(
+        [producers = std::move(producers), target = std::string(target),
+         profile = std::string(profile), root = plan.outputRoot](
+            FrontendResult &result, const FrontendOptions &options) {
+          TrackedOutputSet outputs;
+          std::size_t totalBytes = 0;
+          for (const auto &producer : producers)
+            if (!runOutputProducer(result, options, producer, target, profile,
+                                   root, outputs, totalBytes))
+              return;
+          auto inputs = result.generationMacroInputs;
+          if (const auto *snapshot = result.sourceGraph.macroInputs()) {
+            const auto other = snapshot->hostInputs();
+            inputs.insert(inputs.end(), other.begin(), other.end());
+          }
+          std::ranges::sort(inputs);
+          if (std::ranges::adjacent_find(
+                  inputs, [](const auto &a, const auto &b) {
+                    return a.root == b.root && a.path == b.path && a != b;
+                  }) != inputs.end()) {
+            outputDiagnostic(
+                result, producers.front(),
+                "A tracked input changed while checking this build.", {});
+            return;
+          }
+          result.trackedOutputs = std::move(outputs);
+          if (auto *snapshot = result.sourceGraph.macroInputs())
+            snapshot->commit({result.generationMacroInputs.begin(),
+                              result.generationMacroInputs.end()});
+        });
+}
+
 } // namespace
 
 bool ProjectGenerationPlan::appliesTo(std::string_view target) const {
-  return std::ranges::any_of(registrations, [&](const auto &registration) {
-    return std::ranges::find(registration.manifest.roles, target,
-                             &ProjectGeneratorRole::target) !=
-           registration.manifest.roles.end();
+  return appliesOutputsTo(target) ||
+         std::ranges::any_of(registrations, [&](const auto &registration) {
+           return std::ranges::find(registration.manifest.roles, target,
+                                    &ProjectGeneratorRole::target) !=
+                  registration.manifest.roles.end();
+         });
+}
+
+bool ProjectGenerationPlan::appliesOutputsTo(std::string_view target) const {
+  return std::ranges::any_of(outputs, [&](const auto &registration) {
+    return std::ranges::find(registration.manifest.targets, target) !=
+           registration.manifest.targets.end();
   });
 }
 
@@ -301,14 +898,20 @@ std::shared_ptr<const ProjectGenerationPlan>
 projectGenerationPlan(const ProjectWorkspace &workspace) {
   const auto &owner = workspace.selectedPackage();
   const auto &manifest = owner.manifest;
-  if (manifest.declarationGenerators().empty())
+  if (manifest.declarationGenerators().empty() &&
+      manifest.trackedOutputs().empty())
     return {};
   const auto buildRoots = workspace.buildProgramSourceRoots(owner);
   auto plan = std::make_shared<ProjectGenerationPlan>();
   plan->packageRoot = manifest.packageRoot();
+  plan->outputRoot = workspace.root() / "build" / "gti";
   plan->packageName = manifest.package().name;
   for (const auto &registration : manifest.declarationGenerators())
     plan->registrations.push_back(
+        {registration,
+         generatorSourceRoots(buildRoots, registration.dependency)});
+  for (const auto &registration : manifest.trackedOutputs())
+    plan->outputs.push_back(
         {registration,
          generatorSourceRoots(buildRoots, registration.dependency)});
   return plan;
@@ -326,6 +929,20 @@ PreparedProjectGeneration prepareProjectDeclarationGeneration(
   const PhaseTimeScope preparation("gti-declaration-contracts", targetName);
   detail::IdentityBuilder identity;
   identity.add("schema", "project-declaration-generation-v1");
+  prepareTrackedOutputs(prepared, plan, options, targetName, profileName,
+                        library, overlays, identity);
+  if (prepared.cancelled || hasErrorDiagnostics(prepared.diagnostics))
+    return prepared;
+  const bool hasDeclarationInputs =
+      std::ranges::any_of(plan.registrations, [&](const auto &registration) {
+        return std::ranges::find(registration.manifest.roles, targetName,
+                                 &ProjectGeneratorRole::target) !=
+               registration.manifest.roles.end();
+      });
+  if (!hasDeclarationInputs) {
+    prepared.identity = identity.finish();
+    return prepared;
+  }
   const auto analyze = [&](const auto &entry, const auto &sources,
                            const FrontendOptions &collection) {
     return Frontend(collection)

@@ -364,6 +364,87 @@ svc = { role = "service", environment = "worker" }
          "module:qualified_name");
 }
 
+void testProjectTrackedOutputRegistration() {
+  using namespace lang::driver;
+  TemporaryDirectory temporary;
+  const auto root = temporary.root();
+  const auto path = root / "gti.toml";
+  const std::string source = R"(
+manifest-version = 1
+[package]
+name = "app"
+version = "0.1.0"
+[targets.app]
+kind = "executable"
+root = "src/app.gti"
+[targets.peer]
+kind = "executable"
+root = "src/peer.gti"
+[build-dependencies]
+gen = { path = "gen" }
+[outputs.inventory]
+producer = "gen.inventory.emit"
+targets = ["app"]
+files = ["dir/index.json"]
+[outputs.peer]
+producer = "gen.inventory.emit"
+targets = ["peer"]
+files = ["dir/index.json"]
+)";
+  expect(writeFile(path, source) &&
+             writeFile(root / "src/app.gti", "int main() { return 0; }\n") &&
+             writeFile(root / "src/peer.gti", "int main() { return 0; }\n") &&
+             writeFile(root / "gen/gti.toml",
+                       "manifest-version = 1\n[package]\nname = \"gen\"\n"
+                       "version = \"0.1.0\"\n") &&
+             writeFile(root / "gen/src/inventory.gti",
+                       "export module inventory;\n"),
+         "tracked output registration fixture");
+  const auto facts =
+      resolveProjectFacts(root, std::nullopt, {}, {.target = "app"});
+  const auto plan = facts.succeeded() ? facts.facts->generationPlan() : nullptr;
+  expect(plan && plan->appliesOutputsTo("app") &&
+             plan->appliesOutputsTo("peer") &&
+             !plan->appliesOutputsTo("missing") && plan->outputs.size() == 2 &&
+             plan->outputs.front().manifest.module == "gen.inventory" &&
+             plan->outputs.front().manifest.function == "emit" &&
+             plan->outputs.front().compileTimeSources.size() == 2,
+         "output registrations reuse the isolated build dependency closure per "
+         "target");
+
+  const auto reject = [&](std::string_view before, std::string_view after,
+                          std::string_view message) {
+    std::string invalid = source;
+    invalid.replace(invalid.find(before), before.size(), after);
+    const auto loaded = loadProjectManifest(path, invalid);
+    expect(!loaded.succeeded() &&
+               std::ranges::any_of(loaded.diagnostics,
+                                   [&](const auto &diagnostic) {
+                                     return diagnostic.code == "GTI-B1005" &&
+                                            diagnostic.message.find(message) !=
+                                                std::string::npos;
+                                   }),
+           "tracked outputs reject " + std::string(message));
+  };
+  reject("gen.inventory.emit", "unauthorized.inventory.emit",
+         "direct [build-dependencies] alias");
+  reject("targets = [\"app\"]", "targets = [\"unknown\"]",
+         "unknown or repeated target");
+  reject("targets = [\"app\"]", "targets = [\"app\", \"app\"]",
+         "unknown or repeated target");
+  reject("targets = [\"peer\"]", "targets = [\"app\"]", "conflicts on target");
+  reject("files = [\"dir/index.json\"]", "files = []",
+         "at least one declared file");
+  reject("dir/index.json", "../escape", "invalid portable tracked output path");
+  reject("dir/index.json", "/absolute", "invalid portable tracked output path");
+  reject("dir/index.json", ".gti-outputs/current",
+         "invalid portable tracked output path");
+  reject("[\"dir/index.json\"]", "[\"dir/index.json\", \"DIR/index.json\"]",
+         "duplicate or conflicting tracked output path");
+  reject("[\"dir/index.json\"]", "[\"dir/index.json\", \"dir\"]",
+         "duplicate or conflicting tracked output path");
+}
+
 void testDiscoveryParsingAndResolution() {
   TemporaryDirectory temporary;
   const std::filesystem::path source = temporary.root() / "src/main.gti";
@@ -4545,6 +4626,7 @@ int main(int argc, char *argv[]) {
   testDiscoveryParsingAndResolution();
   testProjectEnvironmentSelection();
   testProjectDeclarationGeneratorRegistration();
+  testProjectTrackedOutputRegistration();
   testCompiledLibraryProjectModel();
   testCompiledDependencyProjectModel();
   testMultipleCompiledLibraryProjectModel();

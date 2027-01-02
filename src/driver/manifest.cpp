@@ -1,6 +1,7 @@
 #include "gti/driver/manifest.h"
 #include "gti/build_inputs.h"
 #include "gti/compiled_interface_names.h"
+#include "gti/driver/output_publication.h"
 #include "gti/driver/registry.h"
 #include "gti/driver/semver.h"
 #include "gti/lexer.h"
@@ -1482,6 +1483,152 @@ std::vector<ProjectDeclarationGenerator> parseDeclarationGenerators(
   return generators;
 }
 
+std::vector<ProjectTrackedOutput>
+parseTrackedOutputs(const toml::table &document,
+                    const std::vector<ProjectTarget> &targets,
+                    const std::vector<ProjectDependency> &buildDependencies,
+                    const std::vector<ProjectDeclarationGenerator> &generators,
+                    std::string_view sourceName, std::string_view source,
+                    std::vector<Diagnostic> &diagnostics) {
+  std::vector<ProjectTrackedOutput> result;
+  std::map<std::string, std::vector<std::string>> targetFiles;
+  readProjectConfigTable(
+      document, "outputs", sourceName, source, diagnostics,
+      [&](std::string name, const toml::table &table, SourceSpan span) {
+        constexpr auto owner = "Tracked output";
+        validateFields(table,
+                       {"producer", "targets", "files", "source-modules",
+                        "marker", "declaration-generator"},
+                       owner, sourceName, source, diagnostics);
+        ProjectTrackedOutput output{.name = std::move(name),
+                                    .declaration = span};
+        const auto field = [&](std::string_view key) {
+          const auto *node = table.get(key);
+          return node ? sourceSpan(sourceName, source, *node) : span;
+        };
+        const auto reject = [&](const SourceSpan &where, std::string message) {
+          diagnostics.push_back(buildDiagnostic(
+              "GTI-B1005", where,
+              "Tracked output '" + output.name + "' " + message));
+        };
+        const auto required = [&](std::string_view key) {
+          return requiredString(table, key, owner, sourceName, source,
+                                diagnostics)
+              .value_or("");
+        };
+        const auto producer = required("producer");
+        if (const auto dot = producer.rfind('.'); dot != std::string::npos) {
+          output.module = producer.substr(0, dot);
+          output.function = producer.substr(dot + 1);
+          output.dependency = output.module.substr(0, output.module.find('.'));
+        }
+        if (!isModuleName(output.module) ||
+            !qualifiedDeclarationName(output.function) ||
+            std::ranges::find(buildDependencies, output.dependency,
+                              &ProjectDependency::alias) ==
+                buildDependencies.end())
+          reject(field("producer"),
+                 "must name a producer as 'module.function' "
+                 "through a direct [build-dependencies] alias.");
+
+        output.files =
+            stringArray(table, "files", owner, sourceName, source, diagnostics);
+        if (output.files.empty())
+          reject(field("files"), "needs at least one declared file.");
+        const auto pathError = validateTrackedOutputNames(output.files);
+        if (pathError)
+          reject(field("files"), "has invalid files. " + *pathError);
+        std::ranges::sort(output.files);
+
+        std::vector<SourceSpan> targetSpans;
+        output.targets = stringArray(table, "targets", owner, sourceName,
+                                     source, diagnostics, &targetSpans);
+        if (output.targets.empty())
+          reject(field("targets"), "needs at least one target.");
+        std::set<std::string> uniqueTargets;
+        for (std::size_t i = 0; i < output.targets.size(); ++i) {
+          const auto &name = output.targets[i];
+          const auto target =
+              std::ranges::find(targets, name, &ProjectTarget::name);
+          if (target == targets.end() || !uniqueTargets.insert(name).second) {
+            reject(targetSpans[i],
+                   "uses unknown or repeated target '" + name + "'.");
+            continue;
+          }
+          if (target->kind != ProjectTargetKind::Executable &&
+              target->kind != ProjectTargetKind::Test)
+            reject(targetSpans[i], "requires an executable or test target.");
+          if (pathError)
+            continue;
+          auto &files = targetFiles[name];
+          if (output.files.size() > kMaxTrackedOutputFiles - files.size()) {
+            reject(field("files"),
+                   "declares too many files on target '" + name + "'.");
+            continue;
+          }
+          auto combined = files;
+          combined.insert(combined.end(), output.files.begin(),
+                          output.files.end());
+          if (const auto error = validateTrackedOutputNames(combined)) {
+            reject(field("files"),
+                   "conflicts on target '" + name + "'. " + *error);
+          } else {
+            files = std::move(combined);
+          }
+        }
+        std::ranges::sort(output.targets);
+
+        if (table.contains("declaration-generator")) {
+          output.declarationGenerator = required("declaration-generator");
+          const auto generator =
+              std::ranges::find(generators, *output.declarationGenerator,
+                                &ProjectDeclarationGenerator::name);
+          if (generator == generators.end()) {
+            reject(field("declaration-generator"),
+                   "needs a registered declaration generator.");
+          } else {
+            for (const auto &target : output.targets)
+              if (std::ranges::find(generator->roles, target,
+                                    &ProjectGeneratorRole::target) ==
+                  generator->roles.end())
+                reject(field("declaration-generator"),
+                       "needs a generator role for target '" + target + "'.");
+          }
+          if (table.contains("source-modules") || table.contains("marker"))
+            reject(span, "must select contracts through only one method.");
+        } else if (table.contains("source-modules") ||
+                   table.contains("marker")) {
+          std::vector<SourceSpan> moduleSpans;
+          output.sourceModules =
+              stringArray(table, "source-modules", owner, sourceName, source,
+                          diagnostics, &moduleSpans);
+          std::set<std::string> modules;
+          for (std::size_t i = 0; i < output.sourceModules.size(); ++i) {
+            const auto &module = output.sourceModules[i];
+            if (!isModuleName(module) || !modules.insert(module).second)
+              reject(moduleSpans[i],
+                     "needs a unique valid source module name.");
+          }
+          if (modules.empty() || modules.size() > 256)
+            reject(field("source-modules"),
+                   "needs between one and 256 source modules.");
+          std::ranges::sort(output.sourceModules);
+          const auto marker = required("marker");
+          const auto colon = marker.find(':');
+          if (colon != std::string::npos) {
+            output.markerModule = marker.substr(0, colon);
+            output.markerName = marker.substr(colon + 1);
+          }
+          if (!isModuleName(output.markerModule) ||
+              !qualifiedDeclarationName(output.markerName))
+            reject(field("marker"),
+                   "needs a marker spelled 'module:qualified_name'.");
+        }
+        result.push_back(std::move(output));
+      });
+  return result;
+}
+
 ManifestProjectConfiguration
 parseProjectConfiguration(const toml::table &document,
                           const std::vector<ProjectDependency> &dependencies,
@@ -2231,7 +2378,8 @@ ProjectManifest::ProjectManifest(
     std::vector<ProjectFeature> features,
     std::vector<ProjectEnvironment> environments,
     std::vector<ProjectDependencyPolicy> policies,
-    std::vector<ProjectDeclarationGenerator> generators)
+    std::vector<ProjectDeclarationGenerator> generators,
+    std::vector<ProjectTrackedOutput> outputs)
     : manifestPath(std::move(path)), rootPath(manifestPath.parent_path()),
       packageIdentity(std::move(package)), projectTargets(std::move(targets)),
       buildProfiles(std::move(profiles)),
@@ -2245,7 +2393,8 @@ ProjectManifest::ProjectManifest(
       projectFeatures(std::move(features)),
       projectEnvironments(std::move(environments)),
       projectPolicies(std::move(policies)),
-      projectDeclarationGenerators(std::move(generators)) {}
+      projectDeclarationGenerators(std::move(generators)),
+      projectTrackedOutputs(std::move(outputs)) {}
 
 const std::vector<ProjectFeature> &ProjectManifest::features() const {
   return projectFeatures;
@@ -2516,7 +2665,8 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
                   "dependencies", "build-dependencies", "workspace", "build",
                   "bindgen", "toolchains", "limits", "modules",
                   "module-implementations", "module-discovery", "features",
-                  "environments", "policies", "declaration-generators"},
+                  "environments", "policies", "declaration-generators",
+                  "outputs"},
                  "top-level manifest", sourceName, source, result.diagnostics);
 
   if (const toml::node *version =
@@ -3729,6 +3879,9 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
   auto generators = parseDeclarationGenerators(document, configuration, targets,
                                                buildDependencies, sourceName,
                                                source, result.diagnostics);
+  auto outputs =
+      parseTrackedOutputs(document, targets, buildDependencies, generators,
+                          sourceName, source, result.diagnostics);
 
   std::vector<ProjectProfile> profiles{defaultProfile("dev"),
                                        defaultProfile("release")};
@@ -3829,7 +3982,7 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
       std::move(bindgenImports), std::move(toolchains), std::move(limits),
       std::move(buildDependencies), std::move(configuration.features),
       std::move(configuration.environments), std::move(configuration.policies),
-      std::move(generators));
+      std::move(generators), std::move(outputs));
   return result;
 }
 

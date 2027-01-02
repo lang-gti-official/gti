@@ -1,0 +1,23 @@
+export module files;
+import std.syntax;
+import std.macro;
+
+export #macro(proc) std::syntax::expr emit(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto flags = std::syntax::group(input, 4u64);
+  auto names = std::syntax::group(input, 4u64 + std::syntax::size(flags));
+  auto data = std::macro::definition().read("data.txt");
+  if (!data) return std::syntax::fail(at, "missing data");
+  mut auto out = std::syntax::identifier("outputs", at);
+  out = std::syntax::join(out, std::syntax::punctuation("(", at));
+  for (mut uint64_t i = 1u64; i + 1u64 < std::syntax::size(names); i++) {
+    if (i != 1u64) out = std::syntax::join(out, std::syntax::punctuation(",", at));
+    out = std::syntax::join(out, std::syntax::identifier("file", at));
+    out = std::syntax::join(out, std::syntax::punctuation("(", at));
+    out = std::syntax::join(out, std::syntax::slice(names, i, i + 1u64));
+    out = std::syntax::join(out, std::syntax::punctuation(",", at));
+    out = std::syntax::join(out, std::syntax::string_literal(data->contents(), at));
+    out = std::syntax::join(out, std::syntax::punctuation(")", at));
+  }
+  return std::syntax::parse(std::syntax::join(out, std::syntax::punctuation(")", at)));
+}

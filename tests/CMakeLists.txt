@@ -498,6 +498,15 @@ add_test(NAME executable_entry_semantics COMMAND gti_executable_entry_tests)
 add_executable("gti_project_tests" "${PROJECT_SOURCE_DIR}/tests/project_tests.cpp")
 target_link_libraries("gti_project_tests" PRIVATE gti_driver)
 add_test(NAME project_model COMMAND gti_project_tests)
+add_executable(gti_output_publication_tests output_publication_tests.cpp)
+target_link_libraries(gti_output_publication_tests PRIVATE gti_driver)
+add_test(NAME output_publication COMMAND gti_output_publication_tests)
+if(NOT WIN32)
+add_test(NAME tracked_output_failures
+  COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/tracked_output_failures.py" $<TARGET_FILE:gti>)
+add_test(NAME tracked_output_pairs
+  COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/tracked_output_pairs.py" $<TARGET_FILE:gti>)
+endif()
 add_test(NAME declaration_operations
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/declaration_checks.py"
           $<TARGET_FILE:gti> device rejections.py)

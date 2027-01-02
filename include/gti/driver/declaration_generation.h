@@ -4,6 +4,7 @@
 #include "gti/driver/manifest.h"
 #include "gti/source_graph.h"
 #include "gti/standard_library.h"
+#include "gti/tracked_outputs.h"
 
 #include <memory>
 #include <unordered_map>
@@ -17,12 +18,19 @@ struct ProjectGenerationPlan {
     ProjectDeclarationGenerator manifest;
     std::vector<PackageSourceRoot> compileTimeSources;
   };
+  struct OutputRegistration {
+    ProjectTrackedOutput manifest;
+    std::vector<PackageSourceRoot> compileTimeSources;
+  };
 
   std::filesystem::path packageRoot;
+  std::filesystem::path outputRoot;
   std::string packageName;
   std::vector<Registration> registrations;
+  std::vector<OutputRegistration> outputs;
 
   [[nodiscard]] bool appliesTo(std::string_view target) const;
+  [[nodiscard]] bool appliesOutputsTo(std::string_view target) const;
 };
 
 [[nodiscard]] std::shared_ptr<const ProjectGenerationPlan>
@@ -34,6 +42,7 @@ struct PreparedProjectGeneration {
   std::vector<MacroHostInput> macroInputs;
   SourceManager sources;
   std::vector<Diagnostic> diagnostics;
+  std::shared_ptr<const TrackedOutputEvaluator> outputEvaluator;
   bool cancelled = false;
 };
 

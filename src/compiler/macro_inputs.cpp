@@ -191,11 +191,37 @@ bool declarationGeneratorSourcePath(const std::filesystem::path &path) {
          extension == ".gtimeta" || extension == ".gtipkg";
 }
 
+bool producerOutputTreePath(const std::filesystem::path &root,
+                            const std::filesystem::path &path) {
+  if (root.empty())
+    return false;
+  const auto below = [](const std::filesystem::path &base,
+                        const std::filesystem::path &candidate) {
+    const auto baseName = base.lexically_normal().generic_string();
+    const auto pathName = candidate.lexically_normal().generic_string();
+    if (pathName.size() < baseName.size() ||
+        (pathName.size() > baseName.size() && pathName[baseName.size()] != '/'))
+      return false;
+    return std::equal(baseName.begin(), baseName.end(), pathName.begin(),
+                      [](unsigned char a, unsigned char b) {
+                        return std::tolower(a) == std::tolower(b);
+                      });
+  };
+  if (below(root, path))
+    return true;
+  std::error_code rootError, pathError;
+  const auto resolvedRoot = std::filesystem::weakly_canonical(root, rootError);
+  const auto resolvedPath = std::filesystem::weakly_canonical(path, pathError);
+  return !rootError && !pathError && below(resolvedRoot, resolvedPath);
+}
+
 MacroInputSnapshot::MacroInputSnapshot(
     std::shared_ptr<const SourceOwnerRegistry> owners,
-    std::size_t embeddedBytes, bool declarationGeneration)
-    : declarationGeneration_(declarationGeneration), bytesRead_(embeddedBytes),
-      owners_(std::move(owners)) {
+    std::size_t embeddedBytes, bool declarationGeneration,
+    std::filesystem::path forbiddenOutputTree)
+    : declarationGeneration_(declarationGeneration),
+      forbiddenOutputTree_(std::move(forbiddenOutputTree)),
+      bytesRead_(embeddedBytes), owners_(std::move(owners)) {
   if (owners_)
     for (const auto &owner : owners_->owners())
       if (owner.kind != SourceOwnerKind::Direct)
@@ -344,6 +370,13 @@ MacroFileRead MacroInputSnapshot::readLocked(
   };
   if (declarationGeneration_ && declarationGeneratorSourcePath(path))
     return sourceInput();
+  const auto outputInput = [&] {
+    return remember({.status = MacroFileRead::Status::Rejected,
+                     .error = "Tracked output producers cannot read this "
+                              "build's output tree."});
+  };
+  if (producerOutputTreePath(forbiddenOutputTree_, package.root / path))
+    return outputInput();
   auto probe = probeFile(package.root, path);
   if (probe.status == MacroFileRead::Status::Absent) {
     return remember({.status = MacroFileRead::Status::Absent,
@@ -362,6 +395,8 @@ MacroFileRead MacroInputSnapshot::readLocked(
     const auto relative = canonical.lexically_relative(root);
     if (!fileError && declarationGeneratorSourcePath(canonical))
       return sourceInput();
+    if (!fileError && producerOutputTreePath(forbiddenOutputTree_, canonical))
+      return outputInput();
     if (fileError || rootError || relative.empty() || *relative.begin() == "..")
       return remember(
           {.status = MacroFileRead::Status::Rejected,
@@ -528,7 +563,7 @@ bool MacroInputSnapshot::matchesLocked(
   // driver's quick freshness record. Use already-pinned bytes when present.
   const BuildInputs::Unnoted unnoted;
   MacroInputSnapshot trial(nullptr, replayOwners ? bytesRead_ : 0,
-                           declarationGeneration_);
+                           declarationGeneration_, forbiddenOutputTree_);
   for (const auto &observation : observations) {
     // Output tree reads may have a warning to replay. A fresh execution
     // still diagnoses them, but silently replaying preparation cannot.

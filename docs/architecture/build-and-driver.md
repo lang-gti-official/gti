@@ -2565,6 +2565,13 @@ command and does not implicitly activate preset features. An ordinary
 `gti build api` that imports an optional adapter still needs the matching
 `--feature storage` unless its import is conditionally disabled.
 
+### Experimental tracked outputs
+
+An executable target can register a terminal data producer using `[outputs]`.
+The driver validates its complete result, stages the binary and files together
+and commits a per-plan record after linking. See [tracked generated build
+outputs](tracked-outputs.md) for the manifest, protocol and recovery rules.
+
 ### Experimental declaration generators
 
 A project can register a GTI declaration generator for specific target roles

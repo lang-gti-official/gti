@@ -482,6 +482,7 @@ void printUsage(std::ostream &stream) {
          "       gti registry status [name]\n"
          "       gti clean\n"
          "       gti metadata [--format json] [--package <name>]\n"
+         "       gti output <build-directory> <plan-key> <relative-name>\n"
          "       gti contracts <target | --environment preset> --module name "
          "--attribute module:name\n"
          "       gti doc [path] [--package <name>] [--format html|json] "
@@ -2885,6 +2886,15 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     reportDiagnostics(result.compilation.diagnostics,
                       result.compilation.sources);
   }
+  if (result.publication && result.succeeded()) {
+    const auto &p = *result.publication;
+    std::cerr << "gti: outputs " << p.plan.key
+              << (p.cacheHit ? " reused" : " published") << '\n';
+    if (verbose)
+      for (const auto &file : p.files)
+        std::cerr << "  " << file.name << " (" << file.owner << ", "
+                  << file.size << " bytes)\n";
+  }
   if (result.cache.warning) {
     std::cerr << *result.cache.warning << '\n';
   }
@@ -3684,7 +3694,8 @@ int buildProjectPlan(
     buildReport = lang::driver::BuildReportRequest{
         .output = *options.buildReport,
         .producerExecutable = lang::executablePath(driver),
-        .project = projectProvenance(plan)};
+        .project = projectProvenance(plan),
+        .verifyOnly = options.command == ProjectCommand::Verify};
   }
 
   std::vector<lang::driver::CompiledLibraryImport> imports;
@@ -4427,7 +4438,8 @@ int runProjectAttempt(
                    "not captured\n";
       return exitCode(ExitStatus::Compilation);
     }
-    if (!writeFileAtomically(
+    if (provenance->outputs.empty() &&
+        !writeFileAtomically(
             *options.buildReport,
             lang::driver::serializeBuildProvenanceJson(*provenance))) {
       return exitCode(ExitStatus::Io);
@@ -5838,6 +5850,22 @@ int main(int argc, char *argv[]) {
   argv = arguments.data();
   const std::string_view command =
       argc > 1 ? std::string_view(argv[1]) : std::string_view{};
+  if (command == "output") {
+    if (argc != 5) {
+      std::cerr
+          << "Usage: gti output <build-directory> <plan-key> <relative-name>\n";
+      return exitCode(ExitStatus::Usage);
+    }
+    std::string error;
+    auto bytes =
+        lang::driver::readTrackedOutput(argv[2], argv[3], argv[4], error);
+    if (!bytes) {
+      std::cerr << "gti: output lookup failed: " << error << '\n';
+      return exitCode(ExitStatus::Io);
+    }
+    std::cout.write(bytes->data(), static_cast<std::streamsize>(bytes->size()));
+    return std::cout.flush() ? 0 : exitCode(ExitStatus::Io);
+  }
   if (command == "contracts")
     return runContracts(argc, argv);
   if (command == "doc")

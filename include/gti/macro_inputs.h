@@ -99,6 +99,9 @@ parseMacroHostInputs(std::string_view text);
 [[nodiscard]] bool
 declarationGeneratorSourcePath(const std::filesystem::path &path);
 
+[[nodiscard]] bool producerOutputTreePath(const std::filesystem::path &root,
+                                          const std::filesystem::path &path);
+
 // One file-system snapshot per loaded source graph. Every worker shares it,
 // so a path is read at most once and every invocation in one build sees the
 // same bytes even if the file changes during the build. Reads are recorded
@@ -120,7 +123,8 @@ public:
   // share one compilation-wide byte budget.
   MacroInputSnapshot(std::shared_ptr<const SourceOwnerRegistry> owners,
                      std::size_t embeddedBytes,
-                     bool declarationGeneration = false);
+                     bool declarationGeneration = false,
+                     std::filesystem::path forbiddenOutputTree = {});
 
   // The package owning `sourceFile`. A direct compile without a manifest
   // treats the file's own directory as its package root, as embed_bytes
@@ -218,6 +222,7 @@ private:
                            std::set<MacroHostInput> *pending = nullptr);
   mutable std::mutex mutex_;
   bool declarationGeneration_ = false;
+  std::filesystem::path forbiddenOutputTree_;
   std::vector<std::shared_ptr<const MacroPackage>> packages_;
   DirectPackages direct_;
   std::map<std::pair<std::string, std::string>, MacroFileRead> reads_;
