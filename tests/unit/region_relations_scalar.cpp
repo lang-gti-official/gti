@@ -1,5 +1,6 @@
 // A scalar interface has no source body, so its producer refuses a function
 // that requires more of its callers than its signature says (RFC 0021, LC-7).
+#include "../mir_proof_mark.h"
 #include "../temporary_directory.h"
 #include "gti/compiled_interface_types.h"
 #include "gti/compiled_scalar_unit.h"
@@ -36,15 +37,14 @@ GTI_UNIT_TEST(region_relations_scalar_interface) {
   const auto &read = built.hir.functionInstances().front();
   // The interface that a producer writes when the check left `row`.
   const auto select = [&](const std::optional<RegionRelations> &row) {
-    auto lowered = LoweredProgramBuilder().build(
-        built.program, built.semantics, built.hir, built.mir, built.mir, {},
-        TargetInfo::host(), {}, built.nativeRegionProof());
+    auto mir = gti_test::needingNoProof(built.mir);
+    mir.recordRegionRelations({MirBodyKind::Function, read.id},
+                              row.value_or(RegionRelations{}));
+    auto lowered =
+        LoweredProgramBuilder().build(built.program, built.semantics, built.hir,
+                                      mir, mir, {}, TargetInfo::host());
     if (!lowered.valid())
       throw std::runtime_error("the producer did not lower");
-    // The proof comes with the row that the check left.
-    const_cast<MirProgram &>(lowered.program->mir())
-        .recordRegionRelations({MirBodyKind::Function, read.id},
-                               row.value_or(RegionRelations{}));
     const std::vector<std::string> names{"read"};
     auto selected = CompiledScalarUnitBuilder().selectExports(
         *lowered.program, read.sourceUnit,
