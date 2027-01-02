@@ -601,6 +601,13 @@ brk('a stored expansion answers for the lifetime check', 'src/compiler/semantic_
     unnoticed='the setter keeps no such store. Without both, region_constants_from_no_saved_expansion fails')
 brk('a constant may not lend a temporary to a runtime call', 'src/compiler/mir_program_verifier.cpp',
     '(program.isStagedForNativeCheck() ||\n                         program.checkedPackageDefinition(', '((!BROKEN && program.isStagedForNativeCheck()) ||\n                         program.checkedPackageDefinition(')
+# What no loan names reaches the lifetime check only through these.
+brk('a consuming method may not hand out text', 'src/compiler/mir_program_verifier.cpp',
+    '        const bool consumedContents =\n            program.requires', '        const bool consumedContents =\n            !BROKEN && program.requires')
+brk('a temporary that no loan names may not be a receiver', 'src/compiler/mir_carrier_flow.cpp',
+    '  return materialization && place.type.kind == SemanticType::Class &&\n         place.traits.containsBorrowedState &&\n         producer->kind == MirInstructionKind::Call &&', '  return !BROKEN && materialization && place.type.kind == SemanticType::Class &&\n         place.traits.containsBorrowedState &&\n         producer->kind == MirInstructionKind::Call &&')
+brk('text without a recorded origin is taken for static', 'src/compiler/semantic_ownership_analysis.cpp',
+    '           (staticTextDeclaration(resolved->declaration->returnType(),', '           (BROKEN || staticTextDeclaration(resolved->declaration->returnType(),')
 brk('a constant that only names an open type is refused', BODY,
     '(names && types.staged)', '(names && !BROKEN && types.staged)')
 brk('a constant that only names a closure is refused', BODY,
