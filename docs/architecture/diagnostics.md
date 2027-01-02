@@ -341,8 +341,7 @@ callable, and a note is where the callable is made. A missing judgment is
 `GTI-S2145`. A solver answer refused by its independent verifier remains an
 internal error.
 
-This conversion is for validation while the existing checker decides
-compilation. With proof hints requested, a diagnostic also identifies the
+With proof hints requested, a diagnostic also identifies the
 compilation, body and source of the borrow. The comparison report records the
 corresponding fields, concrete instances used by constant evaluation, and
 definitions omitted from the checked MIR. Only judged bodies receive an
@@ -1145,9 +1144,7 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   receiver or selected reference-parameter storage, not merely its external
   borrowed owners. Returning a local copy's shell reports `GTI-S2017` at the
   returned expression, with a hint to return the object by value or choose
-  longer-lived storage. It offers no ownership-changing fix-it. A by-value
-  carrier parameter has the more specific `GTI-S2085` rule below, but only under
-  the earlier borrow checker (`GTI_NATIVE_BORROW_CHECK=0`).
+  longer-lived storage. It offers no ownership-changing fix-it.
   The same physical-origin check applies to inline fields returned by ordinary
   operators and accessors, including through reference aliases and relay calls.
   A temporary or local carrier's external owner does not extend that carrier's
@@ -1571,8 +1568,8 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   `std.atomic` unit; public unsupported type arguments fail through the
   `std::atomic_scalar` constraint. Do not replace exact identity, place,
   mutability, operand-type, or domain failures with a backend error.
-- `GTI-S2085` belongs to the earlier borrow checker and owns an incoherent
-  return from a by-value direct stored-reference carrier. The default checker
+- `GTI-S2085` owned an incoherent
+  return from a by-value direct stored-reference carrier. The lifetime check
   reports `GTI-S2017` or `GTI-S2127` instead. Point at the actionable terminal
   token of the returned expression and distinguish a carrier-shell
   field/projection, a projection beyond the exact stored referent, an unrelated

@@ -463,12 +463,12 @@ formatLinkedBodies(const FrontendResult &built,
                                            bool part, RegionRecordMode mode,
                                            bool trace = true);
 
-// Reads GTI_REGION_CHECK and GTI_NATIVE_BORROW_CHECK once, when a program
+// Reads GTI_REGION_CHECK once, when a program
 // starts and before it has threads. For GTI_REGION_CHECK an empty value, `0`
 // and `off` mean no check and remove the variable, so that from then on it is
 // set exactly when the check is on, here and in the processes this one starts.
 // Returns what is wrong with any other value that `printRegionCheck` doesn't
-// know, and with a value of GTI_NATIVE_BORROW_CHECK other than `0` and `1`.
+// know.
 [[nodiscard]] std::optional<std::string> settleRegionCheckSetting();
 
 // Whether `error` is of a lifetime rule of the semantic analysis that this
@@ -477,7 +477,7 @@ formatLinkedBodies(const FrontendResult &built,
 
 // Part of the keys of a build that this check judges. Raise it with
 // every change of a verdict or of a row.
-inline constexpr std::string_view regionRulesVersion = "66-unloaned-carriers";
+inline constexpr std::string_view regionRulesVersion = "67-only-check";
 
 // With a report asked for, says that a build stopped before this target.
 void printUnreachedTarget(const BorrowCheckOptions &options,

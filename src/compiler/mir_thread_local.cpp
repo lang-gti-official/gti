@@ -152,9 +152,7 @@ MirVerificationResult verifyMirThreadLocalStorage(const MirProgram &program) {
       borrowedRepresentation |= enumeration->traits.containsBorrowedState;
     if ((storage.type.kind == SemanticType::StringView ||
          storage.type.kind == SemanticType::CString) &&
-        !storage.dataInitializer &&
-        !(program.requiresNativeBorrowProof() &&
-          returnsOwnerlessText(storage.initializer)))
+        !storage.dataInitializer && !returnsOwnerlessText(storage.initializer))
       borrowedRepresentation = true;
     if (!storage.symbol ||
         !inventory.emplace(storage.symbol, &storage).second ||

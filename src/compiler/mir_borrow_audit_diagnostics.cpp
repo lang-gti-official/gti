@@ -159,15 +159,14 @@ mirRawAuditDiagnostics(const MirProgram &program, const HirProgram &hir,
   return diagnostics;
 }
 
-std::vector<Diagnostic> mirPersistentStorageDiagnostics(
-    const MirProgram &program, const HirProgram &hir,
-    const std::string &fallbackSource,
-    std::vector<MirBodyAddress> &packageSources,
-    const mir_detail::NativeBorrowVerification *native) {
+std::vector<Diagnostic>
+mirPersistentStorageDiagnostics(const MirProgram &program,
+                                const HirProgram &hir,
+                                const std::string &fallbackSource,
+                                std::vector<MirBodyAddress> &packageSources) {
   std::vector<Diagnostic> diagnostics;
   bool covered = true;
-  for (const auto &finding :
-       auditMirPersistentStorageBorrows(program, native)) {
+  for (const auto &finding : auditMirPersistentStorageBorrows(program)) {
     covered &= finding.packageCandidateCoverageComplete &&
                !finding.packageSourceCandidates.empty();
     if (covered)

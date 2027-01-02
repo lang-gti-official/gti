@@ -1521,7 +1521,6 @@ auto SemanticVisitor::Impl::stagedWorkerFor(
                                          workMetrics, sources, rawPointerAudit,
                                          false, TrustedBodyAnalysis::Complete,
                                          sourceDebugProfile, compileLimits);
-    worker.impl->nativeBorrowCheck = nativeConstants();
     auto idle = takeIdleQueryCatalog();
     const PhaseTimeScope catalogScope(idle ? "constexpr-staged-catalog-reuse"
                                            : "constexpr-staged-catalog-copy");
@@ -1803,8 +1802,9 @@ private:
   RegionScheme scheme;
 };
 
+// No stored proof says that the lifetime check judged what it holds.
 const MacroProofAccess *SemanticVisitor::Impl::storedMacroProofs() const {
-  return nativeConstants() ? nullptr : macroProofAccess();
+  return nullptr;
 }
 
 // A staged evaluation that needed a pending body (looked up, needed by its
@@ -1842,8 +1842,6 @@ auto SemanticVisitor::Impl::executeStagedConstexpr(
                                       receiver, callSite, context,
                                       expressionRoot);
   });
-  if (!nativeConstants())
-    return result;
   bool refused = result && context.lifetimeRefused;
   // Without a result the caller may interpret the body from its source. The
   // lifetime check has to accept the body first, as for any other execution.
@@ -2265,7 +2263,6 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
     requestSession.stagedConstants->enabled = reuseConstantEvaluations;
     requestSession.stagedConstants->instances = constantInstances;
-    requestSession.stagedConstants->nativeBorrowCheck = nativeBorrowCheck;
     requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
     requestSession.stagedConstants->proceduralVerificationCache =
         proceduralVerificationCache;
@@ -3072,8 +3069,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       noteBodyNeed(&body);
     };
     HirLowerer lowerer(
-        target, HirLoweringScope{.constantSignatures =
-                                     nativeConstants() && !context.procedural});
+        target, HirLoweringScope{.constantSignatures = !context.procedural});
     auto hir = [&] {
       const PhaseTimeScope lowerScope("constexpr-staged-hir");
       const StagedModelReading reading(lendingModel, lentEntry);
@@ -3124,7 +3120,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                              std::move(hir.constantRejection->reason));
       // The source interpreter reached this limit. No source runs before the
       // lifetime check has accepted it, so its message is given here.
-      if (nativeConstants() && hir.endlessDefault) {
+      if (hir.endlessDefault) {
         recordLimitExhaustion(context, &CompileLimits::constexprDepth);
         context.stagingRejection = constexprFailure(
             *hir.endlessDefault, ConstantEvaluationFailure::ResourceLimit,
@@ -3226,19 +3222,14 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                              MirVerificationCache *cache = nullptr,
                              bool retry = false) {
       const StagedModelReading reading(lendingModel, lentEntry);
-      std::optional<StagedRegionSchemes> schemes;
-      std::unique_ptr<StagedRegionCheck> regions;
-      if (nativeConstants()) {
-        schemes.emplace(*this, stagingModel, expressionRoot ? info : nullptr);
-        regions.reset(new StagedRegionCheck(*schemes, *sources,
-                                            entry->path.string(),
-                                            expressionRoot ? info->id : 0));
-      }
+      StagedRegionSchemes schemes(*this, stagingModel,
+                                  expressionRoot ? info : nullptr);
+      const std::unique_ptr<StagedRegionCheck> regions(
+          new StagedRegionCheck(schemes, *sources, entry->path.string(),
+                                expressionRoot ? info->id : 0));
       const llvm::scope_exit keepErrors([&] {
-        if (regions) {
-          regionErrors = regions->errors();
-          resultEscapes = regions->resultEscapes();
-        }
+        regionErrors = regions->errors();
+        resultEscapes = regions->resultEscapes();
       });
       const StagedMirInput input{hir.program,  metadata.metadata,
                                  *sourceGraph, stagingModel,
@@ -3367,7 +3358,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                        error.borrow.kind == MirBorrowRejectionKind::Escape;
               }))
         return escapes();
-      if (nativeConstants() && !mirErrors.empty()) {
+      if (!mirErrors.empty()) {
         Token at = callSite;
         if (const auto &where = mirErrors.front().source) {
           Token there = callSite;
@@ -3740,12 +3731,12 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   }
   const bool requiresMir =
       expressionRoot || context.requireMir || closure->requiresMir;
-  // The old checker refused such a result before anything ran.
-  if (nativeConstants() && expressionRoot && result.detail.empty() &&
+  // A borrow of storage outside the constant is no constant.
+  if (expressionRoot && result.detail.empty() &&
       result.failure == ConstantEvaluationFailure::UnsupportedExpression &&
       result.outsideStorage && containsBorrowedState(info->returnType))
     result.failure = ConstantEvaluationFailure::NonConstantReference;
-  if (nativeConstants() && expressionRoot && result.detail.empty() &&
+  if (expressionRoot && result.detail.empty() &&
       result.failure == ConstantEvaluationFailure::NonConstantReference &&
       containsBorrowedState(info->returnType))
     result.detail = "A published constexpr borrow must refer to immutable "
@@ -3863,9 +3854,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           // `?` asks, is where the operand before it is. The source
           // interpreter names that place as well.
           if (instruction.id == instructionId)
-            return token || !nativeConstants() ||
-                           result.failure !=
-                               ConstantEvaluationFailure::RuntimeOnlyCall
+            return token || result.failure !=
+                                ConstantEvaluationFailure::RuntimeOnlyCall
                        ? token
                        : before;
           if (token)
@@ -3924,7 +3914,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     std::string called = target != nullptr ? target->qualifiedName : "";
     // A conformance has no name in the source, so only the member's is shown.
     if (const auto scope = called.find("__gti_conformance_");
-        nativeConstants() && scope != std::string::npos)
+        scope != std::string::npos)
       if (const auto member = called.find("::", scope);
           member != std::string::npos)
         called.erase(scope, member + 2 - scope);

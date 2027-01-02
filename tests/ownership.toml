@@ -1638,12 +1638,6 @@ owners = ["^gti_unit_tests_[0-9]+$"]
 consumers = ["gti_test_ui"]
 
 [[area]]
-area = "borrow-mode-questions"
-paths = ["tests/borrow_mode_questions_test.py"]
-owners = ["borrow_mode_questions"]
-consumers = []
-
-[[area]]
 area = "unit-test-cases"
 paths = ["tests/unit/*.cpp", "tests/unit/*.h"]
 owners = ["^gti_unit_tests_[0-9]+$"]

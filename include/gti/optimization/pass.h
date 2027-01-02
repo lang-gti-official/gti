@@ -22,9 +22,7 @@
 
 namespace lang {
 struct MirNativeVerificationTestAccess;
-namespace mir_detail {
-class NativeBorrowVerification;
-}
+namespace mir_detail {}
 
 enum class MirAnalysisKind : std::uint8_t {
   CfgReachability,
@@ -179,7 +177,6 @@ private:
 
   friend class OptimizationPipeline;
   friend struct MirNativeVerificationTestAccess;
-  const mir_detail::NativeBorrowVerification *nativeVerification = nullptr;
   const MirProgram *verifiedInput = nullptr;
   bool verifyEdits = true;
   const MirProgram *programIdentity = nullptr;

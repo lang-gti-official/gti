@@ -2944,43 +2944,12 @@ bool directTextPath(const MirProgram &program, const SemanticType &type,
                           : directTextPath(program, *next, path.subspan(1));
 }
 
-std::optional<TextFieldPath>
-dependentTextRelayPath(const MirProgram &program,
-                       const MirConstructorInstance &constructor,
-                       std::size_t parameter, std::span<const SymbolId> held) {
-  if (held.empty())
-    return std::nullopt;
-  ConstructorFieldOrigins origins(program);
-  const auto relays = origins.initializerTextInputs(constructor).fieldRelays;
-  for (const SymbolId key : {held.front(), SymbolId{0}}) {
-    const auto found = relays.find({parameter, key});
-    if (found == relays.end())
-      continue;
-    TextFieldPath path = found->second;
-    path.insert(path.end(), held.begin() + (key == 0 ? 0 : 1), held.end());
-    return path;
-  }
-  return std::nullopt;
-}
-
 bool constructorStoresTextInputs(const MirProgram &program,
                                  const MirConstructorInstance &constructor) {
   ConstructorFieldOrigins origins(program);
   const auto inputs = origins.initializerTextInputs(constructor);
   return !inputs.requirements.empty() || !inputs.fields.empty() ||
          !inputs.fieldRelays.empty();
-}
-
-std::optional<std::size_t>
-dependentTextFieldFormal(const MirProgram &program,
-                         const MirConstructorInstance &constructor,
-                         std::span<const SymbolId> path) {
-  ConstructorFieldOrigins origins(program);
-  for (const auto &[formal, target] :
-       origins.initializerTextInputs(constructor).fields)
-    if (std::equal(target.begin(), target.end(), path.begin(), path.end()))
-      return formal;
-  return std::nullopt;
 }
 
 bool isOwnerlessTextStorageProjection(const MirProgram &program,

@@ -644,14 +644,6 @@ add_test(NAME prefix_generated_transport_runtime
 set_tests_properties(prefix_generated_transport_runtime PROPERTIES TIMEOUT 240)
 
 
-# Each place that asks which borrow checker decides is in the table in
-# docs/architecture/borrow-checker.md, and there are never more of them.
-add_test(
-  NAME borrow_mode_questions
-  COMMAND "${Python3_EXECUTABLE}"
-          "${PROJECT_SOURCE_DIR}/tests/borrow_mode_questions_test.py"
-)
-set_tests_properties(borrow_mode_questions PROPERTIES TIMEOUT 60)
 add_test(
   NAME semantic_header_boundary
   COMMAND "${Python3_EXECUTABLE}"

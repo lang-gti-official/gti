@@ -1,7 +1,6 @@
 #include "gti/optimizer.h"
 #include "gti/native_region_proof.h"
 #include "gti/support.h"
-#include "mir_native_verification.h"
 
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
@@ -1357,9 +1356,6 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
   } else {
     result = OptimizedProgram(std::move(request.mir));
   }
-  const auto nativeContext = result.nativeProof_
-                                 ? result.nativeProof_->verificationContext()
-                                 : nullptr;
   result.report.verificationEnabled = request.options.verifyMir;
 
   // Vocabulary admission is unconditional. Disabling expensive verification
@@ -1383,9 +1379,7 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
   if (request.options.verifyMir && result.report.inputVerification.valid()) {
     const PhaseTimeScope timeScope("mir-verify-input");
     result.report.inputVerification =
-        nativeContext
-            ? mir_detail::verifyMirProgramWithVerifiedBodies(
-                  result.sourceMir(), nullptr, nullptr, nativeContext.get())
+        result.nativeProof_ ? result.nativeProof_->verifySource()
         : request.level == OptimizationLevel::O0
             ? verifyMirProgram(result.sourceMir())
             : mir_detail::verifyMirOptimizationInput(result.sourceMir());
@@ -1405,7 +1399,6 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
       compatibility = &localCompatibility;
     }
     MirBodyAnalysisManager analyses;
-    analyses.nativeVerification = nativeContext.get();
     analyses.verifyEdits = request.options.verifyMir;
     if (request.options.verifyMir)
       analyses.verifiedInput = &result.sourceMir();
@@ -1516,7 +1509,7 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
     result.report.outputVerification =
         mir_detail::verifyVerifiedMirOptimizationCoherence(
             result.sourceMir(), result.mir, result.report.transformations, true,
-            false, nativeContext.get());
+            false);
   }
   return result;
 }

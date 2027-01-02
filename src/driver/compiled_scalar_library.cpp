@@ -558,14 +558,8 @@ environment(const CompilationRequest &request,
   // A per-function row says nothing about the producer's other bodies.
   // Require the complete producer check for every bundle in the closure,
   // including either macro engine and imports reached only for their effects.
-  if (request.borrowCheck().needsProof()) {
-    field(config, "gti.required-regions");
-    field(config, regionRulesVersion);
-  }
-  if (request.borrowCheck().enforce) {
-    field(config, "gti.native-caller-store");
-    field(config, regionRulesVersion);
-  }
+  field(config, "gti.region-check-only");
+  field(config, regionRulesVersion);
   // A package object can call the toolchain's package, and so needs the same
   // one wherever it links.
   if (profile == LibraryProfile::Project)

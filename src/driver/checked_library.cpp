@@ -45,14 +45,8 @@ CheckedLibrary::CheckedLibrary(const ExecutableBuildRequest &request)
   };
   add(request.cache()->compilerIdentity);
   add(request.cache()->projectModelIdentity);
-  if (compilation.borrowCheck().needsProof()) {
-    add("region-check.required");
-    add(regionRulesVersion);
-  }
-  if (compilation.borrowCheck().enforce) {
-    add("region-check.native-caller-store");
-    add(regionRulesVersion);
-  }
+  add("region-check.only");
+  add(regionRulesVersion);
   add(compilation.entry().string());
   add(compilation.standardLibrary().root.string());
   add(request.toolchain().runtimeLibrary.string());

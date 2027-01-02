@@ -1522,9 +1522,7 @@ carrier (`int&<o> pick<lifetime o>(View<o>& view) { return view.get(); }`)
 relays a call result whose parent is that formal's abstract `Stored` entry:
 the external region the signature names, not the formal's own shell. Return
 lowering accepts that entry as the chain's tail, as it accepts the receiver's
-entry for a method. Under the earlier borrow checker a by-value carrier formal
-relays only its exact stored referent (`GTI-S2085`), whether the result is
-written as a projection or obtained from an accessor.
+entry for a method.
 A reference return preserves both its physical source and stored dependency.
 A copied by-value return instead publishes a fresh external-owner loan from
 the exact copied SSA value. Its original entry remains live until physical
@@ -4217,8 +4215,9 @@ transfers retain their conservative failure dependencies.
 
 MIR is the authority for lifetimes inside a body (RFC 0004). The
 [borrow checker with lifetimes](borrow-checker.md) decides from it which borrows
-are valid. The rest of this section describes the earlier checker in `mir.cpp`,
-which decides only under `GTI_NATIVE_BORROW_CHECK=0`. As part of the
+are valid. The rest of this section describes the loans that lowering records and
+the walk in `mir.cpp` that follows them. Today that walk only tells what a
+debugger can read; it refuses nothing. As part of the
 ownership and loan fixed-point it assigns a region to every loan and infers
 the outlives relationships between them from its own CFG, places, loans and
 calls. It then checks the body against two kinds of contract only: its own

@@ -588,22 +588,20 @@ brk('the borrow of a call is not asked for again with a body that was missing', 
 brk('a refusal without a body that its constant needs is final', CONSTEXPR,
     'refusal.missing = requestSession.bodyContext->neededSince(needsAtStart);',
     'refusal.missing = BROKEN ? std::vector<const FunctionDecl *>() : requestSession.bodyContext->neededSince(needsAtStart);')
+# No store says that the lifetime check judged what it holds.
 brk('a stored macro program answers for the lifetime check', CONSTEXPR,
-    '  return nativeConstants() ? nullptr : macroProofAccess();',
-    # The record of evaluated constants turns the lookup off as well, today.
+    'MacroProofAccess *SemanticVisitor::Impl::storedMacroProofs() const {\n  return nullptr;',
+    'MacroProofAccess *SemanticVisitor::Impl::storedMacroProofs() const {\n'
     '  if (BROKEN && requestSession.stagedConstants)\n    requestSession.stagedConstants->instances = nullptr;\n'
-    '  return nativeConstants() && !BROKEN ? nullptr : macroProofAccess();')
-# A case asks SemanticVisitor directly. No program needs it: Frontend gives an enforcing analysis no such store.
+    '  return BROKEN ? macroProofAccess() : nullptr;')
+# A case asks SemanticVisitor directly. No program needs it: Frontend gives no analysis such a store.
 brk('the lifetime check has a store of verified programs', 'src/compiler/semantic_analyzer.cpp',
-    '  proceduralVerificationCache = nativeConstants() ? nullptr', '  proceduralVerificationCache = !BROKEN && nativeConstants() ? nullptr')
-brk('a stored expansion answers for the lifetime check', 'src/compiler/semantic_macro.cpp',
-    '        nativeConstants() ? nullptr\n        : adoptedPreamble', '        !BROKEN && nativeConstants() ? nullptr\n        : adoptedPreamble',
-    unnoticed='the setter keeps no such store. Without both, region_constants_from_no_saved_expansion fails')
+    '  (void)cache;\n  proceduralVerificationCache = nullptr;', '  proceduralVerificationCache = BROKEN ? std::move(cache) : nullptr;')
 brk('a constant may not lend a temporary to a runtime call', 'src/compiler/mir_program_verifier.cpp',
     '(program.isStagedForNativeCheck() ||\n                         program.checkedPackageDefinition(', '((!BROKEN && program.isStagedForNativeCheck()) ||\n                         program.checkedPackageDefinition(')
 # What no loan names reaches the lifetime check only through these.
 brk('a consuming method may not hand out text', 'src/compiler/mir_program_verifier.cpp',
-    '        const bool consumedContents =\n            program.requires', '        const bool consumedContents =\n            !BROKEN && program.requires')
+    '        const bool consumedContents =\n            functionTarget != nullptr &&', '        const bool consumedContents =\n            !BROKEN && functionTarget != nullptr &&')
 brk('a temporary that no loan names may not be a receiver', 'src/compiler/mir_carrier_flow.cpp',
     '  return materialization && place.type.kind == SemanticType::Class &&\n         place.traits.containsBorrowedState &&\n         producer->kind == MirInstructionKind::Call &&', '  return !BROKEN && materialization && place.type.kind == SemanticType::Class &&\n         place.traits.containsBorrowedState &&\n         producer->kind == MirInstructionKind::Call &&')
 brk('text without a recorded origin is taken for static', 'src/compiler/semantic_ownership_analysis.cpp',
@@ -670,7 +668,7 @@ brk('the statistics count what only the check needs', HIR,
 brk('the apart MIR has no scopes', FRONTEND,
     '    apart.recordScopeEnds = true;', '    apart.recordScopeEnds = !BROKEN;')
 brk('the MIR of the build has no scopes', FRONTEND,
-    '  lowerer.recordScopeEnds = options.needsRegionFacts();', '  lowerer.recordScopeEnds = !BROKEN && options.needsRegionFacts();')
+    '  lowerer.recordScopeEnds = true;\n  if (options.workMetrics)', '  lowerer.recordScopeEnds = !BROKEN;\n  if (options.workMetrics)')
 brk('only one variable of a scope ends with it', LOWERING,
     '        present |= scopeBindings[index - 1].binding == binding;', '        present |= BROKEN || scopeBindings[index - 1].binding == binding;')
 
@@ -1103,7 +1101,7 @@ brk('a task that holds a callable is accepted', BODY, '      return unsupported(
 brk('the needs of a task are not asked', BODY, '    const std::vector<Region> positions =\n        applySignature(*signature, callee, at);\n    showNeeds(*signature, {});', '    const std::vector<Region> positions =\n        applySignature(*signature, BROKEN ? std::pair{MirBodyKind::Module, std::size_t{0}} : std::pair<MirBodyKind, std::size_t>(callee), at);\n    showNeeds(*signature, {});')
 brk('the result of a thread is free', BODY, '      flow(at, region, staticRegion, "the result of a new thread");', '      if (!BROKEN) flow(at, region, staticRegion, "the result of a new thread");')
 brk('the type of a callable asks nothing of an argument', BODY, '    for (const auto &[longer, shorter] : shape.askedOfCall)\n', '    for (const auto &[longer, shorter] :\n         BROKEN ? decltype(shape.askedOfCall){} : shape.askedOfCall)\n')
-brk('a global that an object borrows has the type of the object', 'src/compiler/mir_body_lowering.cpp', '        (nativeVerification || completeSet(value.id).has_value() ||\n', '        ((nativeVerification && !BROKEN) || completeSet(value.id).has_value() ||\n')
+brk('a global that an object borrows has the type of the object', 'src/compiler/mir_body_lowering.cpp', '        value.info.traits.containsBorrowedState)\n      if (const MirPlaceId global =\n', '        value.info.traits.containsBorrowedState &&\n        (!BROKEN || completeSet(value.id).has_value() ||\n         threadLocalStorageFor(origin.root) != nullptr))\n      if (const MirPlaceId global =\n')
 brk('the type of a base asks nothing of an argument', TYPES, '        const Use use = passedIn.at(region);\n', '        const Use use = BROKEN && kinds[i] == SlotKind::Value ? Use{} : passedIn.at(region);\n')
 brk('an argument that takes a borrow owes nothing', TYPES, '        if (use.taken)\n', '        if (use.taken && !BROKEN)\n')
 brk('an argument that takes a borrow owes what one that gives it does', TYPES, '          asked.emplace_back(known->second, region);\n', '          BROKEN ? asked.emplace_back(region, known->second) : asked.emplace_back(known->second, region);\n')
@@ -1508,7 +1506,7 @@ brk('what surely changes any global passes for code chosen elsewhere', GLOBALS,
     '  into.chosenElsewhere = !certain(into) && !certain(from) &&\n', '  into.chosenElsewhere = (BROKEN || (!certain(into) && !certain(from))) &&\n')
 
 brk('a stored reference of a selected object is the object', LOWERING,
-    '                    !nativeVerification || producer == *statement.value\n', '                    BROKEN || !nativeVerification || producer == *statement.value\n')
+    '                  producer == *statement.value\n', '                  BROKEN || producer == *statement.value\n')
 brk('a lifetime on the type parameter of a local asks nothing', BODY,
     '      requireBounds(at, local->second.bounds);\n', '      if (!BROKEN) requireBounds(at, local->second.bounds);\n')
 brk('a lifetime on a type parameter in a written type asks nothing', BODY,
@@ -1559,8 +1557,8 @@ brk('a loan that two returns name has one value', RECORDS,
 brk('a moved value counts as a copied one', RECORDS,
     'load->operands.front().kind != MirOperandKind::Copy)', '(load->operands.front().kind != MirOperandKind::Copy && !BROKEN))')
 brk('a call without an owner may return a reference without a loan', LOWERING,
-    'if (origin == 0 && nativeVerification && call.result &&',
-    'if (!BROKEN && origin == 0 && nativeVerification && call.result &&')
+    'if (origin == 0 && call.result &&',
+    'if (!BROKEN && origin == 0 && call.result &&')
 
 brk('the loan of a pack element leaves out one reference that it stores', LOWERING,
     '            const AccessMode access = paths.front().reference.referenceAccess;\n            site.loans.push_back(',
@@ -1645,8 +1643,6 @@ pair('a consumed object lends what one of its alternatives holds', 'a consumed o
      'region_check_alternative_consumption')
 pair('an operation that replaces the object in a storage is no access', 'a destructor writes nothing',
      'region_check_replaced_in_a_storage')
-pair('the lifetime check has a store of verified programs', 'a stored expansion answers for the lifetime check',
-     'region_constants_from_no_saved_expansion')
 pair('a class that borrows only describes types', 'the arguments of every class can be open',
      'region_made_up_signature_of_an_open_type')
 pair('an object that is assigned over shows nothing', 'an object can have got anything when it ends',

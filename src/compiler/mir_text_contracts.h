@@ -52,20 +52,6 @@ enum class TextReach : std::uint8_t { None, Inline, Storage };
 [[nodiscard]] bool
 constructorStoresTextInputs(const MirProgram &program,
                             const MirConstructorInstance &constructor);
-// The formal that alone initializes the text field path `path` of the
-// constructor's class, when that formal reaches no other text initializer.
-[[nodiscard]] std::optional<std::size_t>
-dependentTextFieldFormal(const MirProgram &program,
-                         const MirConstructorInstance &constructor,
-                         std::span<const SymbolId> path);
-// The path at which the constructor alone stores the text that its class
-// formal `parameter` holds at `held`, through one field of the formal or the
-// whole value, which a construction may re-root its argument's owner
-// dependency at.
-[[nodiscard]] std::optional<std::vector<SymbolId>>
-dependentTextRelayPath(const MirProgram &program,
-                       const MirConstructorInstance &constructor,
-                       std::size_t parameter, std::span<const SymbolId> held);
 // A guard: an object whose cleanup ends a borrow of the owner of what it points
 // to, as a std::ref_cell's does.
 [[nodiscard]] bool mirGuardType(const MirProgram &program,

@@ -189,7 +189,6 @@ auto SemanticVisitor::Impl::unevaluatedExpressionWorker(
   auto worker = std::make_unique<Impl>(
       target, sourceGraph, false, nullptr, sources, RawPointerAuditMode::Off,
       false, trustedBodies, sourceDebugProfile, compileLimits);
-  worker->nativeBorrowCheck = nativeConstants();
   if (workMetrics != nullptr)
     ++workMetrics->semanticQueryWorkers;
   // The catalog is the bulk of the request session. Once it is sealed, the
@@ -276,13 +275,9 @@ auto SemanticVisitor::Impl::unevaluatedExpressionWorker(
     // snapshot's staging, effect, borrow or layout caches.
     auto &session = worker->requestSession;
     session.constexprWork.reset();
-    session.stagedConstants.reset();
-    if (nativeConstants()) {
-      // Its workers have to share what the lifetime check refused.
-      session.stagedConstants = std::make_shared<StagedConstantResults>();
-      session.stagedConstants->enabled = reuseConstantEvaluations;
-      session.stagedConstants->nativeBorrowCheck = true;
-    }
+    // Its workers have to share what the lifetime check refused.
+    session.stagedConstants = std::make_shared<StagedConstantResults>();
+    session.stagedConstants->enabled = reuseConstantEvaluations;
     session.layoutAssertionWork.reset();
     session.programConcreteEffects.reset();
     session.completeReturnQueries.reset();

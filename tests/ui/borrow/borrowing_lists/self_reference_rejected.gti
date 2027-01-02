@@ -22,7 +22,7 @@ class Fixer {
 
 public:
   Fixer(mut Pair& pair) : pair(pair) {}
-  void fix() mut {
+  void fix() mut {  //~ ERROR GTI-S2145
     mut Pair& target = this.pair;
     target.reading = Reading(target.number);
   }
@@ -33,7 +33,7 @@ Pair make(int& value) {
     mut Fixer fixer = Fixer(pair);
     fixer.fix();
   }
-  return pair;  //~ ERROR GTI-S2017
+  return pair;
 }
 
 int main() {

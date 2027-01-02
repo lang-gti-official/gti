@@ -930,7 +930,7 @@ struct StagedProgramIdentity {
     // come from the caller, and the code does not depend on it. The layouts
     // that the code does depend on are named one by one below.
     static_cast<void>(nativeObjectLayout);
-    // Another checker judged such a unit, and its MIR can differ.
+    // MIR that needs a proof is never taken for MIR that does not.
     if (nativeBorrowProofRequired)
       w.fields(std::string_view("native-borrow-proof"), stagedForNativeCheck);
     w.fields(unit.profile, unit.host, unit.root, unit.input, unit.types, target,
