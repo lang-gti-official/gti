@@ -2896,8 +2896,10 @@ and `ownerlessTextFields`, are retired, as are `verifyViewedText` and
   The storage check also treats an unscoped thread handle as owning its
   task. It still examines the result type and surrounding fields, so an
   owned read through nested guards can finish without losing track of a
-  borrowed sibling. Syntax text of a procedural request and a caller's
-  source file and function names hold no owner.
+  borrowed sibling. The check follows both executable and structural
+  base edges to include inherited fields. A missing base still prevents
+  the proof. Syntax text of a procedural request and
+  a caller's source file and function names hold no owner.
 - An erased function pointer's target may not keep one input's borrows in
   another; the declared-store verifier checks that.
 

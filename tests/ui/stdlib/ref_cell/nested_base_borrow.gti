@@ -1,0 +1,34 @@
+// A borrow stored in an indirect base must still expire with its owner.
+import std.ref_cell;
+import std.string;
+import std.vector;
+
+class Names {
+public:
+  mut std::vector<std::string_view> names{};
+  Names() = default;
+};
+class Buffer : public Names {
+public:
+  Buffer() : Names() {}
+};
+class State : public Buffer {
+public:
+  State() : Buffer() {}
+};
+using Cell = std::ref_cell<State>;
+
+void put(Cell& cell, std::string_view text) {
+  mut auto guard = cell.borrow_mut();
+  guard->names.push_back(text);
+}
+
+int main() {
+  Cell cell{State()};
+  {
+    std::string owner{"a text long enough to live on the heap"};
+    put(cell, owner.view());
+  }
+  auto view = cell.borrow();  //~ ERROR GTI-S2017
+  return int(view->names.at(std::size_t(0)).size());
+}
