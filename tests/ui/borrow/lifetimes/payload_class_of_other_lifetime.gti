@@ -1,0 +1,20 @@
+// Lowering has no form yet for what `pass` returns. That is an error at the
+// function, not a failure of the compiler. `escape` would return its own local.
+//@ check-fail
+import std.panic;
+struct View<lifetime c> { int&<c> at; View(int&<c> at) : at(at) {} };
+enum Slot<lifetime a, lifetime b> { filled(int&<a> item), seen(View<b> view) };
+class Box<lifetime a, lifetime b> {
+  Slot<a, b> slot;
+public:
+  Box(int&<a> v) : slot(Slot<a, b>::filled(v)) {}
+  int&<b> get() {
+    switch (this.slot) {
+    case Slot::filled(auto& value): return value;
+    case Slot::seen(auto& view): std::panic("none");
+    }
+  }
+};
+int&<b> pass<lifetime a, lifetime b>(int&<a> v, int&<b> o) { Box<a, b> box{v}; return box.get(); }  //~ ERROR GTI-S2145 the compiler has no form yet for a borrow in it
+int&<b> escape<lifetime b>(int&<b> o) { int short_lived = 7; return pass(short_lived, o); }
+int main() { int long_lived = 1; int& r = escape(long_lived); return r - 7; }

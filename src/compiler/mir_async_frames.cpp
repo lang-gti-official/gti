@@ -273,8 +273,18 @@ crossingValues(const MirBody &body, const std::vector<MirBlockId> &resumes) {
 //   through its parents and dependencies, covers that lifetime, and also the
 //   lifetime of its carriers and of every entity an instruction that starts
 //   or passes it writes;
+// - a loan protects what its own instruction reads and what the loans passed
+//   there protect, whatever owners the loan itself notes;
+// - an instruction can store one of its inputs in another without an output to
+//   show for it, such as `cell.set(view)`. So every storage that it reads or
+//   reaches through a loan, and that can hold a borrow, covers all the others;
+// - an argument of a CFG edge and its block parameter share a storage class;
 // - an address formed from a root (`Address` operand) escapes the analysis:
 //   its class is resident in a suspending body and shares no storage.
+//
+// So the relation follows what instructions are given, and a loan that lowering
+// did not note, or noted with too few owners, cannot end a lifetime early. The
+// lifetime check judges borrows by type and does not read those notes.
 //
 // A class is resident when it escapes or when some mention reaches a
 // suspension and some mention is reachable from its resume block. Two
@@ -470,6 +480,12 @@ analyzeStorage(const std::vector<HirBindingId> &parameters, const MirBody &body,
       blocks + 1);
   std::set<std::size_t> escapedEntities;
   std::vector<std::pair<std::size_t, MirLoanId>> carriers;
+  struct Given {
+    std::vector<std::size_t> inputs;
+    std::vector<MirLoanId> loans;
+    MirLoanId started = 0;
+  };
+  std::vector<Given> given;
   const auto relate = [](Touch &touch, std::size_t entity, Role role) {
     touch.mentioned.push_back(entity);
     if (role == Role::Input)
@@ -616,6 +632,11 @@ analyzeStorage(const std::vector<HirBindingId> &parameters, const MirBody &body,
       for (const MirScopedThreadTask &task : instruction.scopedThreadTasks)
         touchLoan(touch, task.dependency, true);
       record(block.id, index + 1, touch);
+      if (relates &&
+          (instruction.loan || touch.inputs.size() + touch.loans.size() > 1))
+        given.push_back({.inputs = std::move(touch.inputs),
+                         .loans = std::move(touch.loans),
+                         .started = instruction.loan.value_or(0)});
     }
     const MirTerminator &terminator = block.terminator;
     Touch touch;
@@ -632,6 +653,24 @@ analyzeStorage(const std::vector<HirBindingId> &parameters, const MirBody &body,
         touchOperand(touch, argument, Role::Mention);
     touchLifecycle(touch, terminator.successLifecycle, true);
     record(block.id, terminatorPosition, touch);
+    const auto passEdge = [&](MirBlockId target,
+                              const std::vector<MirOperand> &arguments) {
+      const MirBlock *successor = body.findBlock(target);
+      if (successor == nullptr)
+        return;
+      for (std::size_t index = 0;
+           index < std::min(arguments.size(), successor->parameters.size());
+           ++index) {
+        Touch edge;
+        touchValue(edge, successor->parameters[index].value, Role::Output);
+        touchOperand(edge, arguments[index], Role::Input);
+        record(block.id, terminatorPosition, edge);
+      }
+    };
+    passEdge(terminator.target, terminator.targetArguments);
+    passEdge(terminator.elseTarget, terminator.elseArguments);
+    for (const MirSwitchTarget &target : terminator.switchTargets)
+      passEdge(target.target, target.arguments);
   }
 
   // The ramp writes each parameter and publishes each entry loan before the
@@ -768,6 +807,16 @@ analyzeStorage(const std::vector<HirBindingId> &parameters, const MirBody &body,
     }
     return found;
   };
+  // A scalar holds no borrow.
+  std::vector<char> scalarEntity(entities, 0);
+  for (const MirPlace &place : body.places)
+    if (place.projections.empty() && scalarStorage(place.type))
+      if (const auto entity = result.root(place))
+        scalarEntity[*entity] = 1;
+  for (const MirValue &value : body.values)
+    if (scalarStorage(value.info.type))
+      if (const auto entity = result.value(value.id))
+        scalarEntity[*entity] = 1;
   std::vector<std::set<std::size_t>> protecting(loans + 1);
   for (const MirLoan &loan : body.loans) {
     if (loan.id == 0 || loan.id > loans || body.findLoan(loan.id) != &loan) {
@@ -775,6 +824,34 @@ analyzeStorage(const std::vector<HirBindingId> &parameters, const MirBody &body,
       continue;
     }
     protecting[loan.id] = protectedEntities(loan.id);
+  }
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (const Given &at : given) {
+      if (at.started == 0 || at.started > loans)
+        continue;
+      auto &owners = protecting[at.started];
+      const std::size_t before = owners.size();
+      owners.insert(at.inputs.begin(), at.inputs.end());
+      for (const MirLoanId passed : at.loans)
+        if (passed != at.started && passed <= loans)
+          owners.insert(protecting[passed].begin(), protecting[passed].end());
+      changed = changed || owners.size() != before;
+    }
+  }
+  for (const Given &at : given) {
+    std::set<std::size_t> reached(at.inputs.begin(), at.inputs.end());
+    for (const MirLoanId passed : at.loans)
+      if (passed <= loans)
+        reached.insert(protecting[passed].begin(), protecting[passed].end());
+    for (const std::size_t holder : reached)
+      if (!scalarEntity[holder])
+        for (const std::size_t content : reached)
+          coveredBy[result.classOf[holder]].insert(result.classOf[content]);
+  }
+  for (const MirLoan &loan : body.loans) {
+    if (loan.id == 0 || loan.id > loans || body.findLoan(loan.id) != &loan)
+      continue;
     std::vector<std::size_t> covered{*result.loan(loan.id)};
     for (const HirBindingId binding : loan.carriers)
       if (const auto found =
