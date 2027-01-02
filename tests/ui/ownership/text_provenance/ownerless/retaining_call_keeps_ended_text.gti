@@ -1,0 +1,16 @@
+// A method keeps the text of an owner that ends before the text is read.
+// retaining_call_conditional_cleanup_proof.gti is a valid form.
+import std.string;
+struct Sink<lifetime a> {
+  mut std::string_view<a> text;
+  Sink():text(""){}
+  void set(std::string_view<a> value) mut { this.text = value; }
+};
+int main() {
+  mut Sink<_> sink{};
+  if (true) {
+    std::string owner{"a text that is long enough to live on the heap"};
+    sink.set(owner.view());
+  }
+  return int(sink.text.size());  //~ ERROR GTI-S2017
+}
