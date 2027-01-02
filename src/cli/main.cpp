@@ -3457,6 +3457,8 @@ projectBuildCompilation(const lang::driver::ProjectBuildPlan &plan,
              plan.programRequest(), plan.declaredConfigurationFlags(),
              plan.rawPointerAuditLibraryFindings())
       .withBackend(plan.backend())
+      .withDeclarationGeneration(plan.generationPlan(), plan.targetName(),
+                                 plan.profileName())
       .withCompileLimits(plan.compileLimits());
 }
 
@@ -4289,6 +4291,9 @@ int runProjectAttempt(
                 plan.packageWarnings(), plan.rawPointerAudit(),
                 plan.programRequest(), plan.declaredConfigurationFlags(),
                 plan.rawPointerAuditLibraryFindings())
+                .withDeclarationGeneration(plan.generationPlan(),
+                                           plan.targetName(),
+                                           plan.profileName())
                 .withCompileLimits(plan.compileLimits()),
             progress.observer());
     progress.suspend();
@@ -4343,6 +4348,9 @@ int runProjectAttempt(
                       plan.declaredConfigurationFlags(),
                       plan.rawPointerAuditLibraryFindings())
                       .forExecutable()
+                      .withDeclarationGeneration(plan.generationPlan(),
+                                                 plan.targetName(),
+                                                 plan.profileName())
                       .withCompileLimits(plan.compileLimits()),
                   toolchain.runtimeLibrary, progress.observer());
     progress.suspend();

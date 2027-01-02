@@ -119,6 +119,8 @@ struct DefinitionInfo {
   SymbolId symbol = 0;
   SourceSpan origin;
   SourceSpan target;
+  // A generated call navigates to its source, whose body may be inactive.
+  bool generated = false;
 };
 
 struct ReferenceSite {
@@ -275,6 +277,7 @@ struct CompletionInput {
   // Match the diagnostic snapshot's semantic policy so its preamble can be
   // adopted. Entry and test contracts participate in semantic cache identity.
   ProgramRequest program;
+  std::vector<DeclarationGenerationRegistration> generations;
   bool requireEntryPoint = false;
 };
 

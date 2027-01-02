@@ -198,6 +198,12 @@ public:
   [[nodiscard]] ProjectBuildPlan
   withEnvironment(EnvironmentSelection role,
                   std::vector<std::string> features) &&;
+  [[nodiscard]] ProjectBuildPlan withDeclarationGeneration(
+      std::shared_ptr<const ProjectGenerationPlan> generation) &&;
+  [[nodiscard]] const std::shared_ptr<const ProjectGenerationPlan> &
+  generationPlan() const {
+    return resolvedGenerationPlan;
+  }
   [[nodiscard]] const std::vector<std::string> &features() const {
     return selectedFeatures;
   }
@@ -256,6 +262,7 @@ private:
   std::string projectPackageName;
   std::string projectPackageVersion;
   EnvironmentSelection environment;
+  std::shared_ptr<const ProjectGenerationPlan> resolvedGenerationPlan;
   std::vector<std::string> selectedFeatures;
   std::string projectTargetName;
   ProjectTargetKind projectTargetKind;

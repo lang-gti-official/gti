@@ -1,0 +1,3 @@
+// Run both sensor targets.
+$ python3 exercise.py "$GTI"
+stdout: hardware and simulator passed

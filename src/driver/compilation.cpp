@@ -1,4 +1,5 @@
 #include "gti/driver/compilation.h"
+#include "gti/driver/declaration_generation.h"
 
 #include "gti/background_release.h"
 
@@ -15,6 +16,7 @@
 #include "gti/cpp_backend.h"
 #endif
 #include "gti/frontend.h"
+#include "gti/generated_debug_origin.h"
 #include "gti/hir_expression_cache.h"
 #include "gti/llvm_backend.h"
 #include "gti/lowered_program_builder.h"
@@ -61,6 +63,8 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   options.limits = request.compileLimits();
   options.program = request.program();
   options.environment = request.program().environment;
+  if (inputs.generations)
+    options.generations = *inputs.generations;
   options.cache = request.frontendReuse().parses;
   options.mirVerificationCache = request.frontendReuse().mir;
   options.mirLoweringJobs = request.mirLoweringJobs();
@@ -459,6 +463,13 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
 
   const ProgressScope emissionProgress(progress, ProgressPhase::Emitting,
                                        backendName);
+  auto *llvm = dynamic_cast<LlvmBackend *>(&backend);
+  std::vector<GeneratedDebugOrigin> generatedOrigins;
+  if (llvm && request.debugInfo()) {
+    generatedOrigins.reserve(frontend.generatedDeclarations.size());
+    for (const auto &generated : frontend.generatedDeclarations)
+      generatedOrigins.push_back({generated.generated, generated.producer});
+  }
   LoweredProgramBuild loweredBuild =
       sealBackendInput(request, frontend, optimizedProgram);
   if (retain) {
@@ -479,7 +490,10 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
 
   try {
     const PhaseTimeScope timeScope("gti-backend");
-    result.artifact = backend.generate(std::move(loweredProgram));
+    result.artifact =
+        generatedOrigins.empty()
+            ? backend.generate(std::move(loweredProgram))
+            : llvm->generate(std::move(loweredProgram), generatedOrigins);
   } catch (const BackendUnsupportedError &exception) {
     return backendLimitation(exception);
   } catch (const std::exception &exception) {
@@ -666,8 +680,46 @@ CompilationInputs loadCompilationInputs(
   }
   inputs.sources = sourceLoader.sources();
   inputs.diagnostics = sourceLoader.errors();
-  applyErrorLimit(inputs.diagnostics, request.compileLimits().errorLimit);
   inputs.sourceValid = !sourceLoader.hadError();
+  const auto &generation = request.generation();
+  if (generation.plan && inputs.sourceValid) {
+    FrontendOptions options{.target = request.target(),
+                            .configurationFlags = request.configurationFlags(),
+                            .declaredConfigurationFlags =
+                                request.declaredConfigurationFlags(),
+                            .environment = request.program().environment,
+                            .limits = request.compileLimits(),
+                            .cache = request.frontendReuse().parses};
+    auto snapshot = overrides;
+    for (const auto &unit : inputs.sourceGraph.sourceUnits()) {
+      const auto path = unit.path.string();
+      if (!inputs.sourceGraph.isCompilerTrusted(unit.id))
+        if (const auto *source = inputs.sources.find(path))
+          snapshot.try_emplace(path, *source);
+    }
+    auto prepared = prepareProjectDeclarationGeneration(
+        options, *generation.plan, generation.target, generation.profile,
+        request.entry(), request.packageSources(), request.standardLibrary(),
+        snapshot);
+    for (const auto &name : prepared.sources.names())
+      if (!inputs.sources.find(name))
+        inputs.sources.set(name, *prepared.sources.find(name));
+    inputs.diagnostics.insert(
+        inputs.diagnostics.end(),
+        std::make_move_iterator(prepared.diagnostics.begin()),
+        std::make_move_iterator(prepared.diagnostics.end()));
+    inputs.sourceValid = !hasErrorDiagnostics(inputs.diagnostics);
+    if (inputs.sourceValid) {
+      inputs.generationIdentity = std::move(prepared.identity);
+      inputs.generations = std::make_shared<
+          const std::vector<DeclarationGenerationRegistration>>(
+          std::move(options.generations));
+      if (auto *macroInputs = inputs.sourceGraph.macroInputs())
+        macroInputs->commit(
+            {prepared.macroInputs.begin(), prepared.macroInputs.end()});
+    }
+  }
+  applyErrorLimit(inputs.diagnostics, request.compileLimits().errorLimit);
   std::erase_if(inputs.diagnostics, [&](const Diagnostic &diagnostic) {
     return request.warnings().suppresses(diagnostic) ||
            request.packageWarnings().suppresses(diagnostic, inputs.sourceGraph);

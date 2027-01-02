@@ -120,3 +120,9 @@ cd tests/project/declared_function_attributes
 The service reports `project`, `service_only` and `twice`. Selecting the
 desktop as producer replaces `service_only` with `desktop_only`. The
 `project` channel evaluates an earlier constant and a constexpr call to 5.
+
+## Registered consumers
+
+[Checked declaration generation](declaration-generation.md) describes how
+a project can opt into a library that consumes these snapshots and supplies
+checked functions in selected targets.

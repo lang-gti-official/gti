@@ -3,6 +3,7 @@
 #include "gti/backend.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/compilation.h"
+#include "gti/driver/declaration_generation.h"
 
 #include "gti/driver/process.h"
 #include "gti/driver/project_facts.h"
@@ -1089,7 +1090,8 @@ ProjectBuildPlan makeBuildPlan(
              selectedTarget.compiledFunctions, std::nullopt, compiledImports,
              selectedTarget.macosBundle, selectedTarget.packageCode)
       .withCompileLimits(compileLimits)
-      .withEnvironment(role, workspace.selection().features);
+      .withEnvironment(role, workspace.selection().features)
+      .withDeclarationGeneration(projectGenerationPlan(workspace));
 }
 
 std::optional<ProjectBuildPlan> makeCompiledBuildPlan(
@@ -1541,6 +1543,13 @@ ProjectBuildPlan::withEnvironment(EnvironmentSelection role,
                                   std::vector<std::string> features) && {
   selectedFeatures = std::move(features);
   environment = std::move(role);
+  return std::move(*this);
+}
+
+ProjectBuildPlan ProjectBuildPlan::withDeclarationGeneration(
+    std::shared_ptr<const ProjectGenerationPlan> generation) && {
+  if (generation && generation->appliesTo(projectTargetName))
+    resolvedGenerationPlan = std::move(generation);
   return std::move(*this);
 }
 

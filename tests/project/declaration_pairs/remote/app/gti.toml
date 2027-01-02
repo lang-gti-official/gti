@@ -1,0 +1,39 @@
+manifest-version = 1
+[package]
+name = "remote"
+version = "0.1.0"
+[modules]
+markers = "src/markers.gti"
+actions = "src/actions.gti"
+
+[build-dependencies]
+codegen = { path = "../codegen" }
+
+[declaration-generators.bindings]
+dependency = "codegen"
+module = "codegen.generator"
+function = "generate"
+source-modules = ["actions"]
+
+[declaration-generators.bindings.roles]
+service = "service"
+desktop = "desktop"
+
+[declaration-generators.bindings.markers]
+"markers:framework::server" = { producers = ["service"], provide = ["desktop"] }
+
+[targets.service]
+kind = "executable"
+root = "src/service.gti"
+environment = "service"
+
+[environments.service]
+target = "service"
+
+[targets.desktop]
+kind = "executable"
+root = "src/desktop.gti"
+environment = "desktop"
+
+[environments.desktop]
+target = "desktop"

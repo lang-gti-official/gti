@@ -1310,6 +1310,178 @@ struct ManifestProjectConfiguration {
   std::vector<ProjectDependencyPolicy> policies;
 };
 
+bool qualifiedDeclarationName(std::string_view name) {
+  while (true) {
+    const auto separator = name.find("::");
+    if (!isModuleNameComponent(name.substr(0, separator)))
+      return false;
+    if (separator == std::string_view::npos)
+      return true;
+    name.remove_prefix(separator + 2);
+  }
+}
+
+std::vector<ProjectDeclarationGenerator> parseDeclarationGenerators(
+    const toml::table &document, const ManifestProjectConfiguration &config,
+    const std::vector<ProjectTarget> &targets,
+    const std::vector<ProjectDependency> &buildDependencies,
+    std::string_view sourceName, std::string_view source,
+    std::vector<Diagnostic> &diagnostics) {
+  std::vector<ProjectDeclarationGenerator> generators;
+  readProjectConfigTable(
+      document, "declaration-generators", sourceName, source, diagnostics,
+      [&](std::string name, const toml::table &table, SourceSpan span) {
+        constexpr auto owner = "Declaration generator";
+        validateFields(table,
+                       {"dependency", "module", "function", "source-modules",
+                        "roles", "markers"},
+                       owner, sourceName, source, diagnostics);
+        ProjectDeclarationGenerator generator{.name = std::move(name),
+                                              .declaration = span};
+        const auto reject = [&](SourceSpan where, std::string message) {
+          diagnostics.push_back(buildDiagnostic(
+              "GTI-B1005", where,
+              "Declaration generator '" + generator.name + "' " + message));
+        };
+        const auto required = [&](std::string_view key) {
+          return requiredString(table, key, owner, sourceName, source,
+                                diagnostics)
+              .value_or("");
+        };
+        const auto field = [&](std::string_view key) {
+          const auto *node = table.get(key);
+          return node ? sourceSpan(sourceName, source, *node) : span;
+        };
+        generator.dependency = required("dependency");
+        if (std::ranges::find(buildDependencies, generator.dependency,
+                              &ProjectDependency::alias) ==
+            buildDependencies.end())
+          reject(field("dependency"),
+                 "must name a direct [build-dependencies] alias.");
+        generator.module = required("module");
+        if (!isModuleName(generator.module) ||
+            std::string_view(generator.module)
+                    .substr(0, generator.module.find('.')) !=
+                generator.dependency)
+          reject(field("module"),
+                 "must import a module through its registered build "
+                 "dependency alias.");
+        generator.function = required("function");
+        if (!qualifiedDeclarationName(generator.function))
+          reject(field("function"), "must name a qualified GTI function.");
+
+        std::vector<SourceSpan> moduleSpans;
+        generator.sourceModules =
+            stringArray(table, "source-modules", owner, sourceName, source,
+                        diagnostics, &moduleSpans);
+        std::set<std::string> modules;
+        for (std::size_t i = 0; i < generator.sourceModules.size(); ++i) {
+          const auto &module = generator.sourceModules[i];
+          if (!isModuleName(module) || !modules.insert(module).second)
+            reject(moduleSpans[i], "needs a unique valid source module name.");
+        }
+        if (modules.empty() || modules.size() > 256)
+          reject(field("source-modules"),
+                 "needs between one and 256 source modules.");
+
+        std::set<std::string> roles;
+        if (const auto *roleTable = table.get_as<toml::table>("roles")) {
+          for (const auto &[targetKey, value] : *roleTable) {
+            const auto roleSpan = sourceSpan(sourceName, source, value);
+            ProjectGeneratorRole role{.target = std::string(targetKey.str())};
+            if (auto label = value.value<std::string>()) {
+              role.role = std::move(*label);
+            } else if (const auto *settings = value.as_table()) {
+              validateFields(*settings, {"role", "environment"}, owner,
+                             sourceName, source, diagnostics);
+              role.role = requiredString(*settings, "role", owner, sourceName,
+                                         source, diagnostics)
+                              .value_or("");
+              if (settings->contains("environment"))
+                role.environment =
+                    requiredString(*settings, "environment", owner, sourceName,
+                                   source, diagnostics);
+            }
+            if (std::ranges::find(targets, role.target, &ProjectTarget::name) ==
+                targets.end())
+              reject(sourceSpan(sourceName, source, targetKey),
+                     "names unknown target '" + role.target + "'.");
+            if (!isPortableProjectName(role.role) ||
+                !roles.insert(role.role).second)
+              reject(roleSpan, "needs a unique portable role for each target.");
+            if (role.environment) {
+              const auto preset =
+                  std::ranges::find(config.environments, *role.environment,
+                                    &ProjectEnvironment::name);
+              if (preset == config.environments.end() ||
+                  preset->target != role.target)
+                reject(roleSpan,
+                       "needs a peer environment preset for target '" +
+                           role.target + "'.");
+            }
+            generator.roles.push_back(std::move(role));
+          }
+        }
+        if (roles.empty())
+          reject(field("roles"), "needs at least one target role.");
+
+        if (const auto *markerTable = table.get_as<toml::table>("markers")) {
+          for (const auto &[markerKey, value] : *markerTable) {
+            const auto markerSpan = sourceSpan(sourceName, source, markerKey);
+            const auto key = markerKey.str();
+            const auto separator = key.find(':');
+            if (separator == std::string_view::npos ||
+                !isModuleName(key.substr(0, separator)) ||
+                !qualifiedDeclarationName(key.substr(separator + 1))) {
+              reject(markerSpan,
+                     "needs a marker spelled 'module:qualified_name'.");
+              continue;
+            }
+            const auto *settings = value.as_table();
+            if (!settings) {
+              reject(markerSpan,
+                     "needs a table for marker '" + std::string(key) + "'.");
+              continue;
+            }
+            validateFields(*settings, {"producers", "provide"}, owner,
+                           sourceName, source, diagnostics);
+            ProjectGeneratorMarker marker{
+                .module = std::string(key.substr(0, separator)),
+                .name = std::string(key.substr(separator + 1)),
+                .declaration = markerSpan};
+            const auto roleList = [&](std::string_view key) {
+              std::vector<SourceSpan> spans;
+              auto list = stringArray(*settings, key, owner, sourceName, source,
+                                      diagnostics, &spans);
+              std::set<std::string> seen;
+              for (std::size_t i = 0; i < list.size(); ++i)
+                if (!roles.contains(list[i]) || !seen.insert(list[i]).second)
+                  reject(spans[i],
+                         "uses unknown or repeated role '" + list[i] + "'.");
+              return list;
+            };
+            marker.producers = roleList("producers");
+            marker.providers = roleList("provide");
+            if (marker.producers.empty())
+              reject(markerSpan,
+                     "needs at least one producer role for marker '" +
+                         std::string(key) + "'.");
+            for (const auto &role : marker.providers)
+              if (std::ranges::find(marker.producers, role) !=
+                  marker.producers.end())
+                reject(markerSpan,
+                       "cannot require a provider in producer role '" + role +
+                           "'.");
+            generator.markers.push_back(std::move(marker));
+          }
+        }
+        if (generator.markers.empty())
+          reject(field("markers"), "needs at least one declared marker.");
+        generators.push_back(std::move(generator));
+      });
+  return generators;
+}
+
 ManifestProjectConfiguration
 parseProjectConfiguration(const toml::table &document,
                           const std::vector<ProjectDependency> &dependencies,
@@ -2058,7 +2230,8 @@ ProjectManifest::ProjectManifest(
     std::vector<ProjectDependency> buildDependencies,
     std::vector<ProjectFeature> features,
     std::vector<ProjectEnvironment> environments,
-    std::vector<ProjectDependencyPolicy> policies)
+    std::vector<ProjectDependencyPolicy> policies,
+    std::vector<ProjectDeclarationGenerator> generators)
     : manifestPath(std::move(path)), rootPath(manifestPath.parent_path()),
       packageIdentity(std::move(package)), projectTargets(std::move(targets)),
       buildProfiles(std::move(profiles)),
@@ -2071,7 +2244,8 @@ ProjectManifest::ProjectManifest(
       packageBuildDependencies(std::move(buildDependencies)),
       projectFeatures(std::move(features)),
       projectEnvironments(std::move(environments)),
-      projectPolicies(std::move(policies)) {}
+      projectPolicies(std::move(policies)),
+      projectDeclarationGenerators(std::move(generators)) {}
 
 const std::vector<ProjectFeature> &ProjectManifest::features() const {
   return projectFeatures;
@@ -2342,7 +2516,7 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
                   "dependencies", "build-dependencies", "workspace", "build",
                   "bindgen", "toolchains", "limits", "modules",
                   "module-implementations", "module-discovery", "features",
-                  "environments", "policies"},
+                  "environments", "policies", "declaration-generators"},
                  "top-level manifest", sourceName, source, result.diagnostics);
 
   if (const toml::node *version =
@@ -3552,6 +3726,9 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
 
   auto configuration = parseProjectConfiguration(
       document, dependencies, targets, sourceName, source, result.diagnostics);
+  auto generators = parseDeclarationGenerators(document, configuration, targets,
+                                               buildDependencies, sourceName,
+                                               source, result.diagnostics);
 
   std::vector<ProjectProfile> profiles{defaultProfile("dev"),
                                        defaultProfile("release")};
@@ -3651,7 +3828,8 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
       std::move(dependencies), std::move(workspace), std::move(build),
       std::move(bindgenImports), std::move(toolchains), std::move(limits),
       std::move(buildDependencies), std::move(configuration.features),
-      std::move(configuration.environments), std::move(configuration.policies));
+      std::move(configuration.environments), std::move(configuration.policies),
+      std::move(generators));
   return result;
 }
 

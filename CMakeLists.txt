@@ -653,6 +653,7 @@ add_library(
   "src/compiler/formatter.cpp"
   "src/compiler/frontend.cpp"
   "src/compiler/function_contracts.cpp"
+  "src/compiler/declaration_generation.cpp"
   "src/compiler/include_suggestions.cpp"
   "src/compiler/frontend_cache.cpp"
   "src/compiler/instance_analysis_cache.cpp"
@@ -966,6 +967,7 @@ add_library(gti_project_services STATIC
   "src/driver/module_discovery.cpp"
   "src/driver/process.cpp"
   "src/driver/project_facts.cpp"
+  "src/driver/declaration_generation.cpp"
   "src/driver/workspace.cpp"
 )
 target_include_directories(gti_project_services PUBLIC

@@ -1,0 +1,42 @@
+export module actions;
+import markers;
+import std.async;
+import std.cstdio;
+
+export struct Reply {
+  int status;
+  int value;
+  public: Reply(int code, int data) : status(code), value(data) {}
+};
+
+[[environment("service")]]
+int private_lookup(int id) {
+  if (id < 0) std::println("SERVICE_PRIVATE_LOOKUP");
+  return id + 1;
+}
+
+[[framework::server(3)]]
+export async Reply get_user(int id) {
+  return Reply(0, private_lookup(id));
+}
+
+// One fixed-width frame per connection. The process owner supplies authority.
+[[environment("desktop")]]
+async Reply request(int route, int id) {
+  if (id < 0 or id > 8) return Reply(4, 0);
+  std::print(1);
+  std::print(route);
+  std::print(id);
+  if (!std::try_flush_stdout()) return Reply(2, 0);
+  auto code = std::getchar();
+  auto data = std::getchar();
+  if (!code or !data) return Reply(2, 0);
+  if (code.value() < 48 or code.value() > 52 or data.value() < 48 or data.value() > 57)
+    return Reply(4, 0);
+  return Reply(code.value() - 48, data.value() - 48);
+}
+
+[[environment("desktop")]]
+export async Reply refresh(int id) {
+  return await get_user(id);
+}

@@ -498,6 +498,12 @@ add_test(NAME executable_entry_semantics COMMAND gti_executable_entry_tests)
 add_executable("gti_project_tests" "${PROJECT_SOURCE_DIR}/tests/project_tests.cpp")
 target_link_libraries("gti_project_tests" PRIVATE gti_driver)
 add_test(NAME project_model COMMAND gti_project_tests)
+add_test(NAME declaration_operations
+  COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/declaration_checks.py"
+          $<TARGET_FILE:gti> device rejections.py)
+add_test(NAME declaration_registration
+  COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/declaration_checks.py"
+          $<TARGET_FILE:gti> remote registration.py)
 if(TARGET gti_lsp)
   add_test(NAME package_registry_cli
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/registry_cli_test.py" $<TARGET_FILE:gti> $<TARGET_FILE:gti_lsp>)

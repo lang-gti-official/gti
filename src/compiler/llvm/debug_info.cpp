@@ -1,5 +1,6 @@
 #include "debug_info.h"
 #include "abi.h"
+#include "gti/generated_debug_origin.h"
 #include "layout.h"
 #include "native_c_abi.h"
 #include "native_c_contract.h"
@@ -16,6 +17,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <set>
@@ -128,8 +130,33 @@ public:
     return session.options().optimization != LlvmCodegenOptimization::None;
   }
 
+  using SourcePosition = std::pair<std::string_view, std::size_t>;
+
+  static SourcePosition position(const SourceSpan &span) {
+    return {span.source, span.start};
+  }
+
+  static SourcePosition originPosition(const GeneratedDebugOrigin &origin) {
+    return position(origin.generated);
+  }
+
+  const SourceSpan &displayedSource(const SourceSpan &span) const {
+    const auto next = std::ranges::upper_bound(generatedOrigins, position(span),
+                                               {}, originPosition);
+    if (next == generatedOrigins.begin())
+      return span;
+    const auto &candidate = *std::prev(next);
+    return candidate.generated.source == span.source &&
+                   span.start < candidate.generated.end &&
+                   logical.contains(candidate.origin.source)
+               ? candidate.origin
+               : span;
+  }
+
+  int line(const SourceSpan &span) const { return displayedSource(span).line; }
+
   llvm::DIFile *file(const SourceSpan &span) {
-    const auto source = logical.find(span.source);
+    const auto source = logical.find(displayedSource(span).source);
     if (source == logical.end())
       throw BackendUnsupportedError(
           "LLVM debug source has no sealed logical identity");
@@ -286,7 +313,7 @@ public:
                                            : llvm::dwarf::DW_TAG_structure_type;
         auto *temporary = builder.createReplaceableCompositeType(
             tag, declaration->qualifiedName, unit, source,
-            instance->source.line, 0, layout.size * 8, layout.alignment * 8);
+            line(instance->source), 0, layout.size * 8, layout.alignment * 8);
         const auto index = types.size();
         types.emplace_back(value,
                            llvm::TypedTrackingMDRef<llvm::DIType>(temporary));
@@ -307,19 +334,19 @@ public:
               session.layouts().fieldIndex(value, field.symbol));
           members.push_back(builder.createMemberType(
               temporary, symbol->name, file(symbol->declarationSource),
-              symbol->declarationSource.line, fieldLayout.size * 8,
+              line(symbol->declarationSource), fieldLayout.size * 8,
               fieldLayout.alignment * 8, offset * 8, llvm::DINode::FlagZero,
               type(field.type)));
         }
         auto *complete = owner.unionLayout
                              ? builder.createUnionType(
                                    unit, declaration->qualifiedName, source,
-                                   instance->source.line, layout.size * 8,
+                                   line(instance->source), layout.size * 8,
                                    layout.alignment * 8, llvm::DINode::FlagZero,
                                    builder.getOrCreateArray(members))
                              : builder.createStructType(
                                    unit, declaration->qualifiedName, source,
-                                   instance->source.line, layout.size * 8,
+                                   line(instance->source), layout.size * 8,
                                    layout.alignment * 8, llvm::DINode::FlagZero,
                                    nullptr, builder.getOrCreateArray(members));
         builder.replaceTemporary(llvm::TempDICompositeType(temporary),
@@ -341,7 +368,7 @@ public:
       auto *source = file(selected->source);
       auto *temporary = builder.createReplaceableCompositeType(
           llvm::dwarf::DW_TAG_structure_type, "<lambda>", unit, source,
-          selected->source.line, 0, layout.size * 8, layout.alignment * 8);
+          line(selected->source), 0, layout.size * 8, layout.alignment * 8);
       const auto index = types.size();
       types.emplace_back(value,
                          llvm::TypedTrackingMDRef<llvm::DIType>(temporary));
@@ -356,7 +383,7 @@ public:
             llvm::DINode::FlagZero, type(capture.type)));
       }
       auto *complete = builder.createStructType(
-          unit, "<lambda>", source, selected->source.line, layout.size * 8,
+          unit, "<lambda>", source, line(selected->source), layout.size * 8,
           layout.alignment * 8, llvm::DINode::FlagZero, nullptr,
           builder.getOrCreateArray(members));
       builder.replaceTemporary(llvm::TempDICompositeType(temporary), complete);
@@ -383,7 +410,7 @@ public:
         const auto layout = session.layouts().get(value);
         result = builder.createEnumerationType(
             unit, declaration->qualifiedName, file(row->source),
-            row->source.line, layout.size * 8, layout.alignment * 8,
+            line(row->source), layout.size * 8, layout.alignment * 8,
             builder.getOrCreateArray(enumerators),
             type(enumeration.underlyingType));
         break;
@@ -446,7 +473,7 @@ public:
     auto *source = file(row->source);
     auto *temporary = builder.createReplaceableCompositeType(
         llvm::dwarf::DW_TAG_structure_type, declaration->qualifiedName, unit,
-        source, row->source.line, 0, layout.type.size * 8,
+        source, line(row->source), 0, layout.type.size * 8,
         layout.type.alignment * 8);
     const auto index = types.size();
     types.emplace_back(value,
@@ -472,34 +499,34 @@ public:
             session.layouts().get(variant.payloadTypes[field]);
         members.push_back(builder.createMemberType(
             unit, symbol ? symbol->name : "_" + std::to_string(field), source,
-            row->source.line, fieldLayout.size * 8, fieldLayout.alignment * 8,
+            line(row->source), fieldLayout.size * 8, fieldLayout.alignment * 8,
             fields->getElementOffsetInBits(field), llvm::DINode::FlagZero,
             type(variant.payloadTypes[field])));
       }
       auto *alternative = builder.createStructType(
-          unit, name, source, row->source.line, fields->getSizeInBits(),
+          unit, name, source, line(row->source), fields->getSizeInBits(),
           fields->getAlignment().value() * 8, llvm::DINode::FlagZero, nullptr,
           builder.getOrCreateArray(members));
       alternatives.push_back(builder.createMemberType(
-          unit, name, source, row->source.line, fields->getSizeInBits(),
+          unit, name, source, line(row->source), fields->getSizeInBits(),
           fields->getAlignment().value() * 8, 0, llvm::DINode::FlagZero,
           alternative));
     }
     auto *payloads = builder.createUnionType(
         unit, declaration->qualifiedName + "::payload", source,
-        row->source.line, payloadBytes * 8, layout.type.alignment * 8,
+        line(row->source), payloadBytes * 8, layout.type.alignment * 8,
         llvm::DINode::FlagZero, builder.getOrCreateArray(alternatives));
     auto *tag = builder.createMemberType(
-        temporary, "tag", source, row->source.line, 32, 32,
+        temporary, "tag", source, line(row->source), 32, 32,
         offsets->getElementOffsetInBits(layout.tagIndex),
         llvm::DINode::FlagArtificial, type(SemanticType::UInt32));
     auto *bytes = builder.createMemberType(
-        temporary, "payload", source, row->source.line, payloadBytes * 8,
+        temporary, "payload", source, line(row->source), payloadBytes * 8,
         layout.type.alignment * 8,
         offsets->getElementOffsetInBits(layout.payloadIndex),
         llvm::DINode::FlagZero, payloads);
     auto *complete = builder.createStructType(
-        unit, declaration->qualifiedName, source, row->source.line,
+        unit, declaration->qualifiedName, source, line(row->source),
         layout.type.size * 8, layout.type.alignment * 8, llvm::DINode::FlagZero,
         nullptr, builder.getOrCreateArray({tag, bytes}));
     builder.replaceTemporary(llvm::TempDICompositeType(temporary), complete);
@@ -509,6 +536,7 @@ public:
   Session &session;
   llvm::DIBuilder builder;
   llvm::DICompileUnit *unit;
+  std::vector<GeneratedDebugOrigin> generatedOrigins;
   std::map<std::string, std::string> logical;
   std::map<std::string, llvm::DIFile *> files;
   std::vector<std::pair<SemanticType, llvm::TypedTrackingMDRef<llvm::DIType>>>
@@ -565,6 +593,12 @@ public:
 DebugInfo::DebugInfo(Session &session)
     : impl(std::make_unique<Impl>(session)) {}
 DebugInfo::~DebugInfo() = default;
+
+void DebugInfo::setGeneratedOrigins(
+    std::span<const GeneratedDebugOrigin> origins) {
+  impl->generatedOrigins.assign(origins.begin(), origins.end());
+  std::ranges::sort(impl->generatedOrigins, {}, Impl::originPosition);
+}
 
 void DebugInfo::registerLifecycleBody(MirBodyAddress address,
                                       llvm::Function &function) {
@@ -824,10 +858,10 @@ void DebugInfo::beginBody(MirBodyAddress address, llvm::Function &function,
   // GTI's private execution symbols are not source-language manglings. A
   // linkage name makes debuggers prefer those opaque symbols to this name.
   function.setSubprogram(impl->builder.createFunction(
-      file, name, {}, file, source->line,
+      file, name, {}, file, impl->line(*source),
       impl->builder.createSubroutineType(
           impl->builder.getOrCreateTypeArray(parameters)),
-      source->line, llvm::DINode::FlagPrototyped, flags));
+      impl->line(*source), llvm::DINode::FlagPrototyped, flags));
   impl->bodies.emplace(&function, address);
   const auto *lowered = program.findBody(address);
   if (!lowered || !lowered->sourceDebug.tables)
@@ -844,7 +878,7 @@ void DebugInfo::beginBody(MirBodyAddress address, llvm::Function &function,
             ? static_cast<llvm::DILocalScope *>(function.getSubprogram())
             : impl->builder.createLexicalBlock(scopes[scope.parent],
                                                impl->file(scope.source),
-                                               scope.source.line, 0));
+                                               impl->line(scope.source), 0));
   }
   // Optimization may reuse frame storage in ways these ranges do not see.
   if (asyncResume && impl->optimized())
@@ -893,16 +927,16 @@ void DebugInfo::beginBody(MirBodyAddress address, llvm::Function &function,
             static_cast<unsigned>(found - parameterBindings->begin() + 1);
     }
     auto *variable =
-        parameter
-            ? impl->builder.createParameterVariable(
-                  scope, declaration.name, parameter, file,
-                  declaration.declaration.line, impl->type(declaration.type),
-                  true)
-            : impl->builder.createAutoVariable(
-                  scope, declaration.name, file, declaration.declaration.line,
-                  impl->type(declaration.type), true,
-                  declaration.receiver ? llvm::DINode::FlagArtificial
-                                       : llvm::DINode::FlagZero);
+        parameter ? impl->builder.createParameterVariable(
+                        scope, declaration.name, parameter, file,
+                        impl->line(declaration.declaration),
+                        impl->type(declaration.type), true)
+                  : impl->builder.createAutoVariable(
+                        scope, declaration.name, file,
+                        impl->line(declaration.declaration),
+                        impl->type(declaration.type), true,
+                        declaration.receiver ? llvm::DINode::FlagArtificial
+                                             : llvm::DINode::FlagZero);
     impl->locals.emplace(std::pair{&function, declaration.id},
                          Impl::Local{variable, nullptr});
   }
@@ -977,7 +1011,7 @@ void DebugInfo::location(llvm::IRBuilder<> &ir, MirBodyAddress address,
     if (source != selected->getFile())
       selected = impl->builder.createLexicalBlockFile(selected, source, 0);
     ir.SetCurrentDebugLocation(llvm::DILocation::get(
-        impl->session.context(), row.source.line, 0, selected));
+        impl->session.context(), impl->line(row.source), 0, selected));
     return;
   }
 }
@@ -1031,10 +1065,10 @@ void DebugInfo::local(llvm::IRBuilder<> &ir, const MirPlace &place,
     entry->second.variable.reset(
         parameter && declaration.parameter
             ? impl->builder.createParameterVariable(
-                  scope, declaration.name, parameter, file, source.line,
+                  scope, declaration.name, parameter, file, impl->line(source),
                   impl->type(place.type), true)
             : impl->builder.createAutoVariable(
-                  scope, declaration.name, file, source.line,
+                  scope, declaration.name, file, impl->line(source),
                   impl->type(place.type), true,
                   declaration.receiver ? llvm::DINode::FlagArtificial
                                        : llvm::DINode::FlagZero));

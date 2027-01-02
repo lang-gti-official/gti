@@ -2011,3 +2011,12 @@ setting for editor requests. The default is 20; zero is unlimited. See the
 [shared analysis budget](diagnostics.md#analysis-error-budget). The terminal
 `GTI-D0002` diagnostic is published with the errors, and a subsequent corrected
 snapshot replaces it normally.
+
+### Generated declarations
+
+[Registered generators](declaration-generation.md) participate in project
+analysis and completion under the selected target. The language queries
+join a checked definition span to the generation record for that exact
+overload. Hover, definition and the existing `gti/inspectMacroExpansion`
+request use this record. A preview is read-only. Generator files, selected
+interfaces and tracked data inputs invalidate dependent snapshots.

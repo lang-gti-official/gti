@@ -414,6 +414,15 @@
     "arguments": 1
   },
   {
+    "id": "DeclarationGeneration",
+    "code": "GTI-S2156",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "declaration-generation",
+    "format": "{0}",
+    "arguments": 1
+  },
+  {
     "id": "AnalysisErrorLimit",
     "code": "GTI-D0002",
     "phase": "Driver",

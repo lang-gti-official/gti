@@ -94,6 +94,11 @@ parseMacroHostInputs(std::string_view text);
 // and '..'; backslashes and a leading '/' are rejected.
 [[nodiscard]] std::string macroPathError(std::string_view path);
 
+// RFC 0024 generators can observe data files. GTI sources and archived
+// source recipes are outside their tracked-file authority.
+[[nodiscard]] bool
+declarationGeneratorSourcePath(const std::filesystem::path &path);
+
 // One file-system snapshot per loaded source graph. Every worker shares it,
 // so a path is read at most once and every invocation in one build sees the
 // same bytes even if the file changes during the build. Reads are recorded
@@ -114,7 +119,8 @@ public:
   // `embeddedBytes` is what embed_bytes already read: the two features
   // share one compilation-wide byte budget.
   MacroInputSnapshot(std::shared_ptr<const SourceOwnerRegistry> owners,
-                     std::size_t embeddedBytes);
+                     std::size_t embeddedBytes,
+                     bool declarationGeneration = false);
 
   // The package owning `sourceFile`. A direct compile without a manifest
   // treats the file's own directory as its package root, as embed_bytes
@@ -211,6 +217,7 @@ private:
                            std::vector<MacroHostInput> *recorded = nullptr,
                            std::set<MacroHostInput> *pending = nullptr);
   mutable std::mutex mutex_;
+  bool declarationGeneration_ = false;
   std::vector<std::shared_ptr<const MacroPackage>> packages_;
   DirectPackages direct_;
   std::map<std::pair<std::string, std::string>, MacroFileRead> reads_;

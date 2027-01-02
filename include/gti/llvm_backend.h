@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,6 +17,7 @@
 namespace lang {
 
 struct TargetInfo;
+struct GeneratedDebugOrigin;
 
 inline constexpr unsigned maxLlvmCodegenUnits = 256;
 
@@ -231,6 +233,9 @@ public:
   [[nodiscard]] std::string_view name() const override;
   [[nodiscard]] bool reachedCodeOnly() const override { return true; }
   [[nodiscard]] BackendArtifact generate(LoweredProgram program) override;
+  [[nodiscard]] BackendArtifact
+  generate(LoweredProgram program,
+           std::span<const GeneratedDebugOrigin> generatedOrigins);
 
 private:
   LlvmBackendOptions options;

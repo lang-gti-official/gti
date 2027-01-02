@@ -1,0 +1,1 @@
+- Register a compile-time GTI library to generate checked functions and supply role-specific implementations from public function contracts. Inspect a generated call in the language server with the existing expansion preview.

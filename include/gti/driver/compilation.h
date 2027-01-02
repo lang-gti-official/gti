@@ -23,10 +23,12 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace lang {
 class SourceLoader;
+struct DeclarationGenerationRegistration;
 class FrontendCache;
 class HirExpressionCache;
 class ParsedBodyStore;
@@ -36,6 +38,14 @@ class SemanticPreambleCache;
 } // namespace lang
 
 namespace lang::driver {
+
+struct ProjectGenerationPlan;
+
+struct ProjectGenerationSelection {
+  std::shared_ptr<const ProjectGenerationPlan> plan;
+  std::string target;
+  std::string profile;
+};
 
 namespace detail {
 struct VerifiedUnitQueries;
@@ -202,12 +212,24 @@ public:
     result.sharedFrontend = std::move(reuse);
     return result;
   }
+  [[nodiscard]] const ProjectGenerationSelection &generation() const {
+    return generationSelection;
+  }
+  [[nodiscard]] CompilationRequest
+  withDeclarationGeneration(std::shared_ptr<const ProjectGenerationPlan> plan,
+                            std::string target, std::string profile) && {
+    if (plan)
+      generationSelection = {std::move(plan), std::move(target),
+                             std::move(profile)};
+    return std::move(*this);
+  }
   // Requires explicit LLVM selection for any non-None diagnostic mode.
   [[nodiscard]] CompilationRequest
   withLlvmInstrumentation(LlvmInstrumentationMode mode) const;
 
 private:
   std::filesystem::path entryPath;
+  ProjectGenerationSelection generationSelection;
   StandardLibraryLayout standardLibraryLayout;
   TargetInfo targetInfo;
   OptimizationLevel optimizationLevel;
@@ -256,6 +278,9 @@ struct CompilationInputs {
   bool sourceValid = false;
   std::string standardLibraryBundleDigest;
   std::string projectLibraryBundleDigest;
+  std::string generationIdentity;
+  std::shared_ptr<const std::vector<DeclarationGenerationRegistration>>
+      generations;
   std::vector<std::string> packageFunctionReceipts;
   std::vector<std::string> packageHirExpressions;
   std::map<std::string, std::string> packageStagedPrograms;

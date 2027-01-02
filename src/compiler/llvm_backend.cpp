@@ -1,12 +1,14 @@
 #include "gti/llvm_backend.h"
 
 #include "gti/compiled_interface_names.h"
+#include "gti/generated_debug_origin.h"
 #include "gti/llvm_admission.h"
 #include "gti/lowered_program.h"
 #include "gti/native_header.h"
 #include "gti/support.h"
 #include "gti/target.h"
 #include "llvm/body.h"
+#include "llvm/debug_info.h"
 #include "llvm/placement.h"
 #include "llvm/session.h"
 #include <llvm/Analysis/TargetLibraryInfo.h>
@@ -249,6 +251,12 @@ LlvmBackend::LlvmBackend(LlvmBackendOptions options) : options(options) {}
 std::string_view LlvmBackend::name() const { return "llvm"; }
 
 BackendArtifact LlvmBackend::generate(LoweredProgram program) {
+  return generate(std::move(program), {});
+}
+
+BackendArtifact
+LlvmBackend::generate(LoweredProgram program,
+                      std::span<const GeneratedDebugOrigin> generatedOrigins) {
   if (options.codegen.units == 0 || options.codegen.units > maxLlvmCodegenUnits)
     throw BackendUnsupportedError(
         "LLVM code generation unit count is outside 1–256");
@@ -300,6 +308,8 @@ BackendArtifact LlvmBackend::generate(LoweredProgram program) {
   }
 
   native_llvm::Session session(*verified, options);
+  if (auto *debug = session.debugInfo(); debug && !generatedOrigins.empty())
+    debug->setGeneratedOrigins(generatedOrigins);
   {
     const PhaseTimeScope timing("llvm-lower");
     native_llvm::lowerScalarProgram(session, admission);

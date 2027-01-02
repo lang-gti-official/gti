@@ -1,0 +1,66 @@
+export module generator;
+import std.syntax;
+import std.string;
+import std.string_view;
+
+constexpr std::string_view field(std::syntax::tokens row, uint64_t index) {
+  return std::syntax::string_value(std::syntax::read_string_literal(row, index));
+}
+
+// The wire format admits one digit per field. It deliberately has no
+// representation for borrowed data, process handles or untyped failures.
+export #macro(proc) std::syntax::expr generate(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  bool desktop = field(input, 1u64) == "desktop";
+  if (!desktop and field(input, 1u64) != "service")
+    return std::syntax::fail(at, "unknown action role");
+  mut auto output = std::syntax::identifier("generation", at);
+  output = std::syntax::join(output, std::syntax::punctuation("(", at));
+  mut std::string dispatcher{"export async Reply dispatch(int route, int id, bool authorized) { if (!authorized) return Reply(1, 0); "};
+  mut std::string routes{""};
+  for (mut uint64_t i = 3u64; i + 1u64 < std::syntax::size(input);) {
+    auto row = std::syntax::group(input, i);
+    auto args = std::syntax::group(row, 10u64);
+    if (std::syntax::text(std::syntax::slice(row, 7u64, 8u64)) != "true" or
+        field(row, 8u64) != "Reply" or std::syntax::size(args) != 6u64)
+      return std::syntax::fail(at, "action requires async Reply and one owned int32_t");
+    auto arg = std::syntax::group(args, 1u64);
+    if (field(arg, 2u64) != "int32_t")
+      return std::syntax::fail(at, "action parameter must be an owned int32_t");
+    auto route = field(row, 9u64);
+    if (route.size() != 1u64) return std::syntax::fail(at, "route must fit one digit");
+    for (mut uint64_t j = 0u64; j < routes.size(); j++) {
+      if (routes[j] == route[0u64]) return std::syntax::fail(at, "duplicate action route");
+    }
+    routes.append(route);
+    if (desktop) {
+      if (i != 3u64) output = std::syntax::join(output, std::syntax::punctuation(",", at));
+      mut std::string body{"{ return await request("};
+      body.append(route);
+      body.append(", ");
+      body.append(field(arg, 1u64));
+      body.append("); }");
+      output = std::syntax::join(output, std::syntax::identifier("provide", at));
+      output = std::syntax::join(output, std::syntax::punctuation("(", at));
+      output = std::syntax::join(output, std::syntax::slice(row, 1u64, 2u64));
+      output = std::syntax::join(output, std::syntax::punctuation(",", at));
+      output = std::syntax::join(output, std::syntax::string_literal(body.view(), at));
+      output = std::syntax::join(output, std::syntax::punctuation(")", at));
+    } else {
+      dispatcher.append("if (route == ");
+      dispatcher.append(route);
+      dispatcher.append(") return await ");
+      dispatcher.append(field(row, 2u64));
+      dispatcher.append("(id); ");
+    }
+    i = i + std::syntax::size(row);
+  }
+  if (!desktop) {
+    dispatcher.append("return Reply(3, 0); }");
+    output = std::syntax::join(output, std::syntax::identifier("add", at));
+    output = std::syntax::join(output, std::syntax::punctuation("(", at));
+    output = std::syntax::join(output, std::syntax::string_literal(dispatcher.view(), at));
+    output = std::syntax::join(output, std::syntax::punctuation(")", at));
+  }
+  return std::syntax::parse(std::syntax::join(output, std::syntax::punctuation(")", at)));
+}

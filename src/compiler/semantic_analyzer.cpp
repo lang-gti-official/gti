@@ -136,6 +136,12 @@ void SemanticVisitor::setMacroUnitObserver(MacroUnitObserver observer) {
   impl->onMacroUnit = std::move(observer);
 }
 
+void SemanticVisitor::setDeclarationGenerationConsumer(
+    std::function<bool(const Call &, const FunctionDecl &, const Expr &)>
+        consumer) {
+  impl->consumeDeclarationGeneration = std::move(consumer);
+}
+
 void SemanticVisitor::setProceduralVerificationCache(
     std::shared_ptr<MirVerificationCache> cache, unsigned bodyJobs) {
   impl->proceduralBodyJobs = bodyJobs;

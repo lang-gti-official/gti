@@ -3,6 +3,7 @@
 #include "gti/application_functions.h"
 #include "gti/compile_limits.h"
 #include "gti/configuration_flags.h"
+#include "gti/declaration_generation.h"
 #include "gti/diagnostic.h"
 #include "gti/environment.h"
 #include "gti/failure_metadata.h"
@@ -64,6 +65,11 @@ struct FrontendOptions {
   // Declared but possibly inactive switches; this set never selects a branch.
   ConfigurationFlags declaredConfigurationFlags;
   EnvironmentSelection environment;
+  std::vector<DeclarationGenerationRegistration> generations;
+  // The isolated RFC 0024 adapter consumes the selected invocation's
+  // sealed expression before ordinary expression checking.
+  std::function<bool(const Call &, const FunctionDecl &, const Expr &)>
+      consumeDeclarationGeneration;
   RawPointerAuditMode rawPointerAudit = RawPointerAuditMode::Off;
   // Per-request compile-time resource limits for the whole compilation; they
   // join every semantic cache identity below.
@@ -291,6 +297,9 @@ struct FrontendResult {
   SourceGraph sourceGraph;
   SourceManager sources;
   std::vector<Diagnostic> diagnostics;
+  std::vector<GeneratedDeclaration> generatedDeclarations;
+  std::vector<std::filesystem::path> generationInputs;
+  std::vector<MacroHostInput> generationMacroInputs;
   // Sorted semantic test names; empty for ordinary and legacy main programs.
   std::vector<std::string> testCases;
   bool sourceValid = false;
@@ -445,6 +454,10 @@ public:
                 const DiagnosticCheckpoint &observer) const;
 
 private:
+  bool prepareDeclarationGeneration(FrontendResult &) const;
+  bool validateDeclarationGeneration(FrontendResult &,
+                                     const SemanticModel &) const;
+  static void mapDeclarationGenerationDiagnostics(FrontendResult &);
   [[nodiscard]] FrontendResult
   finishAnalysis(const std::filesystem::path &entryPath,
                  FrontendResult result) const;

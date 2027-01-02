@@ -1,4 +1,5 @@
 #include "gti/driver/project_facts.h"
+#include "gti/driver/declaration_generation.h"
 
 #include <algorithm>
 #include <utility>
@@ -249,6 +250,7 @@ ProjectFacts projectFactsFromWorkspace(const ProjectWorkspace &workspace) {
   facts.explicitWorkspace = workspace.declared();
   facts.resolvedModelIdentity = workspace.modelIdentity();
   facts.resolvedSourceRoots = workspace.packageSourceRoots();
+  facts.resolvedGenerationPlan = projectGenerationPlan(workspace);
   for (const ResolvedProjectPackage &package : workspace.packages()) {
     const auto &script = package.manifest.package().buildScript;
     if (!script || !script->source)

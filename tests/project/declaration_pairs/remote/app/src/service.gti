@@ -1,0 +1,21 @@
+import markers;
+import actions;
+import std.async;
+import std.cstdio;
+import std.string;
+import std.vector;
+
+async int main(int argc, std::vector<std::string> argv) {
+  auto version = std::getchar();
+  auto route = std::getchar();
+  auto data = std::getchar();
+  if (!version or !route or !data or version.value() != 49 or
+      data.value() < 48 or data.value() > 56) {
+    std::print("40");
+    return 0;
+  }
+  auto reply = await dispatch(route.value() - 48, data.value() - 48, argc == 1);
+  std::print(reply.status);
+  std::print(reply.value);
+  return 0;
+}

@@ -1,0 +1,3 @@
+// Execute the two actions over pipes.
+$ python3 exercise.py "$GTI"
+stdout: service and desktop passed

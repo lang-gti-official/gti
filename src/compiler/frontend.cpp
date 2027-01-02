@@ -2519,6 +2519,8 @@ FrontendResult Frontend::analyze(
   sourceLoader.setCompileLimits(options.limits, [&] {
     return options.cancellation && options.cancellation->load();
   });
+  sourceLoader.setDeclarationGenerationInputs(
+      static_cast<bool>(options.consumeDeclarationGeneration));
   const auto sourceLoadStart = std::chrono::steady_clock::now();
   {
     const PhaseTimeScope timeScope("gti-source-load");
@@ -2541,6 +2543,7 @@ FrontendResult Frontend::analyze(
   append(result.diagnostics, sourceLoader.errors());
   result.sourceValid = !sourceLoader.hadError();
   result = finishAnalysis(entryPath, std::move(result));
+  mapDeclarationGenerationDiagnostics(result);
   applyErrorLimit(result.diagnostics, options.limits.errorLimit);
   if (!errorLimitReached(result.diagnostics, options.limits.errorLimit) &&
       options.suggestIncludes && !options.completionOffset &&
@@ -2567,6 +2570,7 @@ Frontend::analyzeLoaded(const std::filesystem::path &entryPath,
   result.diagnostics = std::move(sourceDiagnostics);
   result.sourceValid = sourceValid;
   result = finishAnalysis(entryPath, std::move(result));
+  mapDeclarationGenerationDiagnostics(result);
   applyErrorLimit(result.diagnostics, options.limits.errorLimit);
   return result;
 }
@@ -2982,6 +2986,7 @@ Frontend::analyzeParsed(const std::filesystem::path &entryPath,
     return result;
   result.parsingComplete = false;
   result = checkParsed(entryPath, std::move(result), observer);
+  mapDeclarationGenerationDiagnostics(result);
   applyErrorLimit(result.diagnostics, options.limits.errorLimit);
   return result;
 }
@@ -3000,6 +3005,8 @@ Frontend::checkParsed(const std::filesystem::path &entryPath,
     result.cancelled = true;
     return result;
   }
+  if (!prepareDeclarationGeneration(result))
+    return result;
   {
     StmtList expanded;
     std::unordered_set<std::string> occupied;
@@ -3099,6 +3106,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
            : "") +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
       (options.declarationsOnly ? "\nbodies:declarations" : "") +
+      (options.consumeDeclarationGeneration ? "\nmacro-data:inputs-only" : "") +
       "\nsource-owners:" +
       (result.sourceGraph.sourceOwners()
            ? result.sourceGraph.sourceOwners()->resolutionIdentity()
@@ -3120,6 +3128,19 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     appendIdentity(module ? module->name : std::string{});
     appendIdentity(std::to_string(static_cast<int>(unit.role)));
     appendIdentity(unit.prelude ? "prelude" : "source");
+  }
+  for (const auto &registration : options.generations) {
+    appendIdentity(registration.name);
+    appendIdentity(registration.role);
+    for (const auto &peer : registration.contracts) {
+      appendIdentity(peer.role);
+      appendIdentity(peer.snapshot.key);
+    }
+  }
+  for (const auto &generated : result.generatedDeclarations) {
+    appendIdentity(generated.generated.source);
+    appendIdentity(std::to_string(generated.generated.start));
+    appendIdentity(std::to_string(sourceTextDigest(generated.text)));
   }
   // Concrete generic discovery can select bodies which were not visible to
   // declaration-time analysis. With bounded trusted-body analysis the
@@ -3359,6 +3380,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     semantic.setConstantInstanceRecording(
         static_cast<bool>(options.inspectMir));
     semantic.setMacroUnitObserver(options.onMacroUnit);
+    semantic.setDeclarationGenerationConsumer(
+        options.consumeDeclarationGeneration);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
     semantic.setDeclarationsOnly(options.declarationsOnly);
     if (preamble != nullptr) {
@@ -3440,6 +3463,9 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         return result;
       }
       result.semanticValid = result.semanticValid && result.environmentValid;
+      if (result.semanticValid)
+        result.semanticValid =
+            validateDeclarationGeneration(result, semantic.model());
       if (result.semanticValid) {
         result.semanticValid =
             semantic.applyProgramRequest(result.program, options.program);

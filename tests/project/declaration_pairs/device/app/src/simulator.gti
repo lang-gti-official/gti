@@ -1,0 +1,3 @@
+import markers;
+import sensors;
+int main() { std::println(sample()); return 0; }

@@ -917,7 +917,15 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
           reused ? reused->observations : fileInputs.observations,
           owner ? owner->path.generic_string() : std::string{});
     }
-    const auto expression = sealed->expression;
+    std::shared_ptr<const Expr> expression = sealed->expression;
+    if (consumeDeclarationGeneration &&
+        consumeDeclarationGeneration(call, definition, *expression)) {
+      Token token = call.paren();
+      token.kind = TokenKind::FALSE;
+      token.lexeme = "false";
+      token.literal = false;
+      expression = std::make_shared<const LiteralExpr>(std::move(token), false);
+    }
     proceduralActive.back().expression = expression;
     const auto diagnosticStart = diagnostics.size();
     // Trace-only: the frontend's check of the expansion.

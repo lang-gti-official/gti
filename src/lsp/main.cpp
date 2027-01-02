@@ -1,5 +1,6 @@
 #include "../driver/procedural_worker.h"
 #include "gti/driver/compilation.h"
+#include "gti/driver/declaration_generation.h"
 #include "gti/driver/project_facts.h"
 #include "gti/format_config.h"
 #include "gti/formatter.h"
@@ -1954,6 +1955,8 @@ struct DiagnosticPublication {
 // failure is retained as a structured diagnostic while frontend recovery
 // continues without inventing a partial package graph.
 struct ProjectAnalysisInputs {
+  std::vector<lang::DeclarationGenerationRegistration> generations;
+  std::vector<std::filesystem::path> generationInputs;
   bool configurationValid = true;
   lang::RawPointerAuditMode rawPointerAudit = lang::RawPointerAuditMode::Off;
   bool rawPointerAuditLibraryFindings = false;
@@ -1998,7 +2001,10 @@ ProjectAnalysisInputs resolveProjectAnalysisInputs(
     const std::optional<std::string> &requestedEnvironment,
     std::optional<lang::ExecutionProfile> executionProfileOverride,
     std::optional<lang::RawPointerAuditMode> rawPointerAuditOverride,
-    std::optional<std::size_t> errorLimitOverride) {
+    std::optional<std::size_t> errorLimitOverride,
+    const lang::StandardLibraryLayout &standardLibrary,
+    const std::unordered_map<std::string, std::string> &overlays,
+    const std::atomic<bool> *cancellation) {
   const lang::TargetInfo host = lang::TargetInfo::host();
   ProjectAnalysisInputs result{
       .rawPointerAudit =
@@ -2092,6 +2098,33 @@ ProjectAnalysisInputs resolveProjectAnalysisInputs(
     result.requireEntryPoint = true;
     result.program.testSuite =
         projectTarget->kind == lang::driver::ProjectTargetKind::Test;
+  }
+  // Use the same read-only peer collection as the driver. A shared module
+  // inherits the selected target even when the editor opens it directly.
+  if (const auto plan = facts.generationPlan();
+      projectTarget && !buildProgram && plan &&
+      plan->appliesTo(projectTarget->name)) {
+    lang::FrontendOptions options;
+    options.target = result.configuration.target();
+    options.configurationFlags = result.configuration.configurationFlags();
+    options.declaredConfigurationFlags =
+        result.configuration.declaredConfigurationFlags();
+    options.program = result.program;
+    options.environment = result.program.environment;
+    options.limits = result.compileLimits;
+    options.cancellation = cancellation;
+    auto prepared = lang::driver::prepareProjectDeclarationGeneration(
+        options, *plan, projectTarget->name, profileName, projectTarget->root,
+        result.packageSourceRoots, standardLibrary, overlays);
+    result.generationInputs = std::move(prepared.inputs);
+    for (const auto &input : prepared.macroInputs)
+      result.generationInputs.push_back(input.root / input.path);
+    result.generations = std::move(options.generations);
+    if (!prepared.diagnostics.empty() || prepared.cancelled) {
+      result.configurationValid = false;
+      result.sources = std::move(prepared.sources);
+      result.diagnostics = std::move(prepared.diagnostics);
+    }
   }
   return result;
 }
@@ -2841,9 +2874,13 @@ private:
     watchers.push_back(JsonObject{
         {"globPattern",
          (standardLibrary.root / "module-map.json").generic_string()}});
+    registerFilePatterns("gti-source-watcher", std::move(watchers));
+  }
+
+  void registerFilePatterns(std::string id, JsonArray watchers) {
     JsonArray registrations;
     registrations.push_back(JsonObject{
-        {"id", "gti-source-watcher"},
+        {"id", std::move(id)},
         {"method", "workspace/didChangeWatchedFiles"},
         {"registerOptions", JsonObject{{"watchers", std::move(watchers)}}}});
     sendJson(JsonObject{
@@ -2949,7 +2986,7 @@ private:
     const auto *unit = graph.findUnit(
         location ? graph.sourceUnitForPath(location->target.source)
                  : sourceUnit);
-    if (unit) {
+    if (unit && (!location || !location->generated)) {
       for (const auto &decl : unit->environmentDeclarations) {
         if (decl.roles.empty() || decl.restriction.source.empty())
           continue;
@@ -3849,6 +3886,7 @@ private:
     frontendOptions.analyzeRecoveredSourceGraph = true;
     frontendOptions.requireEntryPoint = project.requireEntryPoint;
     frontendOptions.program = project.program;
+    frontendOptions.generations = project.generations;
     frontendOptions.environment = project.program.environment;
     frontendOptions.synthesizeTestEntry = false;
     // Editor snapshots run the compiler through MIR, the single owner of
@@ -3965,6 +4003,9 @@ private:
         project.rawPointerAudit != lang::RawPointerAuditMode::Off;
     auto frontendOptions =
         documentOptions(request, project, result.workMetrics);
+    for (const auto &input : project.generationInputs)
+      if (input.string() != rootPath)
+        result.dependencies.try_emplace(fileUriFromPath(input), 0);
     DiagnosticConverter diagnostics(project.sources, rootPath, uri, source);
     for (const lang::Diagnostic &diagnostic : project.diagnostics) {
       result.diagnostics.push_back(diagnostics.convert(diagnostic));
@@ -4156,6 +4197,12 @@ private:
         result.dependencies.try_emplace(
             authoredFileUriFromPath(*import.authoredLookupPath), 0);
     }
+    for (const auto &input : analysis.generationInputs)
+      if (input.string() != rootPath)
+        result.dependencies.try_emplace(fileUriFromPath(input), 0);
+    for (const auto &input : analysis.generationMacroInputs)
+      result.dependencies.try_emplace(fileUriFromPath(input.root / input.path),
+                                      0);
     DiagnosticConverter converter(analysis.sources, rootPath, request.uri,
                                   request.source);
     for (const lang::Diagnostic &diagnostic : diagnostics) {
@@ -4575,7 +4622,8 @@ private:
             ProjectAnalysisInputs project = resolveProjectAnalysisInputs(
                 request.entryPath, request.projectProfile,
                 request.projectEnvironment, executionProfileOverride,
-                rawPointerAuditOverride, errorLimitOverride);
+                rawPointerAuditOverride, errorLimitOverride, standardLibrary,
+                request.sourceOverrides, request.cancellation.get());
             if (project.configurationValid) {
               completion = lang::LanguageQueries().complete(
                   {.entryPath = request.entryPath,
@@ -4607,6 +4655,7 @@ private:
                    .sourceDigests = request.frontendSources.digests,
                    .deferPreambleBuild = true,
                    .program = project.program,
+                   .generations = project.generations,
                    .requireEntryPoint = project.requireEntryPoint});
             }
           }
@@ -5074,7 +5123,8 @@ private:
           project = resolveProjectAnalysisInputs(
               *path, request.projectProfile, request.projectEnvironment,
               executionProfileOverride, rawPointerAuditOverride,
-              errorLimitOverride);
+              errorLimitOverride, standardLibrary,
+              request.inputs->sourceOverrides, request.cancellation.get());
         }
         // A change during project resolution can already have replaced
         // this open. Do not load its obsolete imports and parse the root.
@@ -5711,6 +5761,7 @@ private:
     std::optional<std::vector<SemanticToken>> heldTokens;
     AnalysisSnapshot published;
     bool auditScheduled = false;
+    JsonArray generationWatchers;
     std::unique_lock publicationLock(analysisPublicationMutex);
     {
       const std::lock_guard lock(stateMutex);
@@ -5857,6 +5908,23 @@ private:
           lastValidDependenciesByRoot.erase(request.uri);
           dependencyRootDigests.erase(request.uri);
         }
+        // Generator data need not live under the workspace or have a GTI
+        // suffix. Register only consumed paths, once per server session.
+        if (analysis.frontend && watchedFilesDynamicRegistration) {
+          for (const auto &input : analysis.frontend->generationMacroInputs) {
+            const auto path = (input.root / input.path).generic_string();
+            if (!watchedGenerationPaths.insert(path).second)
+              continue;
+            std::string literal;
+            for (char c : path) {
+              if (std::string_view("*?[]{}").find(c) != std::string_view::npos)
+                literal += std::string("[") + c + "]";
+              else
+                literal += c;
+            }
+            generationWatchers.push_back(JsonObject{{"globPattern", literal}});
+          }
+        }
         dependenciesByRoot[request.uri] = std::move(analysis.dependencies);
         if (const auto audit = auditDiagnosticsByRoot.find(request.uri);
             audit != auditDiagnosticsByRoot.end() &&
@@ -5928,6 +5996,10 @@ private:
       scheduleAnalysis(std::move(*retry));
       return;
     }
+    if (!generationWatchers.empty())
+      registerFilePatterns("gti-generator-" +
+                               std::to_string(nextServerRequestId.fetch_add(1)),
+                           std::move(generationWatchers));
     publish(std::move(publications));
     publicationLock.unlock();
     dispatchSemanticRequests(std::move(semanticRequests));
@@ -6024,7 +6096,8 @@ private:
           project = resolveProjectAnalysisInputs(
               *path, request.projectProfile, request.projectEnvironment,
               executionProfileOverride, rawPointerAuditOverride,
-              errorLimitOverride);
+              errorLimitOverride, standardLibrary,
+              request.inputs->sourceOverrides, request.cancellation.get());
         }
         guarded = runIsolatedAnalysis(request, project);
       } catch (const std::exception &error) {
@@ -7017,6 +7090,7 @@ private:
   bool semanticTokenRefreshSupport = false;
   bool workspaceDocumentChanges = false;
   bool watchedFilesDynamicRegistration = false;
+  std::unordered_set<std::string> watchedGenerationPaths;
   bool progressiveOpenDiagnostics = false;
   bool diagnosticRelatedInformation = false;
   bool diagnosticData = false;

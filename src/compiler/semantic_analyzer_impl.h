@@ -417,6 +417,8 @@ public:
   bool deferConstexprBodies = true;
   // FrontendOptions::declarationsOnly.
   bool declarationsOnly = false;
+  std::function<bool(const Call &, const FunctionDecl &, const Expr &)>
+      consumeDeclarationGeneration;
   bool analysisCancelled = false;
   void throwIfCancelled() const {
     if (enforceErrorLimit && compileLimits.errorLimit != 0) {

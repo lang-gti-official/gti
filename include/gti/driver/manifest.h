@@ -280,6 +280,31 @@ struct ProjectDependencyPolicy {
   SourceSpan declaration;
 };
 
+struct ProjectGeneratorRole {
+  std::string target;
+  std::string role;
+  std::optional<std::string> environment;
+};
+
+struct ProjectGeneratorMarker {
+  std::string module;
+  std::string name;
+  std::vector<std::string> producers;
+  std::vector<std::string> providers;
+  SourceSpan declaration;
+};
+
+struct ProjectDeclarationGenerator {
+  std::string name;
+  std::string dependency;
+  std::string module;
+  std::string function;
+  std::vector<std::string> sourceModules;
+  std::vector<ProjectGeneratorRole> roles;
+  std::vector<ProjectGeneratorMarker> markers;
+  SourceSpan declaration;
+};
+
 struct ProjectProfile {
   std::string name;
   OptimizationLevel optimization = OptimizationLevel::O0;
@@ -347,7 +372,8 @@ public:
       std::vector<ProjectDependency> buildDependencies = {},
       std::vector<ProjectFeature> features = {},
       std::vector<ProjectEnvironment> environments = {},
-      std::vector<ProjectDependencyPolicy> policies = {});
+      std::vector<ProjectDependencyPolicy> policies = {},
+      std::vector<ProjectDeclarationGenerator> generators = {});
 
   [[nodiscard]] const std::filesystem::path &path() const;
   [[nodiscard]] const std::filesystem::path &packageRoot() const;
@@ -370,6 +396,10 @@ public:
   findToolchain(const TargetInfo &target) const;
   [[nodiscard]] const std::vector<ProjectFeature> &features() const;
   [[nodiscard]] const std::vector<ProjectEnvironment> &environments() const;
+  [[nodiscard]] const std::vector<ProjectDeclarationGenerator> &
+  declarationGenerators() const {
+    return projectDeclarationGenerators;
+  }
   [[nodiscard]] const ProjectFeature *findFeature(std::string_view name) const;
   [[nodiscard]] const ProjectEnvironment *
   findEnvironment(std::string_view name) const;
@@ -394,6 +424,7 @@ private:
   std::vector<ProjectFeature> projectFeatures;
   std::vector<ProjectEnvironment> projectEnvironments;
   std::vector<ProjectDependencyPolicy> projectPolicies;
+  std::vector<ProjectDeclarationGenerator> projectDeclarationGenerators;
 };
 
 enum class ManifestDiscoveryStatus {

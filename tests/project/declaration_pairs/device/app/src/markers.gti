@@ -1,0 +1,7 @@
+export module markers;
+export namespace device {
+  [[attribute]] struct channel {
+    uint64_t number = 0;
+    public: channel() = default;
+  };
+}

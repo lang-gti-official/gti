@@ -1124,6 +1124,10 @@ std::string producerSources(const CompilationRequest &request,
                             const CompilationInputs &inputs,
                             const CompiledLibraryTarget *target) {
   std::string sources = "gti.compiled-source-graph.3";
+  if (!inputs.generationIdentity.empty()) {
+    field(sources, "declaration-generation");
+    field(sources, inputs.generationIdentity);
+  }
   if (target && target->packageCode) {
     field(sources, compileLimitsIdentity(request.compileLimits()));
     field(sources,
@@ -2800,6 +2804,10 @@ CompiledLibrarySnapshot reusableCompiledScalarLibrarySnapshot(
     const std::filesystem::path &runtime, const std::filesystem::path &artifact,
     std::vector<std::filesystem::path> *sourceFiles,
     LocalPackageProof *packageProof) {
+  // Generated producers can read files during expansion. The checked-library
+  // path authenticates those recorded reads with their source closure.
+  if (request.generation().plan)
+    return {};
   try {
     auto bytes =
         std::make_shared<const std::string>(readCompiledLibraryFile(artifact));
@@ -2972,6 +2980,8 @@ CheckResult checkCompiledScalarProject(const ProjectBuildPlan &plan,
             plan.programRequest(), plan.declaredConfigurationFlags(),
             plan.rawPointerAuditLibraryFindings())
             .withBackend(plan.backend())
+            .withDeclarationGeneration(plan.generationPlan(), plan.targetName(),
+                                       plan.profileName())
             .withCompileLimits(plan.compileLimits());
     ScalarCheckBackend sink;
     if (producer) {

@@ -1,0 +1,39 @@
+export module generator;
+import std.macro;
+import std.syntax;
+import std.string;
+import std.string_view;
+
+export #macro(proc) std::syntax::expr generate(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto role = std::syntax::string_value(std::syntax::read_string_literal(input, 1u64));
+  mut auto output = std::syntax::identifier("generation", at);
+  output = std::syntax::join(output, std::syntax::punctuation("(", at));
+  if (std::syntax::size(input) <= 4u64) return std::syntax::fail(at, "missing channel");
+  auto row = std::syntax::group(input, 3u64);
+  auto channel = std::syntax::string_value(std::syntax::read_string_literal(row, 9u64));
+  if (channel != "7") return std::syntax::fail(at, "unsupported channel");
+  if (std::syntax::size(input) != 4u64 + std::syntax::size(row))
+    return std::syntax::fail(at, "only one registration for channel 7 is allowed");
+  if (role == "simulator") {
+    auto reading = std::macro::definition().read("temperature.txt");
+    if (!reading) return std::syntax::fail(at, "missing temperature fixture");
+    auto value = reading->contents();
+    if (value.size() != 2u64) return std::syntax::fail(at, "expected two decimal digits");
+    for (mut uint64_t i = 0u64; i < 2u64; i++) {
+      if (value[i] < '0' or value[i] > '9') return std::syntax::fail(at, "invalid reading");
+    }
+    mut std::string body{"{ return "};
+    body.append(value);
+    body.append("; }");
+    output = std::syntax::join(output, std::syntax::identifier("provide", at));
+    output = std::syntax::join(output, std::syntax::punctuation("(", at));
+    output = std::syntax::join(output, std::syntax::slice(row, 1u64, 2u64));
+    output = std::syntax::join(output, std::syntax::punctuation(",", at));
+    output = std::syntax::join(output, std::syntax::string_literal(body.view(), at));
+    output = std::syntax::join(output, std::syntax::punctuation(")", at));
+  } else if (role != "hardware") {
+    return std::syntax::fail(at, "unknown device role");
+  }
+  return std::syntax::parse(std::syntax::join(output, std::syntax::punctuation(")", at)));
+}

@@ -1925,6 +1925,8 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
     identity.add("stdlib.bundle", inputs.standardLibraryBundleDigest);
   if (!inputs.projectLibraryBundleDigest.empty())
     identity.add("project.bundles", inputs.projectLibraryBundleDigest);
+  if (!inputs.generationIdentity.empty())
+    identity.add("declaration-generation", inputs.generationIdentity);
   identity.add("compiler.identity", policy.compilerIdentity);
   identity.add("project-model.identity", policy.projectModelIdentity);
   if (embeddingBuild(request)) {
@@ -5377,6 +5379,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                           [](const auto &input) { return input.packageCode; });
   const bool reusesChecks =
       codegen.incremental && request.managedOutput() &&
+      compilationInputs.generationIdentity.empty() &&
       !request.keepGeneratedSource() && !library && !compiledLibrary &&
       standardImports.empty() && moduleImports.empty() &&
       ((!compiledImport && importedObjects.empty()) || packageObjects) &&

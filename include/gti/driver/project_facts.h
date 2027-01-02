@@ -16,6 +16,8 @@
 
 namespace lang::driver {
 
+struct ProjectGenerationPlan;
+
 // Read-only resolved project facts (B-PROJECT-05).
 //
 // A consumer that must agree with `gti build` and `gti check` about what a
@@ -107,6 +109,10 @@ public:
   [[nodiscard]] const std::optional<std::string> &selectedTargetName() const {
     return selectedTarget;
   }
+  [[nodiscard]] const std::shared_ptr<const ProjectGenerationPlan> &
+  generationPlan() const {
+    return resolvedGenerationPlan;
+  }
   [[nodiscard]] const std::filesystem::path &workspaceRoot() const;
   // True when a `[workspace]` table declared the members; false for a
   // standalone package that is its own workspace root.
@@ -189,6 +195,7 @@ private:
   std::vector<ProjectFactsProfile> resolvedProfiles;
   std::string resolvedDefaultProfile;
   std::optional<std::string> selectedTarget;
+  std::shared_ptr<const ProjectGenerationPlan> resolvedGenerationPlan;
   std::vector<ProjectFactsTarget> resolvedTargets;
   ConfigurationFlags resolvedConfigurationFlags;
   ConfigurationFlags resolvedDeclaredConfigurationFlags;

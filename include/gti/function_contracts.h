@@ -74,6 +74,7 @@ struct FunctionContractParameter {
   std::string name;
   ContractType type;
   bool hasDefault = false;
+  std::string typeSpelling;
 };
 
 struct FunctionContractBorrow {
@@ -105,6 +106,12 @@ struct FunctionContract {
   std::vector<FunctionContractAttribute> attributes;
   std::vector<std::string> availability;
   SourceSpan source;
+  // Parser-owned declaration prefix with authored attributes removed. The
+  // portable snapshot key and public representation use checked facts.
+  std::string signatureSource;
+  std::string resultSpelling;
+  std::vector<SourceSpan> originalDeclarations;
+  bool hasSourceImplementation = false;
 };
 
 struct FunctionContractSnapshot {
@@ -140,5 +147,16 @@ validateFunctionContracts(const FrontendResult &consumer,
 
 [[nodiscard]] std::string
 functionContractsJson(const FunctionContractSnapshot &snapshot);
+
+[[nodiscard]] std::string
+functionContractJson(const FunctionContract &contract);
+
+[[nodiscard]] bool
+currentFunctionContractSnapshot(const FunctionContractSnapshot &snapshot);
+
+[[nodiscard]] std::vector<Diagnostic> validateGeneratedFunctionContract(
+    const FrontendResult &frontend, const SemanticModel &semantics,
+    const FunctionDecl &generated, const FunctionContract &producer,
+    std::span<const ContractTypeRequirement> producerTypes);
 
 } // namespace lang

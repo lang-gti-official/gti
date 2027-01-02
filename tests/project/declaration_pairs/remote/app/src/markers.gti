@@ -1,0 +1,7 @@
+export module markers;
+export namespace framework {
+  [[attribute]] struct server {
+    uint64_t number = 0;
+    public: server() = default;
+  };
+}

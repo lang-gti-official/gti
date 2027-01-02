@@ -1252,6 +1252,28 @@ consumers = [
 risk = "system"
 
 [[area]]
+area = "declaration-generation"
+paths = [
+  "include/gti/declaration_generation.h",
+  "include/gti/driver/declaration_generation.h",
+  "include/gti/generated_debug_origin.h",
+  "src/compiler/declaration_generation.cpp",
+  "src/driver/declaration_generation.cpp",
+  "tests/declaration_checks.py",
+  "tests/project/declaration_pairs/",
+]
+owners = [
+  "declaration_operations",
+  "declaration_registration",
+  "project_model",
+]
+consumers = [
+  "lsp_project_facts",
+  "module_navigation_lsp",
+]
+risk = "shared"
+
+[[area]]
 area = "driver"
 paths = [
   "src/driver/",

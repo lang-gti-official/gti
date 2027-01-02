@@ -396,6 +396,38 @@ std::string ProjectWorkspace::modelIdentity() const {
   std::string identity = "gti-workspace-v1";
   for (const auto &feature : resolvedSelection.features)
     identity += "\nfeature:" + feature;
+  const auto &manifest = selectedPackage().manifest;
+  for (const auto &generator : manifest.declarationGenerators()) {
+    identity += "\ndeclaration-generator:" + generator.name + ":" +
+                generator.dependency + ":" + generator.module + ":" +
+                generator.function;
+    for (const auto &module : generator.sourceModules)
+      identity += "\ngenerator-source-module:" + module;
+    for (const auto &role : generator.roles)
+      identity += "\ngenerator-role:" + role.target + ":" + role.role + ":" +
+                  role.environment.value_or("");
+    for (const auto &marker : generator.markers) {
+      identity += "\ngenerator-marker:" + marker.module + ":" + marker.name;
+      for (const auto &role : marker.producers)
+        identity += "\ngenerator-producer:" + role;
+      for (const auto &role : marker.providers)
+        identity += "\ngenerator-provider:" + role;
+    }
+  }
+  if (!manifest.declarationGenerators().empty()) {
+    for (const auto &target : manifest.targets()) {
+      const auto *policy =
+          target.policy ? manifest.findPolicy(*target.policy) : nullptr;
+      if (!policy)
+        continue;
+      identity +=
+          "\ngenerator-target-policy:" + target.name + ":" + policy->name;
+      for (const auto &label : policy->allowedCapabilities)
+        identity +=
+            "\ngenerator-policy-capability:" + std::to_string(label.size()) +
+            ":" + label;
+    }
+  }
   for (const ResolvedProjectPackage &package : resolvedPackages) {
     identity += "\npackage:" + package.identity();
     if (package.manifest.package().defaultLibrary)
@@ -678,6 +710,36 @@ std::string projectSelectionJson(const ProjectWorkspace &workspace,
               {"packages", std::move(packages)},
               {"host_dependencies", std::move(hostEdges)},
               {"expanded_command", std::move(command)}};
+  Array generators;
+  for (const auto &generator : manifest.declarationGenerators()) {
+    const auto role = std::ranges::find(generator.roles, target.name,
+                                        &ProjectGeneratorRole::target);
+    if (role == generator.roles.end())
+      continue;
+    Array roles;
+    for (const auto &peer : generator.roles)
+      roles.push_back(
+          Object{{"target", peer.target},
+                 {"role", peer.role},
+                 {"environment", jsonOptionalString(peer.environment)}});
+    Array markers;
+    for (const auto &marker : generator.markers)
+      markers.push_back(Object{{"module", marker.module},
+                               {"name", marker.name},
+                               {"producers", jsonStrings(marker.producers)},
+                               {"provide", jsonStrings(marker.providers)}});
+    generators.push_back(
+        Object{{"name", generator.name},
+               {"role", role->role},
+               {"dependency", generator.dependency},
+               {"module", generator.module},
+               {"function", generator.function},
+               {"source_modules", jsonStrings(generator.sourceModules)},
+               {"roles", std::move(roles)},
+               {"markers", std::move(markers)}});
+  }
+  if (!generators.empty())
+    plan["declaration_generators"] = std::move(generators);
   std::string text;
   llvm::raw_string_ostream output(text);
   output << llvm::json::Value(std::move(plan)) << '\n';

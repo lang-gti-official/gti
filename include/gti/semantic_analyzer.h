@@ -152,6 +152,9 @@ public:
   using MacroUnitObserver =
       std::function<void(std::shared_ptr<const VerifiedMacroUnit>)>;
   void setMacroUnitObserver(MacroUnitObserver observer);
+  void setDeclarationGenerationConsumer(
+      std::function<bool(const Call &, const FunctionDecl &, const Expr &)>
+          consumer);
   void
   setProceduralVerificationCache(std::shared_ptr<MirVerificationCache> cache,
                                  unsigned bodyJobs = 1);

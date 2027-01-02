@@ -2565,6 +2565,45 @@ command and does not implicitly activate preset features. An ordinary
 `gti build api` that imports an optional adapter still needs the matching
 `--feature storage` unless its import is conditionally disabled.
 
+### Experimental declaration generators
+
+A project can register a GTI declaration generator for specific target roles
+and source interfaces. Resolve its module through a direct `[build-dependencies]`
+alias. The generator runs with its own ordinary dependency closure. The
+destination resolves generated code using its existing imports and dependency
+policy. See [checked declaration generation](declaration-generation.md) for a
+registration example and the generator interface.
+
+Role keys are project target names. Each value supplies a unique application
+role. The optional `environment` names a preset for that target to use when
+collecting its peer interface. The current target uses the actual invocation's
+configuration. Peer targets use the current platform and profile with their
+own target flags, feature selections and policies. The generator receives the
+application role. Authored `[[environment(...)]]` restrictions still use the
+target's environment identity.
+
+Each source module and marker module must be a directly selected interface.
+Marker keys use the same `module:qualified_name` spelling as `gti contracts`.
+The resolved marker type's package and module establish its identity. Each
+marked declaration needs a producer role in which its authored restrictions
+allow it and every applicable registered marker agrees. Declarations sharing
+a contract identity across roles must agree on the checked signature, effects
+and attribute values. A destination listed in `provide` requires a generated
+implementation for each selected contract. Omit `provide` for a registration
+that only adds helpers.
+
+The driver resolves all peer signatures through read-only project plans before
+invoking a generator. The generated result enters ordinary frontend semantics
+and LLVM lowering. Open editor documents supply the same source overlays to the
+destination, peer interfaces and generator. `gti build --plan-json` reports the
+selected registrations and their role mappings.
+
+Project artifact keys include the paired contract snapshots and the generator
+source closure alongside the existing project, compiler and target identities.
+Existing procedural macro input records track reads made during generation and
+contract collection. A producer body edit outside the destination's source
+graph can retain the destination artifact when its contract is unchanged.
+
 ### Cross Compilation
 
 `gti build`, `check`, `run`, and `test` accept `--target <triple>`. Omitting

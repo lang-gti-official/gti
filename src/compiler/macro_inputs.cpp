@@ -8,6 +8,7 @@
 #include <llvm/Support/SHA256.h>
 
 #include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
@@ -181,10 +182,20 @@ std::string macroPathError(std::string_view path) {
   return {};
 }
 
+bool declarationGeneratorSourcePath(const std::filesystem::path &path) {
+  auto extension = path.extension().string();
+  for (char &character : extension)
+    character =
+        static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+  return extension == ".gti" || extension == ".gtilib" ||
+         extension == ".gtimeta" || extension == ".gtipkg";
+}
+
 MacroInputSnapshot::MacroInputSnapshot(
     std::shared_ptr<const SourceOwnerRegistry> owners,
-    std::size_t embeddedBytes)
-    : bytesRead_(embeddedBytes), owners_(std::move(owners)) {
+    std::size_t embeddedBytes, bool declarationGeneration)
+    : declarationGeneration_(declarationGeneration), bytesRead_(embeddedBytes),
+      owners_(std::move(owners)) {
   if (owners_)
     for (const auto &owner : owners_->owners())
       if (owner.kind != SourceOwnerKind::Direct)
@@ -326,6 +337,13 @@ MacroFileRead MacroInputSnapshot::readLocked(
   if (!package.unreadable.empty())
     return remember({.status = MacroFileRead::Status::Rejected,
                      .error = package.unreadable});
+  const auto sourceInput = [&] {
+    return remember({.status = MacroFileRead::Status::Rejected,
+                     .error = "Declaration generators cannot read GTI source "
+                              "or compiled source inputs."});
+  };
+  if (declarationGeneration_ && declarationGeneratorSourcePath(path))
+    return sourceInput();
   auto probe = probeFile(package.root, path);
   if (probe.status == MacroFileRead::Status::Absent) {
     return remember({.status = MacroFileRead::Status::Absent,
@@ -336,6 +354,23 @@ MacroFileRead MacroInputSnapshot::readLocked(
     return remember({.status = MacroFileRead::Status::Rejected,
                      .hostPath = std::move(probe.hostPath),
                      .error = std::move(probe.error)});
+  if (declarationGeneration_) {
+    std::error_code fileError, rootError;
+    const auto canonical =
+        std::filesystem::canonical(probe.hostPath, fileError);
+    const auto root = std::filesystem::canonical(package.root, rootError);
+    const auto relative = canonical.lexically_relative(root);
+    if (!fileError && declarationGeneratorSourcePath(canonical))
+      return sourceInput();
+    if (fileError || rootError || relative.empty() || *relative.begin() == "..")
+      return remember(
+          {.status = MacroFileRead::Status::Rejected,
+           .error = "A declaration generator's data file must stay within "
+                    "its package root."});
+    // Open the checked canonical path instead of following the authored
+    // symbolic link a second time.
+    probe.hostPath = canonical;
+  }
   if (probe.size > compilationLimit - std::min(bytesRead_, compilationLimit))
     return remember(
         {.status = MacroFileRead::Status::Rejected,
@@ -492,7 +527,8 @@ bool MacroInputSnapshot::matchesLocked(
   // speculative bytes, consume embed_bytes allowance, or reach the build
   // driver's quick freshness record. Use already-pinned bytes when present.
   const BuildInputs::Unnoted unnoted;
-  MacroInputSnapshot trial(nullptr, replayOwners ? bytesRead_ : 0);
+  MacroInputSnapshot trial(nullptr, replayOwners ? bytesRead_ : 0,
+                           declarationGeneration_);
   for (const auto &observation : observations) {
     // Output tree reads may have a warning to replay. A fresh execution
     // still diagnoses them, but silently replaying preparation cannot.

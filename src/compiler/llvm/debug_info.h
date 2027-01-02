@@ -12,6 +12,7 @@ class DebugInfo final {
 public:
   explicit DebugInfo(Session &session);
   ~DebugInfo();
+  void setGeneratedOrigins(std::span<const GeneratedDebugOrigin> origins);
   // Only the existing Body function factory registers exact lifecycle bodies.
   // This records its result; it does not plan a signature or require a body.
   void registerLifecycleBody(MirBodyAddress address, llvm::Function &function);

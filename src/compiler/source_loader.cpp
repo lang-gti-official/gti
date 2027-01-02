@@ -577,8 +577,8 @@ SourceGraph SourceLoader::load(
     for (const auto &file : unit.embeddedFiles)
       if (file.bytes)
         embeddedBytes += file.bytes->size();
-  graph.macroInputSnapshot =
-      std::make_shared<MacroInputSnapshot>(graph.owners, embeddedBytes);
+  graph.macroInputSnapshot = std::make_shared<MacroInputSnapshot>(
+      graph.owners, embeddedBytes, declarationGenerationInputs);
   return std::move(graph);
 }
 
@@ -635,6 +635,15 @@ void SourceLoader::loadEmbeddedFiles() {
       }
       const auto requested = unit.path.parent_path() / relative;
       const auto authored = authoredPath(requested);
+      const auto rejectsSource = [&](const std::filesystem::path &path) {
+        return declarationGenerationInputs &&
+               declarationGeneratorSourcePath(path);
+      };
+      if (rejectsSource(authored)) {
+        file.error = "Declaration generators cannot embed GTI source or "
+                     "compiled source inputs.";
+        return;
+      }
       if (!allowed(authored)) {
         file.error = "Embedded file must stay within its source owner.";
         return;
@@ -669,6 +678,11 @@ void SourceLoader::loadEmbeddedFiles() {
       auto canonical = std::filesystem::canonical(requested, error);
       if (error) {
         file.error = "Cannot read embedded file '" + file.spelling + "'.";
+        return;
+      }
+      if (rejectsSource(canonical)) {
+        file.error = "Declaration generators cannot embed GTI source or "
+                     "compiled source inputs.";
         return;
       }
       if (!allowed(canonical)) {

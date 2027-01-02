@@ -1,0 +1,13 @@
+export module sensors;
+import markers;
+
+[[environment("hardware")]]
+int sample_driver() {
+  std::println("HARDWARE_DRIVER");
+  return 31;
+}
+
+[[device::channel(7)]]
+export int read_temperature() { return sample_driver(); }
+
+export int sample() { return read_temperature(); }

@@ -1,0 +1,10 @@
+import markers;
+import actions;
+import std.async;
+
+async int main() {
+  auto reply = await refresh(4);
+  std::println(reply.status);
+  std::println(reply.value);
+  return 0;
+}

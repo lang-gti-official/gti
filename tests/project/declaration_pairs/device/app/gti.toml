@@ -1,0 +1,39 @@
+manifest-version = 1
+[package]
+name = "device"
+version = "0.1.0"
+[modules]
+markers = "src/markers.gti"
+sensors = "src/sensors.gti"
+
+[build-dependencies]
+codegen = { path = "../codegen" }
+
+[declaration-generators.bindings]
+dependency = "codegen"
+module = "codegen.generator"
+function = "generate"
+source-modules = ["sensors"]
+
+[declaration-generators.bindings.roles]
+hardware = "hardware"
+simulator = "simulator"
+
+[declaration-generators.bindings.markers]
+"markers:device::channel" = { producers = ["hardware"], provide = ["simulator"] }
+
+[targets.hardware]
+kind = "executable"
+root = "src/hardware.gti"
+environment = "hardware"
+
+[environments.hardware]
+target = "hardware"
+
+[targets.simulator]
+kind = "executable"
+root = "src/simulator.gti"
+environment = "simulator"
+
+[environments.simulator]
+target = "simulator"

@@ -1,5 +1,6 @@
 #include "gti/driver/build_script.h"
 #include "gti/driver/compilation.h"
+#include "gti/driver/declaration_generation.h"
 #include "gti/driver/dependencies.h"
 #include "gti/driver/manifest.h"
 #include "gti/driver/project.h"
@@ -267,6 +268,100 @@ requires-capabilities = ["host-only"]
       !duplicate.succeeded() &&
           findDiagnostic(duplicate.diagnostics, "GTI-B1602"),
       "an active optional path is compared under its canonical package root");
+}
+
+void testProjectDeclarationGeneratorRegistration() {
+  using namespace lang::driver;
+  TemporaryDirectory temporary;
+  const auto root = temporary.root();
+  const auto manifest = root / "gti.toml";
+  const auto source = R"(
+manifest-version = 1
+[package]
+name = "app"
+version = "0.1.0"
+[targets.app]
+kind = "executable"
+root = "src/app.gti"
+[targets.svc]
+kind = "executable"
+root = "src/service.gti"
+environment = "worker"
+[environments.worker]
+target = "svc"
+[build-dependencies]
+gen = { path = "gen" }
+other = { path = "other" }
+[declaration-generators.actions]
+dependency = "gen"
+module = "gen.codegen"
+function = "framework::generate"
+source-modules = ["actions"]
+[declaration-generators.actions.roles]
+app = "client"
+svc = { role = "service", environment = "worker" }
+[declaration-generators.actions.markers]
+"markers:framework::action" = { producers = ["service"], provide = ["client"] }
+)";
+  const auto dependency = [](std::string_view name) {
+    return "manifest-version = 1\n[package]\nname = \"" + std::string(name) +
+           "\"\nversion = \"0.1.0\"\n";
+  };
+  expect(
+      writeFile(manifest, source) &&
+          writeFile(root / "src/app.gti", "int main() { return 0; }\n") &&
+          writeFile(root / "src/service.gti", "int main() { return 0; }\n") &&
+          writeFile(root / "gen/gti.toml", dependency("gen")) &&
+          writeFile(root / "other/gti.toml", dependency("other")) &&
+          writeFile(root / "gen/src/codegen.gti", "export module codegen;\n") &&
+          writeFile(root / "other/src/other.gti", "export module other;\n"),
+      "declaration generator manifest fixture");
+  const auto facts =
+      resolveProjectFacts(root, std::nullopt, {}, {.target = "app"});
+  const auto plan = facts.succeeded() ? facts.facts->generationPlan() : nullptr;
+  expect(plan && plan->appliesTo("app") && plan->appliesTo("svc") &&
+             !plan->appliesTo("unknown") && plan->registrations.size() == 1,
+         "read-only facts project the explicit generator registration");
+  if (plan && plan->registrations.size() == 1) {
+    const auto &registration = plan->registrations.front();
+    const auto &marker = registration.manifest.markers.front();
+    const auto &roots = registration.compileTimeSources;
+    expect(marker.module == "markers" && marker.name == "framework::action" &&
+               marker.producers == std::vector<std::string>{"service"} &&
+               marker.providers == std::vector<std::string>{"client"},
+           "marker and provider roles retain their checked spellings");
+    expect(facts.facts->packageSourceRoots().size() == 1 && roots.size() == 2 &&
+               roots.front().dependencies.size() == 1 &&
+               roots.front().dependencies.front().alias == "gen" &&
+               roots.back().name == "gen",
+           "generator reads only its independent build dependency closure");
+  }
+  const auto reject = [&](std::string_view before, std::string_view after,
+                          std::string_view message) {
+    std::string invalid = source;
+    const auto position = invalid.find(before);
+    invalid.replace(position, before.size(), after);
+    const auto loaded = loadProjectManifest(manifest, invalid);
+    expect(!loaded.succeeded() &&
+               std::ranges::any_of(loaded.diagnostics,
+                                   [&](const auto &diagnostic) {
+                                     return diagnostic.code == "GTI-B1005" &&
+                                            diagnostic.message.find(message) !=
+                                                std::string::npos;
+                                   }),
+           "registration rejects " + std::string(message));
+  };
+  reject("dependency = \"gen\"", "dependency = \"absent\"",
+         "direct [build-dependencies] alias");
+  reject("gen.codegen", "other.codegen", "registered build dependency alias");
+  reject("environment = \"worker\" }", "environment = \"absent\" }",
+         "peer environment preset");
+  reject("provide = [\"client\"]", "provide = [\"service\"]",
+         "cannot require a provider in producer role");
+  reject("producers = [\"service\"]", "producers = [\"absent\"]",
+         "unknown or repeated role");
+  reject("markers:framework::action", "markers::framework::action",
+         "module:qualified_name");
 }
 
 void testDiscoveryParsingAndResolution() {
@@ -4449,6 +4544,7 @@ int main(int argc, char *argv[]) {
   lang::installCrashHandlers("gti_project_tests");
   testDiscoveryParsingAndResolution();
   testProjectEnvironmentSelection();
+  testProjectDeclarationGeneratorRegistration();
   testCompiledLibraryProjectModel();
   testCompiledDependencyProjectModel();
   testMultipleCompiledLibraryProjectModel();
