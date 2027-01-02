@@ -1,0 +1,37 @@
+// A non-borrowing base beside the requested field permits a nested guard read.
+//@ run-pass
+import std.memory;
+import std.ref_cell;
+
+class Basic {
+protected:
+  mut int value = 42;
+public:
+  Basic() = default;
+  int read() { return this.value; }
+};
+
+class Buffer : public Basic {
+public:
+  Buffer() : Basic() {}
+};
+
+struct Panel {
+  mut Buffer buffer{};
+  mut int status = 3;
+  Panel() = default;
+};
+
+struct Host { std::shared_ptr<std::ref_cell<Panel>> panel; };
+
+int read(std::ref_cell<Host>& host) {
+  auto status = host.borrow()->panel->borrow()->status;
+  auto value = host.borrow()->panel->borrow()->buffer.read();
+  return value == 42 && status == 3 ? 0 : 1;
+}
+
+int main() {
+  Host host{.panel = std::make_shared<std::ref_cell<Panel>>(Panel())};
+  std::ref_cell<Host> cell{std::move(host)};
+  return read(cell);
+}

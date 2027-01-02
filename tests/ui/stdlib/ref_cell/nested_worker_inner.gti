@@ -1,0 +1,19 @@
+// An inner guard cannot outlive the temporary guard that supplied its cell.
+//@ execution-profile: concurrent
+import std.memory;
+import std.ref_cell;
+import std.thread;
+
+struct Worker {
+  mut std::unique_ptr<std::thread> thread{};
+  Worker() = default;
+};
+struct Panel { std::shared_ptr<Worker> worker; };
+struct Host { std::shared_ptr<std::ref_cell<Panel>> panel; };
+using HostCell = std::ref_cell<Host>;
+
+void retain_inner(HostCell& host) {
+  auto inner = host.borrow()->panel->borrow();  //~ ERROR GTI-S2045
+  auto copy = inner->worker.clone();
+}
+int main() { return 0; }

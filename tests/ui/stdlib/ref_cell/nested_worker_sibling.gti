@@ -1,0 +1,29 @@
+// A worker beside borrowed text must not mask the text's expired owner.
+//@ execution-profile: concurrent
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.thread;
+import std.vector;
+
+struct State {
+  mut std::unique_ptr<std::thread> thread{};
+  mut std::vector<std::string_view> names{};
+  State() = default;
+};
+using Cell = std::ref_cell<State>;
+
+void put(Cell& cell, std::string_view text) {
+  mut auto guard = cell.borrow_mut();
+  guard->names.push_back(text);
+}
+
+int main() {
+  Cell cell{State()};
+  {
+    std::string owner{"a text long enough to live on the heap"};
+    put(cell, owner.view());
+  }
+  auto view = cell.borrow();  //~ ERROR GTI-S2017
+  return int(view->names.at(std::size_t(0)).size());
+}

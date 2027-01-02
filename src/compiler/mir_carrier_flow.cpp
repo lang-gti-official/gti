@@ -2124,8 +2124,7 @@ bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
           record->cOpaqueHandle || record->unionLayout ||
           record->lifecycleBoundBorrowCarrier ||
           record->mutexGuardBorrowCarrier ||
-          (!record->virtualDispatch.empty() && !exact) ||
-          !record->structuralBases.empty())
+          (!record->virtualDispatch.empty() && !exact))
         return true;
       switch (record->compilerCapability) {
       // A verified invocation pointer is a fieldless code address. Its
@@ -2139,6 +2138,9 @@ bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
       case CompilerCapabilityTypeKind::OptionalStorage:
       case CompilerCapabilityTypeKind::AtomicStorage:
       case CompilerCapabilityTypeKind::MutexStorage:
+      // As in computeHoldsNoBorrow, an unscoped worker owns its task.
+      // Still visit a result handle's type argument and all sibling fields.
+      case CompilerCapabilityTypeKind::ThreadHandle:
       case CompilerCapabilityTypeKind::SharedOwner:
       case CompilerCapabilityTypeKind::UninitializedStorage:
       case CompilerCapabilityTypeKind::NativeCScalar:
@@ -2158,12 +2160,15 @@ bool mayStoreBorrow(const MirProgram &program, const SemanticType &root,
              field.type.arguments.size() != 1 ||
              field.type.arguments.front().kind != SemanticType::Void))
           pending.emplace_back(&field.type, write);
-      for (const auto &base : record->bases) {
-        const auto *parent = program.findClassInstance(base.instance);
-        if (!parent)
-          return true;
-        pending.emplace_back(&parent->type, write);
-      }
+      // Follow both base inventories as in computeHoldsNoBorrow. Include
+      // inherited fields and keep unknown bases conservative.
+      for (const auto *bases : {&record->bases, &record->structuralBases})
+        for (const auto &base : *bases) {
+          const auto *parent = program.findClassInstance(base.instance);
+          if (!parent)
+            return true;
+          pending.emplace_back(&parent->type, write);
+        }
       continue;
     }
     default:

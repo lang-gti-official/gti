@@ -1,0 +1,39 @@
+// Reading owned status through two temporary guards releases both at the semicolon.
+//@ run-pass
+//@ execution-profile: concurrent
+import std.memory;
+import std.ref_cell;
+import std.thread;
+
+struct Status { int value; };
+struct Worker {
+  mut std::unique_ptr<std::thread> thread{};
+  mut std::unique_ptr<std::thread_result<int>> result{};
+
+  Worker() = default;
+  Status status() {
+    Status s{.value = 42};
+    return s;
+  }
+};
+
+struct Panel { std::shared_ptr<Worker> worker; };
+using PanelCell = std::ref_cell<Panel>;
+struct Host { std::shared_ptr<PanelCell> panel; };
+
+int read(std::shared_ptr<std::ref_cell<Host>>& host, std::shared_ptr<PanelCell>& panel) {
+  auto status = host->borrow()->panel->borrow()->worker->status();
+  if (!host->try_borrow_mut()) return 1;
+  if (!panel->try_borrow_mut()) return 2;
+  auto outer = host->borrow();
+  auto inner = outer->panel->borrow();
+  return status.value == 42 && inner->worker->status().value == 42 ? 0 : 3;
+}
+
+int main() {
+  Panel p{.worker = std::make_shared<Worker>()};
+  auto panel = std::make_shared<PanelCell>(std::move(p));
+  Host h{.panel = panel.clone()};
+  auto host = std::make_shared<std::ref_cell<Host>>(std::move(h));
+  return read(host, panel);
+}
