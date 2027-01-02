@@ -4010,14 +4010,19 @@ auto SemanticVisitor::Impl::textWithoutOwner(const Expr *expression) const
        info->type.kind != SemanticType::CString) ||
       !resolved->borrowFields.empty())
     return false;
-  // A function whose text borrows from no input returns static text, or that of
-  // a thread-local variable. Only the lifetime check tells them apart. A
-  // consuming method can return the text that its object held.
+  // A function returns text without an owner if it says so, or if no input can
+  // hold any. That no input is recorded as the origin does not show it: a
+  // written lifetime or a consuming method names none. The text can still be
+  // that of a thread-local variable. Only the lifetime check tells them apart.
   if (resolved->borrowOrigin == BorrowOriginKind::None)
     return nativeConstants() && resolved->declaration != nullptr &&
            !resolved->declaration->hasCLinkage() &&
-           resolved->declaration->receiverMutability() !=
-               ReceiverMutability::Consuming;
+           (staticTextDeclaration(resolved->declaration->returnType(),
+                                  info->type) ||
+            (resolved->receiverMode == CallReceiverMode::None &&
+             std::all_of(resolved->parameterTypes.begin(),
+                         resolved->parameterTypes.end(),
+                         isPassiveScalarValueType)));
   if (resolved->borrowOrigin != BorrowOriginKind::Argument)
     return false;
   const auto suppliers = resolved->borrowArguments.empty()

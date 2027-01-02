@@ -1,0 +1,32 @@
+// An optional takes the text that a function returns, whatever its signature
+// says about the owner.
+//! native
+import std.optional;
+import std.string;
+import std.string_view;
+class Hold<lifetime a> {
+public:
+  std::string_view<a> text;
+  Hold(std::string_view<a> text) : text(text) {}
+};
+std::optional<std::string_view> some(std::string_view text) { return text; }
+std::string_view<a> text_of<lifetime a>(Hold<a>& hold) { return hold.text; }
+std::string_view<a> taken<lifetime a>(Hold<a> hold) { return hold.text; }
+std::string_view numbered(int i) { return i == 0 ? "abc" : "def"; }
+std::string_view<static> said(std::string& owner) {
+  return owner.size() == std::size_t(0) ? "abc" : "def";
+}
+T given<T>(T value) { return value; }
+int main() {
+  mut std::string owner{"abc"};
+  std::string_view kept = some(said(owner)).value();
+  owner.append("d");
+  Hold<_> hold{owner.view()};
+  if (!some(text_of(hold)).has_value() || !some(numbered(1)).has_value()) {
+    return 1;
+  }
+  return int(kept.size() + some(text_of(hold)).value().size() +
+             some(taken(hold)).value().size() +
+             some(given<std::string_view>("abc")).value().size()) -
+         14;
+}
