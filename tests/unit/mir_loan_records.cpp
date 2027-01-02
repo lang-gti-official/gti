@@ -371,7 +371,11 @@ int main() {
     return false;
   };
   const std::string fields = R"(
-struct Two { int first; int second; };
+struct Two {
+  int first;
+  int second;
+  Two(int a, int b) : first(a), second(b) {}
+};
 )";
   failures += refused("another-returned-field", fields + R"(
 int& through(Two& two) {
