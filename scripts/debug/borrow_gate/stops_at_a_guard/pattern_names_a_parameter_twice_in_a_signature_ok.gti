@@ -1,2 +1,0 @@
-class H<R(A, A)> { public: int m = 0; H() {} };
-int main() { H<int(int&<_>, int&<_>)> x{}; return x.m; }

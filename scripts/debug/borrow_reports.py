@@ -78,7 +78,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import region_check
-from debug.rust_borrow_comparison import (ACCEPT, BROKEN, CRASHED, ENFORCING, GTI_BORROW, INCOMPLETE, NOT_JUDGED, OTHER,
+from debug.rust_borrow_comparison import (ACCEPT, BROKEN, CRASHED, GTI_BORROW, INCOMPLETE, NOT_JUDGED, OTHER,
                                           REJECT, NOT_REACHED, RESTRICTED, TAKEN_BACK, UNCHECKED, UNSUPPORTED, Verdict, classify_enforced,
                                           classify_gti, classify_rust, functions_at, invoke, judge_new, marked_lines)
 
@@ -482,7 +482,7 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
         verdict = shadow_verdict(
             entry, status, output, source,
             mir.read_text(encoding="utf-8") if mir.exists() else None, options.strict)
-        if verdict.kind == NOT_REACHED and not options.strict and ENFORCING in options.compiler:
+        if verdict.kind == NOT_REACHED and not options.strict:
             verdict = enforced_verdict(entry, status, output, source, f"{name}.gti") or verdict
     primary = None
     if options.new:
@@ -559,7 +559,7 @@ def run(args: argparse.Namespace) -> int:
     both = undiscriminating(entries, results)
     if new:
         results |= dict.fromkeys(both, WITH_PAIR)
-    findings = judge(entries, results, known, strict, new and ENFORCING in environment)
+    findings = judge(entries, results, known, strict, new)
     if strict:
         for entry in entries:
             measured_entry = measured[entry.name]

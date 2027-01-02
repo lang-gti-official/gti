@@ -1,3 +1,0 @@
-[
- {"programs": "*type_slot.shared_ptr*", "count": 9, "issue": "GTI-S2029", "reason": "`std::shared_ptr` holds no class that borrows, a rule about types. `std::make_shared` always asked for that; now a function that only passes such a pointer on does too, because it destroys it."}
-]

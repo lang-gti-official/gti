@@ -32,9 +32,6 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-# The reports stand beside the earlier checker, which has to be asked for.
-os.environ.setdefault("GTI_NATIVE_BORROW_CHECK", "0")
-
 RECORD = re.compile(
     r"region-check (part )?record: (\w+) (.*) row=(.*)"
     r" constraints=(\w+) errors=(\w+) name=(.*)$"

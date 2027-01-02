@@ -1,5 +1,0 @@
-struct Box<T> { T value; };
-void take(Box<int>& b) {}
-int main() {
-  return 0;
-}

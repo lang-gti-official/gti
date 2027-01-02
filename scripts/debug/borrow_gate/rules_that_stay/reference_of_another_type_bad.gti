@@ -1,3 +1,0 @@
-int main() {
-  int a = 0; bool& r = a; return r ? 1 : 0;
-}

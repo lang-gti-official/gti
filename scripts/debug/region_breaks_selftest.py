@@ -23,11 +23,11 @@ class RegionBreakTest(unittest.TestCase):
                 run.side_effect = result
             else:
                 run.return_value = result
-            verdict, case = schemes.ask("unit", ["region_case"], 1, 1)
+            verdict, case = schemes.ask("unit", ["region_case"], 1)
             self.assertEqual(verdict, expected)
             self.assertIn("region_case" if expected != schemes.MISSED else "", case)
             environment = run.call_args.kwargs["env"]
-            self.assertEqual((environment["GTI_REGION_BREAK"], environment["GTI_NATIVE_BORROW_CHECK"]), ("1", "1"))
+            self.assertEqual(environment["GTI_REGION_BREAK"], "1")
 
     def test_normal_return(self):
         self.ask(subprocess.CompletedProcess([], 0, b"PASS region_case\n", b""), schemes.MISSED)
@@ -45,9 +45,9 @@ class RegionBreakTest(unittest.TestCase):
                 self.ask(subprocess.CompletedProcess([], code, output, b""), schemes.SILENT)
 
     def answers(self, table):
-        """A stand-in for `fails`. The table has the case, the breaks and the mode."""
-        def fails(binary, case, numbers, mode, timeout=180):
-            answer = table.get((case, tuple(numbers), mode), False)
+        """A stand-in for `fails`. The table has the case and the breaks."""
+        def fails(binary, case, numbers, timeout=180):
+            answer = table.get((case, tuple(numbers)), False)
             if answer is None:
                 raise RuntimeError(f"{case}: status 1 without its end line")
             return case if answer else None
@@ -72,63 +72,59 @@ class RegionBreakTest(unittest.TestCase):
             rows = [line.split("\t") for line in results.read_text().splitlines() if not line.startswith("#")]
         return status, output.getvalue(), rows
 
-    CAUGHT_TWO = {("region_b", (2,), 0): True, ("region_b", (2,), 1): True}
+    CAUGHT_TWO = {("region_b", (2,)): True}
 
-    def test_a_break_counts_only_if_both_modes_notice_it(self):
-        both = {("region_a", (1,), 0): True, ("region_a", (1,), 1): True, **self.CAUGHT_TWO}
-        status, output, rows = self.run_main(both)
+    def test_a_break_counts_only_if_a_case_notices_it(self):
+        status, output, rows = self.run_main({("region_a", (1,)): True, **self.CAUGHT_TWO})
         self.assertEqual(status, 0)
-        self.assertIn("2 caught in both modes", output)
-        self.assertEqual(rows, [["1", "0", "caught", "region_a", "one"], ["1", "1", "caught", "region_a", "one"],
-                                ["2", "0", "caught", "region_b", "two"], ["2", "1", "caught", "region_b", "two"]])
-        for mode, other in ((0, 1), (1, 0)):
-            with self.subTest(only=mode):
-                status, output, rows = self.run_main({("region_a", (1,), mode): True, **self.CAUGHT_TWO})
-                self.assertEqual(status, 1)
-                self.assertIn(f"NOT CAUGHT in both modes: mode 0 {'caught (region_a)' if mode == 0 else 'not caught'}", output)
-                self.assertIn(["1", str(other), "not caught", "", "one"], rows)
-                self.assertIn("1 caught in both modes", output)
+        self.assertIn("2 caught", output)
+        self.assertEqual(rows, [["1", "caught", "region_a", "one"], ["2", "caught", "region_b", "two"]])
+        status, output, rows = self.run_main(self.CAUGHT_TWO)
+        self.assertEqual(status, 1)
+        self.assertIn("NOT CAUGHT, but cases reach it", output)
+        self.assertIn(["1", "not caught", "", "one"], rows)
+        self.assertIn(" 1 caught", output)
 
     def test_a_missing_end_line_is_no_answer(self):
-        silent = {("region_a", (1,), 0): None, ("region_a", (1,), 1): None, **self.CAUGHT_TWO}
+        silent = {("region_a", (1,)): None, **self.CAUGHT_TWO}
         # A known reason does not excuse it either.
         for known in ({}, {"one": "a reason"}):
             status, output, rows = self.run_main(silent, known=known)
             self.assertEqual(status, 1)
-            self.assertIn("1 caught in both modes", output)
-            self.assertEqual([row[2] for row in rows if row[0] == "1"], ["no answer", "no answer"])
+            self.assertIn(" 1 caught", output)
+            self.assertEqual([row[1] for row in rows if row[0] == "1"], ["no answer"])
 
     def test_a_pair_needs_both(self):
         pair = [("one", "two", "region_a")]
         known = {"one": "hides", "two": "hides"}
-        together = {("region_a", (1, 2), 0): True, ("region_a", (1, 2), 1): True}
+        together = {("region_a", (1, 2)): True}
         status, output, rows = self.run_main(together, pair, known)
         self.assertEqual(status, 0)
-        self.assertIn("1 caught in both modes, 2 only as a part of a pair", output)
-        self.assertIn(["1+2", "1", "caught", "region_a", "one + two"], rows)
-        self.assertIn(["2", "1", "alone: not caught", "region_a", "two"], rows)
-        for extra, verdict in (({("region_a", (1,), 0): True}, "one alone is enough"),
-                               ({("region_a", (2,), 0): True}, "one alone is enough"),
-                               ({("region_a", (2,), 0): None}, "no answer"),
-                               ({("region_a", (1, 2), 0): None}, "no answer"),
-                               ({("region_a", (1, 2), 0): False}, "not caught")):
+        self.assertIn("1 caught, 2 only as a part of a pair", output)
+        self.assertIn(["1+2", "caught", "region_a", "one + two"], rows)
+        self.assertIn(["2", "alone: not caught", "region_a", "two"], rows)
+        for extra, verdict in (({("region_a", (1,)): True}, "one alone is enough"),
+                               ({("region_a", (2,)): True}, "one alone is enough"),
+                               ({("region_a", (2,)): None}, "no answer"),
+                               ({("region_a", (1, 2)): None}, "no answer"),
+                               ({("region_a", (1, 2)): False}, "not caught")):
             with self.subTest(extra=extra):
                 status, output, rows = self.run_main({**together, **extra}, pair, known)
                 self.assertEqual(status, 1)
-                self.assertIn("0 caught in both modes", output)
-                self.assertIn(["1+2", "0", verdict, "region_a", "one + two"], rows)
+                self.assertIn(" 0 caught", output)
+                self.assertIn(["1+2", verdict, "region_a", "one + two"], rows)
 
     def test_a_reason_excuses_only_what_no_case_notices(self):
         status, output, _ = self.run_main(self.CAUGHT_TWO, known={"one": "a reason"})
         self.assertEqual(status, 0)
         self.assertIn(schemes.NOTHING_YET + "a reason", output)
         self.assertEqual(self.run_main(self.CAUGHT_TWO, known={"one": "a reason"}, options=["--strict"])[0], 1)
-        self.assertEqual(self.run_main({("region_a", (1,), 1): True, **self.CAUGHT_TWO}, known={"one": "a reason"})[0], 1)
+        self.assertEqual(self.run_main({("region_a", (1,)): None, **self.CAUGHT_TWO}, known={"one": "a reason"})[0], 1)
 
     def test_earlier_results_only_change_the_order(self):
         with tempfile.TemporaryDirectory() as directory:
             file = Path(directory) / "last.tsv"
-            file.write_text("# a note\n9\t0\tcaught\tregion_b\tone\n9\t1\tno answer\tregion_a\tone\n"
+            file.write_text("# a note\n9\tcaught\tregion_b\tone\n9\tno answer\tregion_a\tone\n"
                             "9\t1\ttry first\tregion_gone\tone\n")
             first = schemes.earlier([file])
             self.assertEqual(first, {"one": ["region_b", "region_gone"]})
@@ -136,16 +132,16 @@ class RegionBreakTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "no file of results"):
                 schemes.earlier([file])
         cases = ["region_a", "region_b"]
-        table = {("region_b", (1,), 0): True, ("region_b", (1,), 1): True}
+        table = {("region_b", (1,)): True}
         with self.answers(table) as asked:
-            self.assertEqual(schemes.ask_break("unit", cases, 1, first["one"]), [("caught", "region_b")] * 2)
-            self.assertEqual(asked.call_count, 2)
+            self.assertEqual(schemes.ask_break("unit", cases, 1, first["one"]), ("caught", "region_b"))
+            self.assertEqual(asked.call_count, 1)
         # What they name no longer fails, so every other case is asked.
-        with self.answers({("region_a", (1,), 0): True, ("region_a", (1,), 1): True}):
-            self.assertEqual(schemes.ask_break("unit", cases, 1, first["one"]), [("caught", "region_a")] * 2)
+        with self.answers({("region_a", (1,)): True}):
+            self.assertEqual(schemes.ask_break("unit", cases, 1, first["one"]), ("caught", "region_a"))
         with self.answers({}) as asked:
-            self.assertEqual(schemes.ask_break("unit", cases, 1, first["one"]), [("not caught", "")] * 2)
-            self.assertEqual(asked.call_count, 4)
+            self.assertEqual(schemes.ask_break("unit", cases, 1, first["one"]), ("not caught", ""))
+            self.assertEqual(asked.call_count, 2)
 
     def test_a_program_is_found_in_the_part_that_has_it_now(self):
         name = sorted(file.stem for file in (schemes.ROOT / "tests/region_programs/refuse").glob("*.gti"))[-1]
@@ -153,19 +149,18 @@ class RegionBreakTest(unittest.TestCase):
         self.assertIn(case, checker.CASE.findall((schemes.ROOT / "tests/unit/region_programs.cpp").read_text()))
         result = subprocess.CompletedProcess([], 1, f"FAIL {case}\n".encode(), f"refuse {name}\n".encode())
         with mock.patch.object(subprocess, "run", return_value=result):
-            self.assertEqual(schemes.ask("unit", [case], 1, 0), (schemes.CAUGHT, f"refuse/{name}"))
+            self.assertEqual(schemes.ask("unit", [case], 1), (schemes.CAUGHT, f"refuse/{name}"))
         self.assertIsNone(schemes.case_of("refuse/no_such_program"))
         self.assertEqual(schemes.case_of("region_case"), "region_case")
         with tempfile.TemporaryDirectory() as directory:
             file = Path(directory) / "last.tsv"
-            file.write_text(f"9\t0\tcaught\trefuse/{name}\tone\n9\t1\tcaught\trefuse/no_such_program\tone\n")
+            file.write_text(f"9\tcaught\trefuse/{name}\tone\n9\tcaught\trefuse/no_such_program\tone\n")
             self.assertEqual(schemes.earlier([file]), {"one": [case]})
 
     def test_a_tree_that_changes_proves_nothing(self):
         for answer in (True, None):
-            for mode in (0, 1):
-                with self.subTest(answer=answer, mode=mode), self.assertRaisesRegex(SystemExit, "region_a"):
-                    self.run_main({("region_a", (), mode): answer, **self.CAUGHT_TWO})
+            with self.subTest(answer=answer), self.assertRaisesRegex(SystemExit, "region_a"):
+                self.run_main({("region_a", ()): answer, **self.CAUGHT_TWO})
         # It changes after the first round.
         with mock.patch.object(schemes, "quickest_first", side_effect=[["region_a", "region_b"], SystemExit("changed")]), \
                 self.assertRaisesRegex(SystemExit, "changed"):
@@ -183,13 +178,13 @@ class RegionBreakTest(unittest.TestCase):
 
     def test_a_break_without_a_test_is_not_an_undetected_one(self):
         result = subprocess.CompletedProcess([], 0, b"PASS region_case\n", b"note\ngti-region-break 1\n")
-        missed, caught = [(schemes.MISSED, "")] * 2, [(schemes.CAUGHT, "region_case")] * 2
+        missed, caught = (schemes.MISSED, ""), (schemes.CAUGHT, "region_case")
         with mock.patch.object(schemes, "reached", set()), mock.patch.object(subprocess, "run", return_value=result):
-            self.assertRegex(schemes.result_of(1, missed), "NO TEST RUNS IT")
+            self.assertRegex(schemes.result_of(1, *missed), "NO TEST RUNS IT")
             schemes.quickest_first("unit", ["region_case"], 1)
-            self.assertRegex(schemes.result_of(1, missed), "^NOT CAUGHT")
-            self.assertRegex(schemes.result_of(2, missed), "NO TEST RUNS IT")
-            self.assertEqual(schemes.result_of(2, caught), "region_case")
+            self.assertRegex(schemes.result_of(1, *missed), "^NOT CAUGHT")
+            self.assertRegex(schemes.result_of(2, *missed), "NO TEST RUNS IT")
+            self.assertEqual(schemes.result_of(2, *caught), "region_case")
 
     def test_a_break_is_only_in_its_own_run(self):
         for module in (checker, schemes):
