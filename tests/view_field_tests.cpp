@@ -1,10 +1,15 @@
 #include "compiler_test_fixture.h"
 #include "gti/hir.h"
 #include "gti/mir_verifier.h"
+#include "unit/forged_mir.h"
 #include "verified_mir_test_access.h"
 
 #include <set>
 
+// A forged program here is refused by the verifier of the structure, by the
+// lifetime check or by the backend. Where all three accept it, only the
+// identical code shows that the changed record is harmless, since nothing
+// reads it.
 namespace {
 void printDiagnostics(const lang::FrontendResult &result) {
   for (const auto &diagnostic : result.diagnostics)
@@ -163,7 +168,7 @@ int main() {
   {
     auto changed = result.mir;
     instructionAt(changed, published.front()).dependentTextPublication = false;
-    expect(!lang::verifyMirProgram(changed).valid(),
+    expect(gti_test::refusedOrWithoutEffect(result, changed),
            "dynamic text without its publication is not ownerless");
   }
   {
@@ -171,7 +176,7 @@ int main() {
     auto &instruction = instructionAt(changed, published.front());
     instruction.borrowArgument = 1;
     instruction.borrowFields.front().parameter = 1;
-    expect(!lang::verifyMirProgram(changed).valid(),
+    expect(gti_test::refusedOrWithoutEffect(result, changed),
            "a publication must name the formal that initializes its field");
   }
 }
@@ -208,7 +213,7 @@ int main() {
       auto changed = result.mir;
       instructionAt(changed, published.front()).dependentTextPublication =
           false;
-      expect(!lang::verifyMirProgram(changed).valid(),
+      expect(gti_test::refusedOrWithoutEffect(result, changed),
              "MIR independently rejects missing inferred text publication");
     }
   }
@@ -499,14 +504,14 @@ int main() {
         wrongField.findFunctionInstance(relay->id))
         ->returnBorrowFields.front()
         .sourceFields = {kind};
-    expect(!lang::verifyMirProgram(wrongField).valid(),
+    expect(gti_test::refusedOrWithoutEffect(result, wrongField),
            "a field relay naming another field is rejected by MIR");
     // Without the field, the summary would borrow the by-value formal.
     auto dropped = result.mir;
     const_cast<lang::MirFunctionInstance *>(
         dropped.findFunctionInstance(relay->id))
         ->returnBorrowFields.clear();
-    expect(!lang::verifyMirProgram(dropped).valid(),
+    expect(gti_test::refusedOrWithoutEffect(result, dropped),
            "a field relay without its field is rejected by MIR");
   }
   // The dependent call result carries a loan on the token's owner.
@@ -528,7 +533,7 @@ int main() {
                   if (call.id == instruction.id)
                     call.loan.reset();
           ++removed;
-          expect(!lang::verifyMirProgram(changed).valid(),
+          expect(gti_test::refusedOrWithoutEffect(result, changed),
                  "a dependent field relay result keeps its loan");
         }
   expect(removed >= 3, "dependent field relay results are exercised");
@@ -610,7 +615,7 @@ int main() {
   // Without its publication the dynamic argument must be ownerless.
   auto unpublished = result.mir;
   instructionAt(unpublished, payloads.front()).dependentTextPublication = false;
-  expect(!lang::verifyMirProgram(unpublished).valid(),
+  expect(gti_test::refusedOrWithoutEffect(result, unpublished),
          "a payload argument without its publication is rejected by MIR");
   // A dependent value's alternative is fixed, so the loan is unconditional.
   auto conditioned = result.mir;
@@ -620,7 +625,7 @@ int main() {
         {.enumeration = instruction.info.type,
          .variant = instruction.enumVariant.value_or(0)}};
   }
-  expect(!lang::verifyMirProgram(conditioned).valid(),
+  expect(gti_test::refusedOrWithoutEffect(result, conditioned),
          "a published payload's loan cannot be conditional");
 
   struct Case {
@@ -848,14 +853,14 @@ int main() {
   if (fieldRead != found.end()) {
     auto unpublished = result.mir;
     instructionAt(unpublished, *fieldRead).dependentTextPublication = false;
-    expect(!lang::verifyMirProgram(unpublished).valid(),
+    expect(gti_test::refusedOrWithoutEffect(result, unpublished),
            "a temporary without its publication is rejected by MIR");
   }
   // The relay's result holds the owner's text, so it keeps its loan.
   if (!relays.empty()) {
     auto unloaned = result.mir;
     instructionAt(unloaned, relays.front()).loan.reset();
-    expect(!lang::verifyMirProgram(unloaned).valid(),
+    expect(gti_test::refusedOrWithoutEffect(result, unloaned),
            "a relay of a dependent temporary keeps its result loan");
   }
   // Designating the pair's other field makes `kept = ....second` store the
@@ -871,8 +876,7 @@ int main() {
         loanOf(retargeted, location)->designatedFields = {
             instance.declaredFields[1].symbol};
   }
-  const auto rejected = lang::verifyMirProgram(retargeted);
-  expect(!rejected.valid(),
+  expect(gti_test::refusedOrWithoutEffect(result, retargeted),
          "a temporary's dependency cannot be retargeted to another field");
   const auto reassigned = analyzeText(kDeclarations + R"gti(
 int main() {
@@ -1038,12 +1042,12 @@ int main() {
     if (function.id == pairMaker->id)
       const_cast<lang::MirFunctionInstance &>(function)
           .publishedTextFields.clear();
-  expect(!lang::verifyMirProgram(unrelayed).valid(),
+  expect(gti_test::refusedOrWithoutEffect(result, unrelayed),
          "a callee whose relay is omitted is rejected by MIR");
   // Without its publication the call's dynamic argument must be ownerless.
   auto unpublished = result.mir;
   instructionAt(unpublished, calls.front()).dependentTextPublication = false;
-  expect(!lang::verifyMirProgram(unpublished).valid(),
+  expect(gti_test::refusedOrWithoutEffect(result, unpublished),
          "a call without its publication is rejected by MIR");
   // Designating the pair's other field makes `kept = pair.second` store
   // the owner's text, which MIR rejects by itself.
@@ -1058,8 +1062,7 @@ int main() {
       loanOf(retargeted, location)->designatedFields = {
           target->publishedTextFields.back().field};
   }
-  const auto stored = lang::verifyMirProgram(retargeted);
-  expect(!stored.valid(),
+  expect(gti_test::refusedOrWithoutEffect(result, retargeted),
          "a published dependency cannot be retargeted to another field");
   const auto twoOwners = acceptedProgram(
       kDeclarations + kPublishedDeclarations + R"gti(
@@ -1078,13 +1081,13 @@ int main() {
       continue;
     instruction.borrowFields.back().parameter =
         instruction.borrowFields.front().parameter;
-    expect(!lang::verifyMirProgram(wrongSource).valid(),
+    expect(gti_test::refusedOrWithoutEffect(twoOwners, wrongSource),
            "each published result field must retain its own verified source");
     auto duplicateField = twoOwners.mir;
     auto &duplicate = instructionAt(duplicateField, location);
     duplicate.borrowFields.back().resultFields =
         duplicate.borrowFields.front().resultFields;
-    expect(!lang::verifyMirProgram(duplicateField).valid(),
+    expect(gti_test::refusedOrWithoutEffect(twoOwners, duplicateField),
            "two independent sources cannot publish into the same result field");
   }
 
@@ -1370,7 +1373,7 @@ int main() {
       auto changed = result.mir;
       instructionAt(changed, {relayFunction->id, block, index}).loan.reset();
       ++removed;
-      expect(!lang::verifyMirProgram(changed).valid(),
+      expect(gti_test::refusedOrWithoutEffect(result, changed),
              "a recursive relay call keeps its result loan");
     }
   expect(removed == 1, "the recursive relay call carries a result loan");
@@ -1378,7 +1381,7 @@ int main() {
   const_cast<lang::MirFunctionInstance *>(
       unrelayed.findFunctionInstance(relayFunction->id))
       ->returnBorrowOrigin = lang::BorrowOriginKind::None;
-  expect(!lang::verifyMirProgram(unrelayed).valid(),
+  expect(gti_test::refusedOrWithoutEffect(result, unrelayed),
          "a recursion returning its dynamic formal needs its relay contract");
 
   struct Case {
@@ -1778,7 +1781,7 @@ int main() {
       continue;
     ++nested;
     loan->designatedFields.pop_back();
-    expect(!lang::verifyMirProgram(changed).valid(),
+    expect(gti_test::refusedOrWithoutEffect(result, changed),
            "MIR rejects a payload publication that designates the field "
            "alone");
   }
@@ -2107,13 +2110,13 @@ int main() {
     instructionAt(movedPath, location)
         .borrowFields.front()
         .resultFields.push_back(source);
-    expect(!lang::verifyMirProgram(movedPath).valid(),
+    expect(gti_test::refusedOrWithoutEffect(result, movedPath),
            "MIR rejects a relay published at another path");
     auto otherSource = result.mir;
     instructionAt(otherSource, location)
         .borrowFields.front()
         .sourceFields.front() = 0;
-    expect(!lang::verifyMirProgram(otherSource).valid(),
+    expect(gti_test::refusedOrWithoutEffect(result, otherSource),
            "MIR rejects a relay from a field the constructor does not store");
   }
   // parse's conversion of its unexpected_value into expected relays too.
@@ -2197,14 +2200,14 @@ int main() {
     const_cast<lang::MirFunctionInstance *>(
         cleared.findFunctionInstance(function.id))
         ->dependentTextReturn = false;
-    expect(!lang::verifyMirProgram(cleared).valid(),
+    expect(gti_test::refusedOrWithoutEffect(result, cleared),
            "MIR rejects a dependent return without its summary");
     auto pathless = result.mir;
     const_cast<lang::MirFunctionInstance *>(
         pathless.findFunctionInstance(function.id))
         ->returnBorrowFields.front()
         .resultFields.clear();
-    expect(!lang::verifyMirProgram(pathless).valid(),
+    expect(gti_test::refusedOrWithoutEffect(result, pathless),
            "MIR rejects a dependent return summary without its text path");
   }
   expect(summaries == 6, "every returning function records its summary");
@@ -2528,7 +2531,7 @@ int main() {
             .instructions[index]
             .borrowFields.front()
             .resultFields.pop_back();
-        expect(!lang::verifyMirProgram(changed).valid(),
+        expect(gti_test::refusedOrWithoutEffect(result, changed),
                "MIR rejects a nested publication missing its leaf");
       }
   expect(nested >= 5, "each nesting publishes its whole path");

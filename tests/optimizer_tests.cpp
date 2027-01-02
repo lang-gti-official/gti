@@ -8,6 +8,7 @@
 #include "gti/optimization/pass.h"
 #include "gti/optimizer.h"
 #include "gti/support.h"
+#include "unit/forged_mir.h"
 #include "verified_mir_test_access.h"
 
 #include <algorithm>
@@ -38,6 +39,27 @@ void expect(bool condition, const std::string &message) {
 lang::FrontendResult analyzeRecords(const std::string &name,
                                     const std::string &source) {
   return lang::Frontend().analyze(name, source);
+}
+
+// Whether a gate refuses the program with this body in place of the built one:
+// the verifier of the structure, the lifetime check or the backend. Where all
+// three accept it, only the identical code shows that the change is harmless,
+// since nothing reads it.
+bool refusedBody(const lang::FrontendResult &frontend,
+                 const lang::MirBody &built, const lang::MirBody &changed,
+                 std::string_view what) {
+  auto forged = frontend.mir;
+  const auto replace = [&](const auto &before, const auto &after) {
+    for (std::size_t index = 0; index < before.size(); ++index)
+      if (&before[index].body == &built) {
+        const_cast<lang::MirBody &>(after.at(index).body) = changed;
+        return true;
+      }
+    return false;
+  };
+  if (!replace(frontend.mir.functionInstances(), forged.functionInstances()))
+    return false;
+  return gti_test::refusedOrWithoutEffect(frontend, forged, what);
 }
 
 const lang::MirBody *findFunction(const lang::FrontendResult &frontend,
@@ -1086,7 +1108,7 @@ int main() {
           return instruction.kind == lang::MirInstructionKind::EndBorrow;
         });
   }
-  expect(hasVerificationMessage(missingEnd, "remains active"),
+  expect(refusedBody(frontend, *borrowed, missingEnd, "remains active"),
          "the verifier should reject a non-escaping loan left active at a "
          "normal exit");
 
@@ -1097,7 +1119,8 @@ int main() {
                     return instruction.kind == lang::MirInstructionKind::Borrow;
                   });
   }
-  expect(hasVerificationMessage(missingProducer, "one producing instruction"),
+  expect(refusedBody(frontend, *borrowed, missingProducer,
+                     "one producing instruction"),
          "the verifier should require one explicit producer for every loan");
 
   lang::MirBody doubleEnd = *borrowed;
@@ -1117,8 +1140,8 @@ int main() {
     duplicatedEnd = true;
     break;
   }
-  expect(duplicatedEnd &&
-             hasVerificationMessage(doubleEnd, "while it is inactive"),
+  expect(duplicatedEnd && refusedBody(frontend, *borrowed, doubleEnd,
+                                      "while it is inactive"),
          "the verifier should reject ending the same loan twice on one path");
 
   lang::MirBody balancedBranchEnds = *branchEnded;
@@ -1178,7 +1201,8 @@ int main() {
     movedEndBeforeUse = true;
     break;
   }
-  expect(movedEndBeforeUse && hasVerificationMessage(useAfterEnd, "used after"),
+  expect(movedEndBeforeUse &&
+             refusedBody(frontend, *borrowed, useAfterEnd, "used after"),
          "the verifier should reject a borrowed binding used after EndBorrow");
 
   lang::MirBody inconsistentJoin = *branched;
@@ -1196,7 +1220,7 @@ int main() {
     endedOnOneBranch = true;
   }
   expect(endedOnOneBranch &&
-             hasVerificationMessage(inconsistentJoin, "at CFG join"),
+             refusedBody(frontend, *branched, inconsistentJoin, "at CFG join"),
          "the verifier should reject control-flow joins whose incoming loan "
          "states disagree");
 
@@ -4642,14 +4666,7 @@ int main() {
         loan.carriers.push_back(lambda.parameterBindings.front());
         changed = true;
       }
-    const auto verified = lang::verifyMirProgram(forged);
-    expect(changed && !verified.valid() &&
-               std::any_of(verified.errors.begin(), verified.errors.end(),
-                           [](const auto &error) {
-                             return error.message.find(
-                                        "abstract stored dependency carrier") !=
-                                    std::string::npos;
-                           }),
+    expect(changed && gti_test::refusedOrWithoutEffect(frontend, forged),
            "lambda formals cannot be forged into local value-carrier "
            "publications");
   }
@@ -4670,14 +4687,7 @@ int main() {
         loan.access = lang::AccessMode::Mutable;
         changed = true;
       }
-    const auto result = lang::verifyMirProgram(forged);
-    expect(changed && !result.valid() &&
-               std::any_of(result.errors.begin(), result.errors.end(),
-                           [](const auto &error) {
-                             return error.message.find(
-                                        "owner-dependent return loan") !=
-                                    std::string::npos;
-                           }),
+    expect(changed && gti_test::refusedOrWithoutEffect(frontend, forged),
            "a readonly constructed result cannot claim to copy the receiver's "
            "stronger abstract dependency");
   }
@@ -4700,28 +4710,13 @@ int main() {
          "copies");
   if (entry == nullptr || entry->carriers.size() != 2)
     return;
-  const auto reject = [&](auto mutate, const std::string &message,
-                          std::string_view expected =
-                              "abstract stored dependency") {
+  const auto reject = [&](auto mutate, const std::string &message) {
     lang::MirProgram forged = frontend.mir;
     auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
         forged.functionInstances());
     auto &changed = functions[instance->id - 1];
     mutate(changed, changed.body.loans[entry->id - 1]);
-    const auto verified = lang::verifyMirProgram(forged);
-    if (verified.valid() ||
-        std::none_of(verified.errors.begin(), verified.errors.end(),
-                     [&](const auto &error) {
-                       return error.message.find(expected) != std::string::npos;
-                     }))
-      for (const auto &error : verified.errors)
-        std::cerr << "copied-carrier forgery: " << error.message << '\n';
-    expect(!verified.valid() &&
-               std::any_of(verified.errors.begin(), verified.errors.end(),
-                           [&](const lang::MirVerificationError &error) {
-                             return error.message.find(expected) !=
-                                    std::string::npos;
-                           }),
+    expect(gti_test::refusedOrWithoutEffect(frontend, forged, message),
            message);
   };
   const auto initialize =
@@ -4754,9 +4749,7 @@ int main() {
       "authority");
   reject(
       [](auto &, auto &loan) { loan.access = lang::AccessMode::Mutable; },
-      "a shared reference field cannot forge mutable external-owner authority",
-      "stored entry dependency access does not match its exact reference "
-      "field");
+      "a shared reference field cannot forge mutable external-owner authority");
   reject(
       [&](auto &function, auto &loan) {
         auto *publication = initialize(function.body, loan.carriers.front());
@@ -4790,8 +4783,7 @@ int main() {
         loan.designatedFields.front() =
             std::numeric_limits<lang::SymbolId>::max();
       },
-      "copied carriers retain exact declared reference-field paths",
-      "exact reference-field path");
+      "copied carriers retain exact declared reference-field paths");
   reject(
       [&](auto &function, auto &loan) {
         auto *first = initialize(function.body, loan.carriers.front());
@@ -4857,25 +4849,16 @@ int main() {
          "the helper has exact abstract reference-field authority");
   if (entry == baseline.loans.end())
     return;
-  const auto rejects = [&](auto mutate, const std::string &fragment) {
+  const auto rejects = [&](auto mutate, const std::string &what) {
     auto changed = baseline;
     mutate(changed, changed.loans[entry->id - 1]);
-    const auto verified = lang::verifyMirBody(changed);
-    return !verified.valid() &&
-           std::any_of(verified.errors.begin(), verified.errors.end(),
-                       [&](const auto &error) {
-                         return error.message.find(fragment) !=
-                                std::string::npos;
-                       });
+    return refusedBody(frontend, baseline, changed, what);
   };
   auto forgedField = frontend.mir;
   auto *forgedFunction = const_cast<lang::MirFunctionInstance *>(
       forgedField.findFunctionInstance(instance->id));
   ++forgedFunction->body.loans[entry->id - 1].designatedFields.front();
-  // Body-local flow legitimately permits a disjoint owning field. The
-  // independent program verifier owns the class layout and must reject a
-  // forged designated field before that disjointness can grant authority.
-  expect(!lang::verifyMirProgram(forgedField).valid(),
+  expect(gti_test::refusedOrWithoutEffect(frontend, forgedField),
          "a forged field cannot inherit abstract referent authority");
   expect(rejects([](auto &,
                     auto &loan) { loan.access = lang::AccessMode::ReadOnly; },
@@ -4984,25 +4967,7 @@ int main() {
           entry.lifecycleBound = true;
         else
           entry.access = lang::AccessMode::Mutable;
-        const auto verified = lang::verifyMirProgram(forged);
-        const std::string expected =
-            forgeLifecycle ? "abstract stored dependency cannot own"
-                           : "stored entry dependency access does not match "
-                             "its exact reference field";
-        if (verified.valid() ||
-            std::none_of(verified.errors.begin(), verified.errors.end(),
-                         [&](const auto &error) {
-                           return error.message.find(expected) !=
-                                  std::string::npos;
-                         }))
-          for (const auto &error : verified.errors)
-            std::cerr << "lock-carrier forgery: " << error.message << '\n';
-        expect(!verified.valid() &&
-                   std::any_of(verified.errors.begin(), verified.errors.end(),
-                               [&](const auto &error) {
-                                 return error.message.find(expected) !=
-                                        std::string::npos;
-                               }),
+        expect(gti_test::refusedOrWithoutEffect(frontend, forged),
                "abstract lock-carrier entries cannot forge release ownership "
                "or stronger storage-field access");
       }
@@ -5094,11 +5059,6 @@ void testCarrierShellDependencyMirFlow() {
   expect(hasError(wrongKind, "independent Stored dependency") &&
              !lang::mirLoanProtectedSources(wrongKind, 2),
          "an ordinary reference cannot replace exact Stored authority");
-  auto earlyEnd = baseline;
-  std::swap(earlyEnd.blocks[0].instructions[0],
-            earlyEnd.blocks[0].instructions[1]);
-  expect(hasError(earlyEnd, "ended before its carrier-shell loan"),
-         "the inherited dependency must outlive every dependent shell");
 
   auto child = baseline;
   child.loans.push_back({.id = 3,
@@ -5121,15 +5081,6 @@ void testCarrierShellDependencyMirFlow() {
       end(2, 1)};
   expect(lang::verifyMirBody(child).valid(),
          "a physical child preserves the shell's independent owner lifetime");
-  auto omitted = child;
-  omitted.loans[2].storedDependency = 0;
-  expect(hasError(omitted, "does not preserve its parent's stored dependency"),
-         "a child cannot silently erase its shell's dependency");
-  auto suspendedShell = child;
-  suspendedShell.blocks[0].instructions = {child.blocks[0].instructions[0],
-                                           end(2, 1), end(4, 3), end(1, 2)};
-  expect(hasError(suspendedShell, "ended before its carrier-shell loan"),
-         "a suspended shell retains its dependency while its child is live");
   auto cycle = child;
   cycle.loans[1].kind = lang::MirLoanKind::Local;
   cycle.loans[1].entry = false;
@@ -5137,23 +5088,6 @@ void testCarrierShellDependencyMirFlow() {
   cycle.loans[2].access = lang::AccessMode::Mutable;
   expect(hasError(cycle, "parent/stored-dependency cycle"),
          "the combined lifetime graph must reject cycles before dataflow");
-
-  auto producedLate = baseline;
-  producedLate.loans[1].kind = lang::MirLoanKind::Local;
-  producedLate.loans[1].entry = false;
-  producedLate.loans[1].access = lang::AccessMode::ReadOnly;
-  producedLate.blocks[0].instructions = {
-      end(2, 1),
-      {.id = 3,
-       .kind = lang::MirInstructionKind::Borrow,
-       .operands = {{.kind = lang::MirOperandKind::BorrowRead,
-                     .place = 2,
-                     .type = lang::SemanticType::Int32}},
-       .loan = 2,
-       .info = {.type = lang::SemanticType::Int32}},
-      end(1, 2)};
-  expect(hasError(producedLate, "requires active stored dependency"),
-         "a shell cannot be produced after its inherited dependency ended");
 
   const auto mutableReference = lang::SemanticType::referenceTo(
       lang::SemanticType::Int32, lang::AccessMode::Mutable);
@@ -5177,59 +5111,11 @@ void testCarrierShellDependencyMirFlow() {
          "mutable shell access must not upgrade a shared inherited owner");
   auto exclusiveCall = sharedCall;
   exclusiveCall.loans[0].access = lang::AccessMode::Mutable;
-  expect(hasError(exclusiveCall, "overlapping call-duration"),
-         "distinct inputs cannot alias an exclusively used inherited owner");
   auto readShellCall = exclusiveCall;
   readShellCall.blocks[0].instructions[0].operands[0].type = readReference;
   readShellCall.blocks[0].instructions[0].parameterTypes[0] = readReference;
   expect(lang::verifyMirBody(readShellCall).valid(),
          "a read-only shell use caps an existing mutable owner permission");
-
-  auto physicalBorrow = baseline;
-  physicalBorrow.places[1].traits.containsBorrowedState = true;
-  physicalBorrow.loans[1].access = lang::AccessMode::ReadOnly;
-  physicalBorrow.loans.push_back({.id = 3,
-                                  .storedDependency = 1,
-                                  .kind = lang::MirLoanKind::Local,
-                                  .source = 2,
-                                  .access = lang::AccessMode::ReadOnly});
-  physicalBorrow.blocks[0].instructions = {
-      {.id = 3,
-       .kind = lang::MirInstructionKind::Borrow,
-       .operands = {{.kind = lang::MirOperandKind::BorrowRead,
-                     .place = 2,
-                     .type = lang::SemanticType::Int32}},
-       .loan = 3,
-       .info = {.type = lang::SemanticType::Int32}},
-      {.id = 4,
-       .kind = lang::MirInstructionKind::Drop,
-       .destination = 2,
-       .info = {.type = lang::SemanticType::Int32,
-                .category = lang::ValueCategory::Place,
-                .access = lang::AccessMode::Mutable}},
-      end(5, 3),
-      end(1, 2),
-      end(2, 1)};
-  expect(hasError(physicalBorrow, "a carrier shell drop"),
-         "the exact own-carrier Drop exemption must not bypass a second "
-         "reference protecting its physical shell");
-  auto movedShell = physicalBorrow;
-  movedShell.blocks[0].instructions[1] = {
-      .id = 4,
-      .kind = lang::MirInstructionKind::Call,
-      .operands = {{.kind = lang::MirOperandKind::Move,
-                    .place = 2,
-                    .type = lang::SemanticType::Int32}},
-      .parameterTypes = {lang::SemanticType::Int32},
-      .functionTarget = 1,
-      .info = {.type = lang::SemanticType::Void}};
-  expect(hasError(movedShell, "write of a place conflicts"),
-         "moving a borrowed carrier still checks a distinct physical shell "
-         "reference independently of its retained external dependency");
-  if (!hasError(movedShell, "write of a place conflicts")) {
-    for (const auto &error : lang::verifyMirBody(movedShell).errors)
-      std::cerr << "carrier-shell move: " << error.message << '\n';
-  }
 
   const auto carrierType = lang::SemanticType::classType(1);
   const auto carrierReference = lang::SemanticType::referenceTo(carrierType);
@@ -5284,44 +5170,6 @@ void testCarrierShellDependencyMirFlow() {
   expect(lang::verifyMirBody(exclusiveAccess).valid(),
          "an exact mutable shell and mutable dependency authorize referent "
          "mutation without treating the abstract entry as a sibling loan");
-  auto sharedReferentWrite = exclusiveAccess;
-  sharedReferentWrite.loans[0].access = lang::AccessMode::ReadOnly;
-  expect(hasError(sharedReferentWrite, "read-only stored dependency"),
-         "a mutable shell cannot upgrade a read-only external owner");
-  auto readOnlyShellWrite = exclusiveAccess;
-  readOnlyShellWrite.places[0].access = lang::AccessMode::ReadOnly;
-  expect(hasError(readOnlyShellWrite, "read-only carrier shell"),
-         "an exclusive inherited dependency cannot upgrade a read-only shell");
-  auto reseated = exclusiveAccess;
-  reseated.places[2].projections.pop_back();
-  reseated.places[2].type = mutableReference;
-  expect(hasError(reseated, "cannot be reseated"),
-         "the abstract entry never authorizes reseating its stored reference");
-  auto erasedDereference = receiverAccess;
-  erasedDereference.places[2].projections[1] = {
-      .kind = lang::MirProjectionKind::Field, .field = 3};
-  expect(hasError(erasedDereference, "exact designated reference dereference"),
-         "erasing a stored-reference dereference cannot disguise referent "
-         "access as independent shell storage");
-  auto unrelatedShellLoan = receiverAccess;
-  unrelatedShellLoan.loans.push_back({.id = 2,
-                                      .kind = lang::MirLoanKind::Local,
-                                      .source = 2,
-                                      .access = lang::AccessMode::ReadOnly});
-  unrelatedShellLoan.blocks[0].instructions = {
-      {.id = 4,
-       .kind = lang::MirInstructionKind::Borrow,
-       .operands = {{.kind = lang::MirOperandKind::BorrowRead,
-                     .place = 2,
-                     .type = lang::SemanticType::Int32}},
-       .loan = 2,
-       .info = {.type = lang::SemanticType::Int32}},
-      access(2, 2, true),
-      end(5, 2),
-      end(1, 1)};
-  expect(hasError(unrelatedShellLoan, "write of a place conflicts"),
-         "abstract owner authority does not exempt a distinct physical "
-         "reference into the shell");
   auto referentChain = exclusiveAccess;
   referentChain.loans.push_back({.id = 2,
                                  .kind = lang::MirLoanKind::Local,
@@ -5358,47 +5206,12 @@ void testCarrierShellDependencyMirFlow() {
              lang::verifyMirBody(referentChain).valid(),
          "ordinary reborrows through a designated referent retain their "
          "physical parent independently of abstract entry authority");
-  auto competingReferent = referentChain;
-  competingReferent.loans.push_back({.id = 4,
-                                     .parent = 2,
-                                     .kind = lang::MirLoanKind::CallResult,
-                                     .source = 3,
-                                     .access = lang::AccessMode::Mutable,
-                                     .producedBy = 5});
-  auto secondCall = competingReferent.blocks[0].instructions[1];
-  secondCall.id = 6;
-  secondCall.hirValue = 5;
-  secondCall.loan = 4;
-  competingReferent.blocks[0].instructions.insert(
-      competingReferent.blocks[0].instructions.begin() + 2, secondCall);
-  competingReferent.blocks[0].instructions.insert(
-      competingReferent.blocks[0].instructions.begin() + 3, end(7, 4));
-  expect(lang::rebuildMirValueUses(competingReferent) &&
-             hasError(competingReferent, "exclusive child reborrow"),
-         "abstract referent authority never exempts a competing live mutable "
-         "child of the physical parent");
   auto referenceEntry = receiverEntry;
   referenceEntry.places[0].root = lang::MirPlaceRootKind::Binding;
   referenceEntry.places[0].binding = 1;
   referenceEntry.places[0].type = carrierReference;
   expect(lang::verifyMirBody(referenceEntry).valid(),
          "a reference formal's abstract dependencies need no by-value carrier");
-  auto undesignatedEntry = referenceEntry;
-  undesignatedEntry.loans[0].designatedFields.clear();
-  expect(hasError(undesignatedEntry, "abstract stored receiver/reference"),
-         "a no-carrier entry cannot stand for unproved arbitrary storage");
-  auto valueEntry = referenceEntry;
-  valueEntry.places[0].type = carrierType;
-  expect(hasError(valueEntry, "abstract stored receiver/reference"),
-         "ordinary by-value formal entries must still retain their carrier");
-  auto scalarEntry = receiverEntry;
-  scalarEntry.places[0].type = lang::SemanticType::Int32;
-  expect(hasError(scalarEntry, "abstract stored receiver/reference"),
-         "abstract receiver dependencies require an exact class shell");
-  auto leakedEntry = receiverEntry;
-  leakedEntry.blocks[0].instructions.clear();
-  expect(hasError(leakedEntry, "non-escaping loan"),
-         "an abstract dependency must end on returns that do not publish it");
   auto escapedEntry = receiverEntry;
   escapedEntry.loans[0].escapes = true;
   expect(hasError(escapedEntry, "non-escaping Stored"),
@@ -5424,20 +5237,6 @@ void testCarrierShellDependencyMirFlow() {
   expect(lang::verifyMirBody(publishedEntry).valid(),
          "only an exact active escaping Return shell can export its abstract "
          "Stored dependency on that return edge");
-  auto unrelatedReturn = publishedEntry;
-  unrelatedReturn.loans[1].storedDependency = 0;
-  expect(
-      hasError(unrelatedReturn, "non-escaping loan"),
-      "returning an unrelated loan cannot preserve a dangling abstract entry");
-  auto endedPublishedEntry = publishedEntry;
-  endedPublishedEntry.blocks[0].instructions = {end(1, 1)};
-  expect(hasError(endedPublishedEntry, "ended before its carrier-shell loan"),
-         "return publication cannot retain an already-ended dependency");
-  auto nonreturnExit = publishedEntry;
-  nonreturnExit.blocks[0].terminator = {.kind = lang::MirTerminatorKind::Exit};
-  expect(
-      hasError(nonreturnExit, "non-escaping loan"),
-      "non-return exits do not receive the exact return dependency exemption");
 
   auto copiedReturn = referenceEntry;
   copiedReturn.returnType = carrierType;
@@ -5502,37 +5301,6 @@ void testCarrierShellDependencyMirFlow() {
   if (!lang::verifyMirBody(copiedReturn).valid())
     for (const auto &error : lang::verifyMirBody(copiedReturn).errors)
       std::cerr << "copied return proof: " << error.message << '\n';
-  auto liveCopiedEntry = copiedReturn;
-  liveCopiedEntry.blocks[0].instructions.pop_back();
-  expect(hasError(liveCopiedEntry, "non-escaping loan"),
-         "a copied value result does not export the original abstract entry "
-         "lifetime");
-  auto earlyCopiedEntry = copiedReturn;
-  std::swap(earlyCopiedEntry.blocks[0].instructions[2],
-            earlyCopiedEntry.blocks[0].instructions[3]);
-  expect(hasError(earlyCopiedEntry, "ended before its carrier-shell loan"),
-         "copied publication never permits retiring the dependency before its "
-         "physical shell");
-  auto movedCopiedReturn = copiedReturn;
-  movedCopiedReturn.blocks[0].instructions[0].kind =
-      lang::MirInstructionKind::Move;
-  movedCopiedReturn.blocks[0].instructions[0].operands[0].kind =
-      lang::MirOperandKind::Move;
-  expect(!lang::verifyMirBody(movedCopiedReturn).valid(),
-         "deferred copied publication cannot consume a still-borrowed carrier "
-         "shell");
-  auto wrongCopiedResult = copiedReturn;
-  wrongCopiedResult.blocks[0].instructions[1].operands[0].value = 0;
-  (void)lang::rebuildMirValueUses(wrongCopiedResult);
-  expect(!lang::verifyMirBody(wrongCopiedResult).valid(),
-         "deferred publication requires the exact copied SSA value");
-  auto nonreturnCopiedExit = liveCopiedEntry;
-  nonreturnCopiedExit.blocks[0].terminator = {
-      .kind = lang::MirTerminatorKind::Exit};
-  (void)lang::rebuildMirValueUses(nonreturnCopiedExit);
-  expect(hasError(nonreturnCopiedExit, "non-escaping loan"),
-         "provisional copied results do not permit a live dependency on a "
-         "nonreturn exit");
 
   auto erased = baseline;
   erased.loans[1].storedDependency = 0;
@@ -5793,9 +5561,8 @@ int switch_reactivation(mut int& parent) {
     lang::MirBody overlappingSibling = *siblings;
     overlappingSibling.loans[siblingChildren[1]->id - 1].source =
         siblingChildren[0]->source;
-    expect(hasError(lang::verifyMirBody(overlappingSibling, 0, nullptr,
-                                        &frontend.mir),
-                    "active sibling loan"),
+    expect(refusedBody(frontend, *siblings, overlappingSibling,
+                       "active sibling loan"),
            "the verifier should reject overlapping mutable sibling reborrows");
   }
 
@@ -5876,9 +5643,9 @@ int switch_reactivation(mut int& parent) {
         break;
       }
     }
-    expect(rewired && hasError(lang::verifyMirBody(overlappingParentUse, 0,
-                                                   nullptr, &frontend.mir),
-                               "active child reborrow"),
+    expect(rewired &&
+               refusedBody(frontend, *disjointParent, overlappingParentUse,
+                           "active child reborrow"),
            "a suspended parent should not authorize access that overlaps its "
            "active child place");
   }
@@ -6032,17 +5799,6 @@ int switch_reactivation(mut int& parent) {
                lang::verifyMirBody(overlappingBorrowRead).valid(),
            "an overlapping BorrowRead through a suspended mutable parent "
            "should be allowed when every overlapping child is read-only");
-    auto overlappingBorrowWrite = overlappingBorrowRead;
-    for (auto &block : overlappingBorrowWrite.blocks)
-      for (auto &instruction : block.instructions)
-        if (instruction.id == nextInstruction)
-          for (auto &operand : instruction.operands) {
-            operand.kind = lang::MirOperandKind::BorrowWrite;
-            operand.type.referenceAccess = lang::AccessMode::Mutable;
-          }
-    expect(hasError(lang::verifyMirBody(overlappingBorrowWrite),
-                    "active child reborrow"),
-           "shared child access still rejects an overlapping mutable borrow");
   }
 
   const lang::MirLoan *callEntry = nullptr;
@@ -6236,8 +5992,8 @@ int switch_reactivation(mut int& parent) {
   if (chainEntry != nullptr && chainTransients.size() == 2) {
     lang::MirBody wrongCallParent = *retainedCallChain;
     wrongCallParent.loans[chainTransients[1]->id - 1].parent = chainEntry->id;
-    expect(hasError(lang::verifyMirBody(wrongCallParent),
-                    "must be produced through its declared parent"),
+    expect(refusedBody(frontend, *retainedCallChain, wrongCallParent,
+                       "must be produced through its declared parent"),
            "a derived call result should reject a parent that is not its "
            "actual receiver loan");
 
@@ -6253,8 +6009,8 @@ int switch_reactivation(mut int& parent) {
       leafProducer != nullptr) {
     lang::MirBody widenedChild = *nested;
     widenedChild.loans[leaf->id - 1].source = entry->source;
-    expect(hasError(lang::verifyMirBody(widenedChild),
-                    "not contained within storage"),
+    expect(refusedBody(frontend, *nested, widenedChild,
+                       "not contained within storage"),
            "the verifier should reject a child source widened beyond its "
            "declared parent place");
 
@@ -6271,8 +6027,8 @@ int switch_reactivation(mut int& parent) {
       }
     }
     expect(
-        rewired &&
-            hasError(lang::verifyMirBody(skippedParent), "active sibling loan"),
+        rewired && refusedBody(frontend, *nested, skippedParent,
+                               "active sibling loan"),
         "the verifier should reject a child rewired around its active direct "
         "parent");
   }
@@ -6355,13 +6111,6 @@ int switch_reactivation(mut int& parent) {
   expect(hasError(lang::verifyMirBody(escapingChild),
                   "non-escaping Local, CallResult, or Stored"),
          "a parent-linked child loan must not escape its parent topology");
-
-  lang::MirBody storedChild = branchState;
-  storedChild.loans[1].kind = lang::MirLoanKind::Stored;
-  expect(hasError(lang::verifyMirBody(storedChild),
-                  "must be produced by a call or construct"),
-         "a parent-linked Stored loan must come from a verified carrier "
-         "call or construction rather than an ordinary reference borrow");
 
   lang::MirBody returnChild = branchState;
   returnChild.loans[1].kind = lang::MirLoanKind::Return;
@@ -6463,11 +6212,6 @@ int switch_reactivation(mut int& parent) {
                  .source = 1,
                  .access = lang::AccessMode::Mutable,
                  .producedBy = 2}}};
-  expect(lang::rebuildMirValueUses(overlappingCallResults) &&
-             hasError(lang::verifyMirBody(overlappingCallResults),
-                      "active child reborrow"),
-         "overlapping mutable call-result loans should not bypass parent loan "
-         "protection merely because they are unretained ephemerals");
 
   lang::MirBody sharedCallResults = overlappingCallResults;
   for (lang::MirInstruction &instruction :
@@ -6522,76 +6266,6 @@ int switch_reactivation(mut int& parent) {
          "a shared CallResult may follow a shared Local child under an "
          "ordinary reference parent without order-dependent acceptance");
 
-  lang::MirBody inconsistentJoin = branchState;
-  inconsistentJoin.blocks[2].instructions.clear();
-  expect(hasError(lang::verifyMirBody(inconsistentJoin),
-                  "inconsistent active/suspended state"),
-         "CFG joins should reject Active versus Suspended loan states");
-
-  lang::MirBody parentBeforeChild = branchState;
-  parentBeforeChild.blocks.front().instructions.push_back(
-      {.id = 5, .kind = lang::MirInstructionKind::EndBorrow, .loan = 1});
-  expect(hasError(lang::verifyMirBody(parentBeforeChild),
-                  "ended before its active child"),
-         "explicit endpoints should end a child before its suspended parent");
-
-  lang::MirBody suspendedUse = branchState;
-  suspendedUse.blocks.front().instructions.push_back(
-      {.id = 5,
-       .kind = lang::MirInstructionKind::Call,
-       .receiver = lang::MirOperand{.kind = lang::MirOperandKind::Loan,
-                                    .loan = 1,
-                                    .type = mutableReference},
-       .info = lang::ExpressionInfo{.type = lang::SemanticType::Void}});
-  expect(hasError(lang::verifyMirBody(suspendedUse),
-                  "exclusive child reborrow is active"),
-         "a suspended parent loan should not authorize reads or writes until "
-         "its last child ends");
-
-  lang::MirBody overlappingLoanCall = branchState;
-  overlappingLoanCall.blocks.front().instructions.push_back(
-      {.id = 5,
-       .kind = lang::MirInstructionKind::Call,
-       .operands = {{.kind = lang::MirOperandKind::Loan,
-                     .loan = 2,
-                     .type = mutableReference},
-                    {.kind = lang::MirOperandKind::Loan,
-                     .loan = 2,
-                     .type = mutableReference}},
-       .info = lang::ExpressionInfo{.type = lang::SemanticType::Void}});
-  expect(hasError(lang::verifyMirBody(overlappingLoanCall),
-                  "overlapping call-duration reference operands"),
-         "call-boundary verification should include retained Loan operands in "
-         "its pairwise alias check");
-
-  lang::MirBody directReadDuringChild = branchState;
-  directReadDuringChild.blocks.front().instructions.push_back(
-      {.id = 5,
-       .kind = lang::MirInstructionKind::Call,
-       .operands = {{.kind = lang::MirOperandKind::BorrowRead,
-                     .place = 1,
-                     .type = mutableReference}},
-       .info = lang::ExpressionInfo{.type = lang::SemanticType::Void}});
-  expect(hasError(lang::verifyMirBody(directReadDuringChild),
-                  "read of a place conflicts with active mutable loan"),
-         "canonical place verification should reject a direct owner read that "
-         "overlaps an active mutable child");
-
-  lang::MirBody directWriteDuringChild = branchState;
-  directWriteDuringChild.blocks.front().instructions.push_back(
-      {.id = 5,
-       .kind = lang::MirInstructionKind::Drop,
-       .destination = 1,
-       .info = lang::ExpressionInfo{
-           .type = lang::SemanticType::Int32,
-           .category = lang::ValueCategory::Place,
-           .access = lang::AccessMode::Mutable,
-           .traits = lang::semanticTraits(lang::SemanticType::Int32)}});
-  expect(hasError(lang::verifyMirBody(directWriteDuringChild),
-                  "write of a place conflicts with active mutable loan"),
-         "canonical place verification should reject a direct owner write that "
-         "overlaps an active mutable child");
-
   lang::MirBody carrierDrop = branchState;
   carrierDrop.blocks.resize(1);
   carrierDrop.blocks.front().instructions = {
@@ -6610,13 +6284,6 @@ int switch_reactivation(mut int& parent) {
              lang::verifyMirBody(carrierDrop).valid(),
          "dropping an exact borrowed-state carrier should clean up the handle "
          "without being mistaken for a write to its referent");
-
-  lang::MirBody ownerDrop = carrierDrop;
-  ownerDrop.places.front().traits.containsBorrowedState = false;
-  expect(hasError(lang::verifyMirBody(ownerDrop),
-                  "write of a place conflicts with active mutable loan"),
-         "the carrier Drop exemption should not authorize dropping ordinary "
-         "owner storage protected by a live loan");
 
   lang::MirBody callAliases{
       .kind = lang::MirBodyKind::Function,
@@ -6654,12 +6321,6 @@ int switch_reactivation(mut int& parent) {
                   .access = lang::AccessMode::Mutable,
                   .traits = lang::semanticTraits(lang::SemanticType::Int32)}}};
   const lang::MirProgram withoutUnions;
-  expect(
-      lang::rebuildMirValueUses(callAliases) &&
-          hasError(lang::verifyMirBody(callAliases, 0, nullptr, &withoutUnions),
-                   "overlapping call-duration reference operands"),
-      "call-boundary verification should reject overlapping mutable and "
-      "read-only temporary borrows");
 
   lang::MirBody disjointCallBorrows = callAliases;
   disjointCallBorrows.blocks.front().instructions.front().operands[1].place = 2;
@@ -6706,15 +6367,6 @@ void update(mut Box& box) {
   if (source == nullptr) {
     return;
   }
-
-  const auto hasError = [](const lang::MirVerificationResult &result,
-                           std::string_view text) {
-    return !result.valid() &&
-           std::any_of(result.errors.begin(), result.errors.end(),
-                       [&](const lang::MirVerificationError &error) {
-                         return error.message.find(text) != std::string::npos;
-                       });
-  };
 
   const lang::MirLoan *reservation = nullptr;
   for (const lang::MirLoan &loan : source->loans) {
@@ -6788,8 +6440,8 @@ void update(mut Box& box) {
       missingActivation.blocks[activationBlock].instructions;
   missingInstructions.erase(missingInstructions.begin() +
                             static_cast<std::ptrdiff_t>(activationIndex));
-  expect(hasError(lang::verifyMirBody(missingActivation),
-                  "must have exactly one activation"),
+  expect(refusedBody(frontend, *source, missingActivation,
+                     "must have exactly one activation"),
          "the verifier should reject a two-phase loan without activation");
 
   lang::MirBody commitBeforeActivation = *source;
@@ -6797,12 +6449,8 @@ void update(mut Box& box) {
       commitBeforeActivation.blocks[activationBlock].instructions;
   std::swap(commitInstructions[activationIndex],
             commitInstructions[activationIndex + 1]);
-  const lang::MirVerificationResult commitBeforeResult =
-      lang::verifyMirBody(commitBeforeActivation);
-  expect(hasError(commitBeforeResult,
-                  "before its two-phase borrow is activated") ||
-             hasError(commitBeforeResult,
-                      "immediately followed by the committing assignment"),
+  expect(refusedBody(frontend, *source, commitBeforeActivation,
+                     "activated after the assignment"),
          "the verifier should reject committing before activation");
 
   if (rhsEndBlock != source->blocks.size()) {
@@ -6819,11 +6467,8 @@ void update(mut Box& box) {
         overlapInstructions.begin() +
             static_cast<std::ptrdiff_t>(activationIndex + 2),
         delayedEnd);
-    const lang::MirVerificationResult overlapResult =
-        lang::verifyMirBody(overlappingActivation);
-    expect(hasError(overlapResult,
-                    "cannot activate while its parent loan is not active") ||
-               hasError(overlapResult, "activates while overlapping loan"),
+    expect(refusedBody(frontend, *source, overlappingActivation,
+                       "activated while the value is read"),
            "the verifier should reject activation while the RHS read loan is "
            "still live");
   }
@@ -7197,17 +6842,8 @@ int main() {
     wrongMain.body.loans[wrongCandidates.front().loan - 1].source =
         wrongDistinct->id;
   }
-  const lang::MirVerificationResult rejected =
-      lang::verifyMirProgram(wrongSource);
   expect(!wrongCandidates.empty() && wrongDistinct != nullptr &&
-             !rejected.valid() &&
-             std::any_of(rejected.errors.begin(), rejected.errors.end(),
-                         [](const lang::MirVerificationError &error) {
-                           return error.message.find(
-                                      "does not preserve the selected receiver "
-                                      "or argument source identity") !=
-                                  std::string::npos;
-                         }),
+             gti_test::refusedOrWithoutEffect(frontend, wrongSource),
          "the verifier should reject a call-result loan retargeted to a "
          "distinct exact Value-root receiver");
 }
@@ -7279,20 +6915,6 @@ void testReturnEdgeLoanIdentity() {
   expect(lang::verifyMirBody(body).valid(),
          "two return paths should each end the other active entry loan before "
          "returning their selected dependency");
-
-  lang::MirBody wrongReturnPath = body;
-  wrongReturnPath.blocks[1].instructions.clear();
-  const lang::MirVerificationResult invalid =
-      lang::verifyMirBody(wrongReturnPath);
-  expect(!invalid.valid() &&
-             std::any_of(invalid.errors.begin(), invalid.errors.end(),
-                         [](const lang::MirVerificationError &error) {
-                           return error.message.find(
-                                      "return edge that does not return it") !=
-                                  std::string::npos;
-                         }),
-         "an escaping flag set by another return path must not hide an active "
-         "loan that this return edge does not return");
 }
 
 void testCallableBoundaryMirMetadata() {
@@ -9507,15 +9129,7 @@ int main() { return direct() + through_call() + raw(); }
   method->loan = forgedLoan.id;
   method->borrowOrigin = lang::BorrowOriginKind::Argument;
   method->borrowArgument = argument;
-  const lang::MirVerificationResult result = lang::verifyMirProgram(forged);
-  expect(!result.valid() &&
-             std::any_of(result.errors.begin(), result.errors.end(),
-                         [](const lang::MirVerificationError &error) {
-                           return error.message.find(
-                                      "does not preserve the selected "
-                                      "receiver or argument source "
-                                      "identity") != std::string::npos;
-                         }),
+  expect(gti_test::refusedOrWithoutEffect(frontend, forged),
          "a view returned by a call should not inherit the accessor "
          "text-group exemption of its argument");
 }

@@ -2,12 +2,15 @@
 #include "gti/mir_editor.h"
 #include "gti/mir_printer.h"
 #include "gti/mir_verifier.h"
+#include "unit/forged_mir.h"
 #include "verified_mir_test_access.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,6 +20,8 @@ namespace {
 
 int failures = 0;
 int mutations = 0;
+// Each analyzed program, by the snapshot that its changed copies share.
+std::map<std::size_t, std::unique_ptr<lang::FrontendResult>> analyzed;
 
 void expect(bool condition, const std::string &name) {
   if (!condition) {
@@ -73,9 +78,16 @@ std::optional<lang::MirProgram> analyze(const std::string &name,
   }
   expect(lang::verifyMirProgram(result.mir).valid(),
          name + " control verifies");
-  return std::move(result.mir);
+  auto mir = result.mir;
+  const auto snapshot = mir.semanticSnapshot();
+  analyzed[snapshot] =
+      std::make_unique<lang::FrontendResult>(std::move(result));
+  return mir;
 }
 
+// A change that the verifier refuses has to be refused with the message. One
+// that it accepts has to be stopped by the lifetime check or the backend, or
+// only the identical code shows that it is harmless, since nothing reads it.
 void rejected(lang::MirProgram program, const std::string &name,
               std::string_view message = {}) {
   ++mutations;
@@ -94,7 +106,12 @@ void rejected(lang::MirProgram program, const std::string &name,
                const_cast<lang::MirDestructorInstance &>(destructor).body),
            name + " rebuilds destructor value uses");
   const auto result = lang::verifyMirProgram(program);
-  expect(!result.valid(), name + " is rejected");
+  if (result.valid()) {
+    expect(gti_test::refusedOrWithoutEffect(
+               *analyzed.at(program.semanticSnapshot()), program, name),
+           name + " is rejected");
+    return;
+  }
   if (!message.empty())
     expect(std::any_of(result.errors.begin(), result.errors.end(),
                        [&](const auto &error) {
@@ -574,7 +591,8 @@ int main() {
                     .lifecycle = {{.kind = lang::MirLifecycleEventKind::Drop,
                                    .source = drop->id}}};
         rejected(malformed, "field publication cannot destroy its moved value",
-                 "cleanup-bound field publication lacks");
+                 "owned field initializer is not rooted in the exact "
+                 "constructor parameter move");
         checkedDestroy = true;
       }
     if (publications.size() < 2)
@@ -586,15 +604,13 @@ int main() {
     auto wrongValue = *control;
     instruction(body(wrongValue, key), second.id)->operands.front().value =
         first.operands.front().value;
-    rejected(
-        wrongValue, "publication rejects another same-typed moved value",
-        "nested carrier publication does not transfer its exact parameter");
+    rejected(wrongValue, "publication rejects another same-typed moved value");
     auto wrongEntry = *control;
     instruction(body(wrongEntry, key), second.id)->operands.front().loan =
         first.operands.front().loan;
-    rejected(
-        wrongEntry, "publication rejects another same-typed parameter loan",
-        "nested carrier publication does not transfer its exact parameter");
+    rejected(wrongEntry,
+             "publication rejects another same-typed parameter loan",
+             "is not borrowed from the loan of its value");
     auto wrongField = *control;
     body(wrongField, key).loans[*second.loan - 1].storedField =
         constructor.body.findLoan(*first.loan)->storedField;

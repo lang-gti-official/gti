@@ -199,7 +199,8 @@ private:
           {.hir = built.hir,
            .mir = source,
            .level = index == 0 ? lang::OptimizationLevel::O0
-                               : lang::OptimizationLevel::O3}));
+                               : lang::OptimizationLevel::O3,
+           .target = built.mir.target()}));
       if (!optimized->valid())
         throw std::logic_error("the optimizer refused it");
       auto program = lang::LoweredProgramBuilder().build(
@@ -224,6 +225,7 @@ private:
       lang::LlvmReplacement all;
       all.base = &base;
       all.bodies = roots;
+      all.baseRunsTasks = !built.mir.threadTaskAdapters().empty();
       for (const auto &root : roots)
         base.bodies.emplace(root, "base." + std::to_string(base.bodies.size()));
       // The storage of the whole program stands in the other module.

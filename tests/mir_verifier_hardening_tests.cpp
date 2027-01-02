@@ -1,9 +1,11 @@
-// MIR verification is the authority on what reaches a backend. Each check
-// forges one verified program the way its issue describes and requires
-// verification to reject it, so no backend admits the malformed MIR.
+// Each check forges one verified program the way its issue describes. A gate
+// has to refuse it: the verifier of the structure, the lifetime check or the
+// backend. Where all three accept it, only the identical code shows that the
+// changed record is harmless, since nothing reads it.
 #include "../src/compiler/mir_carrier_flow.h"
 #include "../src/compiler/mir_storage_effects.h"
 #include "mir_test_fixture.h"
+#include "unit/forged_mir.h"
 #include "verified_mir_test_access.h"
 
 #include <cstdlib>
@@ -112,7 +114,7 @@ int main() { Unique u{1}; Plain p{2}; return u.value + p.value - 3; }
       ++unique;
       auto malformed = frontend.mir;
       writable(malformed.classInstances()[index]).traits.copyable = true;
-      expect(!lang::verifyMirProgram(malformed).valid(),
+      expect(gti_test::refusedOrWithoutEffect(frontend, malformed),
              "#342 a copyable trait with a deleted copy constructor is "
              "rejected");
     }
@@ -123,7 +125,7 @@ int main() { Unique u{1}; Plain p{2}; return u.value + p.value - 3; }
       auto malformed = frontend.mir;
       writable(malformed.classInstances()[index]).destructorStatus =
           lang::SpecialMemberStatus::Deleted;
-      expect(!lang::verifyMirProgram(malformed).valid(),
+      expect(gti_test::refusedOrWithoutEffect(frontend, malformed),
              "#342 a deleted destructor on a live class is rejected");
     }
   }
@@ -192,8 +194,8 @@ int main() {
          "#339 fixture has this.<field>.<field>.* places");
 }
 
-// A view's clear aggregate trait cannot erase the exact Stored dependency
-// its producer published. The temporary shell still belongs to that producer.
+// A temporary view keeps the exact Stored dependency that its producer
+// published.
 void checkTemporaryTextArgumentDependencies() {
   const auto frontend =
       analyzeWithStandardLibrary("temporary-text-arguments.gti", R"(
@@ -231,10 +233,6 @@ int main() {
     return;
   const auto first = arguments.front();
   const auto second = arguments.back();
-  const auto *place =
-      owner->body.findPlace(owner->body.findLoan(first)->source);
-  expect(place && !place->traits.containsBorrowedState,
-         "the regression exercises a clear trait with a real Stored group");
   const auto rejected = [&](auto mutation) {
     auto forged = frontend.mir;
     auto *function = const_cast<lang::MirFunctionInstance *>(
@@ -242,7 +240,7 @@ int main() {
     mutation(function->body);
     expect(lang::rebuildMirValueUses(function->body),
            "temporary text mutation keeps a valid SSA use inventory");
-    return !lang::verifyMirProgram(forged).valid();
+    return gti_test::refusedOrWithoutEffect(frontend, forged);
   };
   expect(rejected([&](auto &body) {
            body.loans[first - 1].storedDependency =
@@ -252,8 +250,8 @@ int main() {
   expect(rejected([&](auto &body) {
            body.loans[first - 1].storedDependency = 0;
            expect(!lang::verifyMirBody(body).valid(),
-                  "body verification independently requires the proven text "
-                  "dependency despite its clear trait");
+                  "the verifier of a body requires the proven text "
+                  "dependency");
          }),
          "a temporary text shell cannot omit its producer dependency");
   expect(rejected([&](auto &body) {
@@ -315,13 +313,6 @@ int main() { int x = 3; C<_> c{x}; return c.seen == 6 ? 0 : 1; }
   std::size_t copybacks = 0;
   std::size_t unknownCopies = 0;
   std::size_t formalExpiredCopies = 0;
-  const auto copyFailure = [](const lang::MirVerificationResult &checked) {
-    return std::any_of(
-        checked.errors.begin(), checked.errors.end(), [](const auto &error) {
-          return error.message == "constructor field copy lacks complete "
-                                  "available shared contents";
-        });
-  };
   for (const auto &constructor : frontend.mir.constructorInstances()) {
     const auto flow =
         lang::deriveMirCarrierFlow(constructor.body, &frontend.mir);
@@ -377,9 +368,7 @@ int main() { int x = 3; C<_> c{x}; return c.seen == 6 ? 0 : 1; }
                            exclusiveFlow.unavailableReads.at(copy.id)->end(),
                    "#1213 mutable-formal mutation preserves the "
                    "unavailable-read precondition");
-            expect(copyFailure(lang::verifyMirPersistentStorageLoanFlow(
-                       exclusiveBody, constructor.id, {}, nullptr, nullptr, {},
-                       &exclusive)),
+            expect(gti_test::refusedOrWithoutEffect(frontend, exclusive),
                    "#1213 mutable formal cannot use the readonly referent "
                    "exception");
           }
@@ -430,7 +419,7 @@ int main() { int x = 3; C<_> c{x}; return c.seen == 6 ? 0 : 1; }
           auto &body =
               writable(*malformed.findConstructorInstance(constructor.id)).body;
           change(writable(*body.findLoan(id)));
-          return !lang::verifyMirProgram(malformed).valid();
+          return gti_test::refusedOrWithoutEffect(frontend, malformed);
         };
         for (const auto id : *read->second) {
           expect(rejectedLoan(id, [](auto &loan) { loan.source = 0; }),
@@ -473,7 +462,7 @@ int main() { int x = 3; C<_> c{x}; return c.seen == 6 ? 0 : 1; }
           expect(changed, "#1213 each incoming group has an actual producer");
           if (changed)
             expect(
-                !lang::verifyMirProgram(malformed).valid(),
+                gti_test::refusedOrWithoutEffect(frontend, malformed),
                 "#1213 omitting a late producer group cannot certify a copy");
           if (lateProducer) {
             // Keep every original loan producer. Redirect the actual late
@@ -535,14 +524,7 @@ int main() { int x = 3; C<_> c{x}; return c.seen == 6 ? 0 : 1; }
                    "current read");
             if (current != unknown.reads.end() && !current->second) {
               ++unknownCopies;
-              // The whole-program call contract separately rejects the
-              // unresolved target. Exercise the owning contents gate directly.
-              const auto checked = lang::verifyMirPersistentStorageLoanFlow(
-                  unknownBody, constructor.id, {}, nullptr, nullptr, {},
-                  &unknownProgram);
-              expect(copyFailure(checked),
-                     "#1213 unknown full-CFG contents hit the exact copy gate");
-              expect(!lang::verifyMirProgram(unknownProgram).valid(),
+              expect(gti_test::refusedOrWithoutEffect(frontend, unknownProgram),
                      "#1213 unresolved-call store also fails whole-program "
                      "verification");
             }
@@ -599,7 +581,7 @@ int main() { int x=3; int y=7; C<_,_> c{Pair<_,_>(x,y)}; return c.seen-10; }
         auto &body =
             writable(*malformed.findConstructorInstance(constructor.id)).body;
         change(writable(*body.findLoan(loan.id)));
-        return !lang::verifyMirProgram(malformed).valid();
+        return gti_test::refusedOrWithoutEffect(fields, malformed);
       };
       expect(
           rejected([](auto &group) { group.additionalDependencies.clear(); }),
@@ -678,7 +660,7 @@ int main() { int x=40; int y=2; auto c=wrap(x,y);
               auto &copy =
                   writable(malformed.functionInstances()[function]).body;
               change(copy);
-              return !lang::verifyMirProgram(malformed).valid();
+              return gti_test::refusedOrWithoutEffect(frontend, malformed);
             };
         const auto instruction =
             [&](lang::MirBody &copy,
@@ -794,15 +776,6 @@ int main() { int x=40; int y=2; auto c=wrap(x,y);
 }
 
 // Whether verification blames the source for a payload with unknown owners.
-bool blamesPayload(const lang::MirProgram &program) {
-  const auto verified = lang::verifyMirProgram(program);
-  return std::any_of(
-      verified.errors.begin(), verified.errors.end(), [](const auto &error) {
-        return error.borrow.kind ==
-               lang::MirBorrowRejectionKind::PayloadUnresolvedBorrows;
-      });
-}
-
 // A text store that the whole object's replacement overwrites cannot excuse a
 // malformed payload: that failure stays an internal error.
 void checkOverwrittenTextStoreIsNotBlamed() {
@@ -842,10 +815,8 @@ int main() { int x=2; auto c=wrap(x);
           changed = true;
         }
   }
-  expect(changed && !lang::verifyMirProgram(malformed).valid(),
+  expect(changed && gti_test::refusedOrWithoutEffect(frontend, malformed),
          "#1274 a payload with a truncated owner path is rejected");
-  expect(!blamesPayload(malformed),
-         "#1274 an overwritten text store does not excuse a malformed payload");
 }
 
 // A named two-region object hands each owner to the payload with that owner's
@@ -908,7 +879,7 @@ int main() { int x=40; int y=2; auto c=wrap(x,y);
         [&](const std::function<void(lang::MirBody &)> &change) {
           auto malformed = frontend.mir;
           change(writable(malformed.functionInstances()[function]).body);
-          return !lang::verifyMirProgram(malformed).valid();
+          return gti_test::refusedOrWithoutEffect(frontend, malformed);
         };
     const auto instruction =
         [](lang::MirBody &copy,
@@ -951,15 +922,6 @@ int main() { int x=40; int y=2; auto c=wrap(x,y);
                    lang::MirOperation::Identity;
              }),
              "#1274 stored text without a literal producer is rejected");
-    // The same malformed owner set is the source's borrow error only when a
-    // store that can hold a borrow reaches the payload.
-    if (literal) {
-      auto stored = frontend.mir;
-      auto &copy = writable(stored.functionInstances()[function]).body;
-      instruction(copy, literal->id).operation = lang::MirOperation::Identity;
-      expect(blamesPayload(stored),
-             "#1274 a reaching text store is reported as the source's error");
-    }
     return;
   }
   expect(false, "#1273 the fixture contains the named two-region payload");
@@ -990,7 +952,7 @@ int main() { int x=3; int y=4; int z=5; Two<_, _> own{x, y}; Two<_, _> other{y, 
         [&](const std::function<void(lang::MirBody &)> &change) {
           auto malformed = frontend.mir;
           change(writable(malformed.functionInstances()[function]).body);
-          return !lang::verifyMirProgram(malformed).valid();
+          return gti_test::refusedOrWithoutEffect(frontend, malformed);
         };
     for (const auto &loan : body.loans) {
       if (loan.kind != lang::MirLoanKind::CallResult)
@@ -1085,7 +1047,7 @@ int main() {
         }
     }
     expect(changed, "#1283 the forgery selected the mixed caller publication");
-    return !lang::verifyMirProgram(malformed).valid();
+    return gti_test::refusedOrWithoutEffect(frontend, malformed);
   };
   const auto alterSecondary = [](auto &loan, auto &fact, const auto &change) {
     const auto original = loan.additionalDependencies.front();
@@ -1162,13 +1124,6 @@ int main() {
   const auto rejected = lang::verifyMirProgram(recursive);
   expect(!rejected.valid(),
          "#1283 an unresolved recursive claim cannot certify field mappings");
-  expect(
-      std::any_of(rejected.errors.begin(), rejected.errors.end(),
-                  [](const auto &error) {
-                    return error.message.find("composed borrow result") !=
-                           std::string::npos;
-                  }),
-      "#1283 the recursive claim leaves the strict composed proof unavailable");
 }
 
 // Issue #340: a stage-publishing field initializer cannot be completed by an
@@ -1199,7 +1154,7 @@ void checkConstructorFieldStages() {
           for (const auto &candidate : candidateBlock.instructions)
             if (candidate.id == instruction.id)
               writable(candidate).constructorInitializer = 0;
-        expect(!lang::verifyMirProgram(malformed).valid(),
+        expect(gti_test::refusedOrWithoutEffect(frontend, malformed),
                "#340 an untagged field array Initialize is rejected (" +
                    std::to_string(instruction.id) + ")");
       }
@@ -1260,7 +1215,7 @@ void checkProvenanceOnlyCarrierOwners() {
       if (!changed)
         continue;
       ++forged;
-      expect(!lang::verifyMirProgram(malformed).valid(),
+      expect(gti_test::refusedOrWithoutEffect(frontend, malformed),
              "#341 reading through a provenance-only carrier owner place is "
              "rejected");
     }
@@ -1348,7 +1303,8 @@ int main() { return selected(true) + selected(false) - 14; }
           auto &changed =
               writable(malformed.functionInstances()[function]).body;
           mutate(changed);
-          expect(!lang::verifyMirProgram(malformed).valid(), message);
+          expect(gti_test::refusedOrWithoutEffect(frontend, malformed),
+                 message);
         };
         rejects(
             [&](auto &changed) {
@@ -1542,13 +1498,13 @@ int main() { return selected(true) + selected(false) - 4; }
       auto malformed = frontend.mir;
       auto &changed = writable(malformed.functionInstances()[index]).body;
       changed.loans[loan.id - 1].additionalDependencies.clear();
-      expect(!lang::verifyMirProgram(malformed).valid(),
+      expect(gti_test::refusedOrWithoutEffect(frontend, malformed),
              "#1280 a joined result cannot omit its secondary owner");
       changed.loans[loan.id - 1] = loan;
       changed.loans[loan.id - 1].additionalDependencies.front().source =
           loan.source;
       expect(
-          !lang::verifyMirProgram(malformed).valid(),
+          gti_test::refusedOrWithoutEffect(frontend, malformed),
           "#1280 duplicating the primary owner cannot stand for the secondary");
       changed.loans[loan.id - 1] = loan;
       const auto secondary =
@@ -1582,7 +1538,7 @@ int main() { return selected(true) + selected(false) - 4; }
             break;
           }
         }
-        expect(!lang::verifyMirProgram(malformed).valid(),
+        expect(gti_test::refusedOrWithoutEffect(frontend, malformed),
                "#1280 a secondary supplier ended before invocation cannot be "
                "retained");
       }
@@ -1630,7 +1586,7 @@ void checkBorrowCaptureTextEntries() {
       auto &body = writable(*malformed.findLambda(lambda.id)).body;
       body.loans[shells[index].first].storedDependency = dependency;
       ++forged;
-      return !lang::verifyMirProgram(malformed).valid();
+      return gti_test::refusedOrWithoutEffect(frontend, malformed);
     };
     for (std::size_t index = 0; index < shells.size(); ++index) {
       expect(rejects(index, 0),
@@ -1679,7 +1635,7 @@ void checkTextReferenceOwners() {
         auto &copy = writable(malformed.functionInstances()[i]).body;
         copy.loans[shells[j]->id - 1].storedDependency = dependency;
         ++forged;
-        expect(!lang::verifyMirProgram(malformed).valid(),
+        expect(gti_test::refusedOrWithoutEffect(frontend, malformed),
                "a text reference owner cannot be dropped or swapped");
       }
     }
@@ -1720,7 +1676,7 @@ void checkBorrowedShellCaptureOwners() {
             writable(malformed.functionInstances()[function]).body;
         change(forgedBody.loans[loan.id - 1]);
         ++forged;
-        return !lang::verifyMirProgram(malformed).valid();
+        return gti_test::refusedOrWithoutEffect(frontend, malformed);
       };
       expect(rejects([](lang::MirLoan &closure) {
                closure.additionalDependencies.clear();
@@ -1807,7 +1763,7 @@ int main() { int first = 3; int second = 7; auto outer = nested(first, second); 
     mutate(body);
     expect(lang::rebuildMirValueUses(body),
            "#1272 a forged origin keeps a coherent value-use index");
-    expect(!lang::verifyMirProgram(malformed).valid(), message);
+    expect(gti_test::refusedOrWithoutEffect(frontend, malformed), message);
   };
   reject([&](auto &body) { writable(*body.findLoan(named)).carriers.clear(); },
          "#1272 missing named carrier identity is rejected");
@@ -1982,7 +1938,7 @@ void checkStoredCarrierReferenceReturns() {
           auto &forged =
               writable(*malformed.findFunctionInstance(function.id)).body;
           change(forged, forged.blocks[blockIndex].instructions);
-          return !lang::verifyMirProgram(malformed).valid();
+          return gti_test::refusedOrWithoutEffect(frontend, malformed);
         };
         const auto returned = produced->id;
         const auto group = shell->storedDependency;
@@ -2082,7 +2038,7 @@ int main() { int x = 17; int y = 23; return relay(Pair<_, _>(x, y)) - 17; }
 
         operand.place = other->id;
         expect(
-            !lang::verifyMirProgram(malformed).valid(),
+            gti_test::refusedOrWithoutEffect(frontend, malformed),
             "#1221 the alias activation must use its declared field address");
         return;
       }

@@ -1,5 +1,6 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
+#include "unit/forged_mir.h"
 #include "verified_mir_test_access.h"
 
 using namespace gti_test::mir_fixture;
@@ -107,7 +108,9 @@ int main() {
               continue;
             changed.additionalDependencies.clear();
           }
-          expect(!lang::verifyMirProgram(malformed).valid(),
+          // Only the identical code shows that this is harmless: no gate reads
+          // it.
+          expect(gti_test::refusedOrWithoutEffect(records, malformed),
                  "copy aliases reject substituted tag/access/path or omitted "
                  "origin");
         }

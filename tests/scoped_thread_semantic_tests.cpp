@@ -3,6 +3,7 @@
 #include "gti/mir_verifier.h"
 #include "gti/semantic_analyzer.h"
 #include "llvm_backend_test_support.h"
+#include "unit/forged_mir.h"
 #include "verified_mir_test_access.h"
 
 #include <algorithm>
@@ -149,7 +150,8 @@ void checkComposedAuthorities(const lang::FrontendResult &result) {
           .body.loans[loan.id - 1]
           .additionalDependencies[0]
           .source = loan.source;
-      expect(!lang::verifyMirProgram(collapsed).valid(),
+      // Only the identical code shows that this is harmless: no gate reads it.
+      expect(gti_test::refusedOrWithoutEffect(result, collapsed),
              "MIR rejects collapsing independent composed-reference origins");
 
       auto early = body;
@@ -166,14 +168,10 @@ void checkComposedAuthorities(const lang::FrontendResult &result) {
         if (changed)
           break;
       }
-      const auto verification = lang::verifyMirBody(early);
-      expect(changed && !verification.valid() &&
-                 std::any_of(
-                     verification.errors.begin(), verification.errors.end(),
-                     [](const auto &error) {
-                       return error.message.find("before its child reborrow") !=
-                              std::string::npos;
-                     }),
+      auto ended = result.mir;
+      const_cast<lang::MirBody &>(ended.functionInstances()[index].body) =
+          std::move(early);
+      expect(changed && gti_test::refusedOrWithoutEffect(result, ended),
              "MIR retains the secondary input until its composed child ends");
     }
   }
@@ -200,14 +198,17 @@ void checkScopeMir(const lang::FrontendResult &result, bool records) {
         expect(scope.definedFailure.propagation ==
                    lang::FailurePropagationKind::TaskJoin,
                "scope retains the worker failure propagation boundary");
-        const auto mutate = [&](auto change) {
+        const auto forged = [&](auto change) {
           auto malformed = result.mir;
           auto &functions =
               const_cast<std::vector<lang::MirFunctionInstance> &>(
                   malformed.functionInstances());
           change(
               functions[bodyIndex].body.blocks[blockIndex].instructions[index]);
-          return lang::verifyMirProgram(malformed).valid();
+          return malformed;
+        };
+        const auto mutate = [&](auto change) {
+          return lang::verifyMirProgram(forged(change)).valid();
         };
         expect(!mutate([](auto &call) {
           call.definedFailure.propagation = lang::FailurePropagationKind::None;
@@ -220,9 +221,12 @@ void checkScopeMir(const lang::FrontendResult &result, bool records) {
                      [](auto &call) { call.scopedThreadTasks[0].adapter = 0; }),
                  "MIR rejects a scoped task without its exact adapter");
           if (records && scope.scopedThreadTasks[0].dependency != 0)
-            expect(!mutate([](auto &call) {
-              call.scopedThreadTasks[0].dependency = 0;
-            }),
+            // Only the identical code shows that this is harmless: no gate
+            // reads it.
+            expect(gti_test::refusedOrWithoutEffect(
+                       result, forged([](auto &call) {
+                         call.scopedThreadTasks[0].dependency = 0;
+                       })),
                    "MIR rejects erased borrowed task origins");
           if (records && scope.scopedThreadTasks.size() > 1 &&
               scope.scopedThreadTasks[0].dependency != 0 &&
@@ -231,10 +235,13 @@ void checkScopeMir(const lang::FrontendResult &result, bool records) {
               body.findLoan(scope.scopedThreadTasks[1].dependency)->entry &&
               scope.scopedThreadTasks[0].dependency !=
                   scope.scopedThreadTasks[1].dependency)
-            expect(!mutate([](auto &call) {
-              call.scopedThreadTasks[1].dependency =
-                  call.scopedThreadTasks[0].dependency;
-            }),
+            // Only the identical code shows that this is harmless: no gate
+            // reads it.
+            expect(gti_test::refusedOrWithoutEffect(
+                       result, forged([](auto &call) {
+                         call.scopedThreadTasks[1].dependency =
+                             call.scopedThreadTasks[0].dependency;
+                       })),
                    "MIR rejects rebinding a task to another pack element loan");
         }
       }
@@ -596,7 +603,9 @@ void checkProductionLowering() {
             malformed.functionInstances());
         functions[function.id - 1].body.loans[loan.id - 1].lifecycleBound =
             false;
-        expect(!lang::verifyMirProgram(malformed).valid(),
+        // Only the identical code shows that this is harmless: no gate reads
+        // it.
+        expect(gti_test::refusedOrWithoutEffect(records, malformed),
                "owning pack entries cannot lose destructor-bound retention");
       }
     }

@@ -211,7 +211,7 @@ target_compile_features(gti_runtime_charconv_tests PRIVATE cxx_std_20)
 target_link_libraries(gti_runtime_charconv_tests PRIVATE gti_runtime)
 add_test(NAME charconv_runtime_boundary COMMAND gti_runtime_charconv_tests)
 add_executable(gti_mir_verifier_hardening_tests mir_verifier_hardening_tests.cpp)
-target_link_libraries(gti_mir_verifier_hardening_tests PRIVATE gti_compiler)
+target_link_libraries(gti_mir_verifier_hardening_tests PRIVATE gti_llvm_backend)
 add_test(NAME mir_verifier_hardening COMMAND gti_mir_verifier_hardening_tests)
 add_executable(gti_constructor_pack_field_tests constructor_pack_field_tests.cpp)
 target_link_libraries(gti_constructor_pack_field_tests PRIVATE gti_llvm_backend)
@@ -231,7 +231,7 @@ target_link_libraries(gti_mir_loan_normalization_tests PRIVATE gti_compiler)
 add_test(NAME mir_loan_normalization COMMAND gti_mir_loan_normalization_tests)
 
 add_executable(gti_borrow_carrier_receiver_tests borrow_carrier_receiver_tests.cpp)
-target_link_libraries(gti_borrow_carrier_receiver_tests PRIVATE gti_compiler)
+target_link_libraries(gti_borrow_carrier_receiver_tests PRIVATE gti_llvm_backend)
 add_test(NAME borrow_carrier_receivers COMMAND gti_borrow_carrier_receiver_tests)
 add_executable(gti_process_provider_target_tests process_provider_target_tests.cpp)
 target_link_libraries(gti_process_provider_target_tests PRIVATE gti_compiler gti_compiler)
@@ -551,7 +551,7 @@ add_test(NAME out_of_class_performance
 set_tests_properties(out_of_class_performance PROPERTIES TIMEOUT 180)
 add_executable(gti_cleanup_bound_borrow_mutation_tests
                cleanup_bound_borrow_mutation_tests.cpp)
-target_link_libraries(gti_cleanup_bound_borrow_mutation_tests PRIVATE gti_compiler)
+target_link_libraries(gti_cleanup_bound_borrow_mutation_tests PRIVATE gti_llvm_backend)
 add_test(NAME cleanup_bound_borrow_mutations
          COMMAND gti_cleanup_bound_borrow_mutation_tests)
 if(Python3_Interpreter_FOUND)
@@ -693,7 +693,8 @@ add_test(NAME parser_conditional_recovery
 set_tests_properties(parser_conditional_recovery PROPERTIES TIMEOUT 10)
 
 add_executable("gti_optimizer_tests" "${PROJECT_SOURCE_DIR}/tests/optimizer_tests.cpp")
-target_link_libraries("gti_optimizer_tests" PRIVATE gti_compiler)
+target_link_libraries("gti_optimizer_tests" PRIVATE gti_compiler
+                                                    gti_llvm_backend)
 add_test(NAME optimizer_foundation COMMAND gti_optimizer_tests)
 
 add_executable("gti_optimizer_safety_tests"
@@ -902,7 +903,7 @@ set_tests_properties(call_result_publication_runtime PROPERTIES TIMEOUT 240)
 
 
 add_executable(gti_view_field_tests view_field_tests.cpp)
-target_link_libraries(gti_view_field_tests PRIVATE gti_compiler)
+target_link_libraries(gti_view_field_tests PRIVATE gti_llvm_backend)
 add_test(NAME view_fields COMMAND gti_view_field_tests)
 add_test(NAME constructor_null_native_runtime
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/constructor_null_native_runtime_test.py" $<TARGET_FILE:gti>)

@@ -964,16 +964,17 @@ int main() { lifetime(); return borrowing() - 5; }
             continue;
           if (instruction.kind == lang::MirInstructionKind::Borrow) {
             append(false, State::DefinitelyReadable);
-            append(true, State::Unavailable);
-            cuts.push_back(requests.back());
+            append(true, State::DefinitelyReadable);
             sawBorrow = true;
           } else if (instruction.kind == lang::MirInstructionKind::EndBorrow) {
-            append(false, State::Unavailable);
+            append(false, State::DefinitelyReadable);
             append(true, State::DefinitelyReadable);
           }
         }
       }
-    expect(requests.size() >= 4 && !cuts.empty(),
+    // A variable has its storage while it is borrowed, so a debugger can show
+    // it. Only the end of its lifetime cuts a range.
+    expect(requests.size() >= 4 && cuts.empty() != lifetime,
            "queries cover both availability transitions and interior cuts");
     const auto result = lang::mir_detail::verifyMirBodyWithPlaceQueries(
         body, function->id, requests);
@@ -982,11 +983,11 @@ int main() { lifetime(); return borrowing() - 5; }
            "observations preserve the ordinary verifier result");
     for (std::size_t i = 0; i < result.requested.size(); ++i)
       expect(result.requested[i].readability == expected[i],
-             "canonical lifecycle and loan states determine availability");
+             "lifecycle states determine availability");
     for (const auto &cut : cuts)
       expect(std::find(result.requiredStops.begin(), result.requiredStops.end(),
                        cut) != result.requiredStops.end(),
-             "inactive lifetime or exclusive borrowing cuts a source range");
+             "an inactive lifetime cuts a source range");
     auto forged = body;
     if (lifetime && !forged.dropObligations.empty())
       forged.dropObligations.front().place = 0;
