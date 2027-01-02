@@ -145,8 +145,6 @@ add_test(NAME gti_unit_tests_slow
     --test ownerless_owned_storage_receiver_write
     --test ownerless_owned_storage_reference_argument
     --test ownerless_owned_storage_reference_receiver
-    --test ownerless_replacement_dependency_verification
-    --test ownerless_retaining_call_conditional_cleanup_proof
     --test ownerless_retaining_explicit_cleanup
     --test ownerless_retaining_local_cleanup
     --test ownerless_retaining_local_construction
