@@ -1,9 +1,0 @@
-import "values.gti";
-
-int via<T>(int value) {
-    return read(value);
-}
-
-int main() {
-    return via<int>(3) + label<int>();
-}

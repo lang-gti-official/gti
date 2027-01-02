@@ -1,4 +1,4 @@
-"""Programs that borrow through a compiled library, in enforcing mode."""
+"""Programs that borrow through a compiled library."""
 import os
 from pathlib import Path
 import re
@@ -7,7 +7,6 @@ import sys
 
 compiler = str(Path(sys.argv[1]).resolve())
 timeout = 60 * max(1, float(os.environ.get("GTI_TEST_TIME_SCALE") or "1"))
-native = dict(os.environ, GTI_NATIVE_BORROW_CHECK="1")
 manifest = 'manifest-version = 1\n[package]\nname = "%s"\nversion = "0.1.0"\n%s[targets.%s]\nkind = "%s"\nroot = "%s"\n'
 # The interface of the library writes out each lifetime that a result has.
 library = """export module api;
@@ -34,7 +33,7 @@ programs = {
 
 
 def run(command, directory):
-    return subprocess.run(command, cwd=directory, env=native, capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(command, cwd=directory, env=os.environ, capture_output=True, text=True, timeout=timeout)
 
 
 source = Path("api/src")

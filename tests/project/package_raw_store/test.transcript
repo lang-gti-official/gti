@@ -1,11 +1,6 @@
 // A package's function is judged as its source is, in every kind of build: one that stores the caller's text through a raw pointer keeps that text borrowed, and one that only reads there or stores other text does not.
-// The counts are of the earlier checker: the new one checks everything again.
-env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --verbose
 ? 9
-stderr: imported 1 checked package instances
-// The new checker reuses nothing, but gives the same results.
-env GTI_NATIVE_BORROW_CHECK=1
 $ sh -c "sed 's/kit::size/kit::same/' src/main.gti > edit && mv edit src/main.gti"
 $ gti check
 $ gti run

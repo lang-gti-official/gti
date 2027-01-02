@@ -1,5 +1,0 @@
-// No record of a native build answers for the interpreter, and what answers for the native engine starts no worker.
-// The records are the subject, and a build that enforces the lifetime check
-// keeps none of them. macro_engine_switch has builds that enforce it.
-env GTI_NATIVE_BORROW_CHECK=0
-$ python3 check.py "$GTI" records aot

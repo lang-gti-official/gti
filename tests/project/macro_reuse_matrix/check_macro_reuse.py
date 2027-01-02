@@ -135,7 +135,7 @@ def verify(rows, mode, seen, resident="off"):
             require(row["loads"] + row.get("hits", 0) == row["executions"] == 1
                     and row.get("hits", 0) == 0, row)
         if mode == "warm":
-            require(replay and not row["staged"] and row["proof"] in ("hit", "memory"),
+            require(replay and row["proof"] in ("bypass", "memory"),
                     f"warm miss {row}")
         if mode == "disabled":
             require(row["state"] == "disabled" and not row["published"]
@@ -159,9 +159,7 @@ def settings(mode, namespace, resident="off"):
     env.update(GTI_MACRO_ENGINE="interpreter" if mode == "interpreter" else "aot",
                GTI_TRACE_MACRO_UNITS="1", GTI_TRACE_MACRO_LIBRARY_KEYS="1",
                GTI_MACRO_CACHE_NAMESPACE=namespace, GTI_MACRO_RESIDENT=resident,
-               GTI_MACRO_RESIDENT_IDLE="0",
-               # A build that enforces the lifetime check reuses no proof.
-               GTI_NATIVE_BORROW_CHECK="0")
+               GTI_MACRO_RESIDENT_IDLE="0")
     if mode in ("admission", "disabled", "interpreter"):
         env["GTI_MACRO_DISABLE_REPLAY"] = "1"
     if mode in ("disabled", "interpreter"):

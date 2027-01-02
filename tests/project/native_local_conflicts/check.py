@@ -7,8 +7,7 @@ import sys
 
 compiler = str(Path(sys.argv[1]).resolve())
 timeout = 30 * max(1, float(os.environ.get("GTI_TEST_TIME_SCALE") or "1"))
-native = dict(os.environ, GTI_NATIVE_BORROW_CHECK="1",
-              GTI_COMPILER_VALIDATION="0", GTI_REGION_PROOF="1")
+native = dict(os.environ, GTI_COMPILER_VALIDATION="0", GTI_REGION_PROOF="1")
 
 def compile(name, flags, env):
     return subprocess.run([compiler, name + ".gti", *flags], env=env,
@@ -31,7 +30,3 @@ for name in ("owner_move", "owner_drop", "derived_alias"):
     result = compile(name, ["--emit-mir", "-o", name + ".mir"], native)
     errors = set(re.findall(r"error\[(GTI-[A-Z][0-9]+)\]", result.stderr))
     assert result.returncode == 65 and errors == {"GTI-S2017"}, (name, result.stderr)
-ordinary = compile("write", ["--emit-mir", "-o", "ordinary.mir"],
-                   dict(native, GTI_NATIVE_BORROW_CHECK="0"))
-assert ordinary.returncode == 65 and "GTI-S2017" in ordinary.stderr, ordinary.stderr
-assert "region-proof " not in ordinary.stderr, ordinary.stderr

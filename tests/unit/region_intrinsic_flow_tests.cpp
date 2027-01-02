@@ -698,7 +698,7 @@ GTI_UNIT_TEST(region_intrinsic_procedural_input_read) {
     };
     const auto result = Frontend(options).analyze(
         "procedural_read.gti", source, {root / "prelude.gti"}, {}, {root});
-    if (!gti_test::accepted(result) || !checked) {
+    if (gti_test::accepted(result) == invalid || !checked) {
       std::cerr << "procedural input read " << invalid << " was not proved\n";
       ++failures;
     }

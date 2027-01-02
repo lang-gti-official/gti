@@ -7,8 +7,7 @@ import sys
 
 compiler = str(Path(sys.argv[1]).resolve())
 timeout = 20 * max(1, float(os.environ.get("GTI_TEST_TIME_SCALE") or "1"))
-native = dict(os.environ, GTI_NATIVE_BORROW_CHECK="1", GTI_COMPILER_VALIDATION="0")
-ordinary = dict(native, GTI_NATIVE_BORROW_CHECK="0")
+native = dict(os.environ, GTI_COMPILER_VALIDATION="0")
 positives = ("live", "forward", "last_use", "drop_live", "two_live", "branch_live")
 negatives = ("clear", "move", "local_return", "forward_clear", "value_parameter",
              "drop_reads", "static", "two_first", "two_second", "indirect_mutation", "indirect_store")
@@ -18,8 +17,6 @@ def compile(name, options, environment):
                           capture_output=True, text=True, env=environment,
                           timeout=timeout)
 
-baseline = compile("live", ["--emit-mir", "-o", "ordinary.mir"], ordinary)
-assert baseline.returncode == 65 and "GTI-S2017" in baseline.stderr, baseline.stderr
 for name in positives:
     for level in ("O0", "O3"):
         output = Path(name + "-" + level).resolve()

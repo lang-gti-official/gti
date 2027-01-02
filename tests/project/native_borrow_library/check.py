@@ -1,4 +1,4 @@
-"""A library that lends its own changeable global, in enforcing mode."""
+"""A library that lends its own changeable global."""
 import os
 from pathlib import Path
 import re
@@ -7,7 +7,6 @@ import sys
 
 compiler = str(Path(sys.argv[1]).resolve())
 timeout = 60 * max(1, float(os.environ.get("GTI_TEST_TIME_SCALE") or "1"))
-native = dict(os.environ, GTI_NATIVE_BORROW_CHECK="1")
 manifest = """manifest-version = 1
 [package]
 name = "counts"
@@ -63,7 +62,7 @@ def build(name, body):
     (package / "gti.toml").write_text(manifest)
     (package / "src/library.gti").write_text(start + "export " + body + "\n")
     return subprocess.run([compiler, "build", "--progress=never"], cwd=package,
-                          env=native, capture_output=True, text=True,
+                          env=os.environ, capture_output=True, text=True,
                           timeout=timeout)
 
 for name, body in accepted.items():
