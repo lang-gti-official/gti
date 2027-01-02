@@ -3,7 +3,6 @@
 // storage). Moved unchanged from the former mir_borrow_audit_tests.cpp;
 // its source-observable cases are tests/ui/mir/borrow_audit cases.
 #include "../../src/compiler/mir_carrier_flow.h"
-#include "../../src/compiler/mir_declared_stores.h"
 #include "../../src/compiler/mir_invocation_queries.h"
 #include "../../src/compiler/mir_loan_liveness.h"
 #include "../../src/compiler/mir_storage_effects.h"
@@ -2005,6 +2004,24 @@ void run() {
 #include <string>
 
 namespace {
+// Whether the flow maps a store of a virtual call and knows what it keeps.
+bool hasResolvedVirtualStore(const MirCarrierFlow &flow, MirInstructionId call,
+                             MirCarrierRoot source,
+                             MirCarrierRoot destination) {
+  const auto stores = flow.mappedVirtualStores.find(call);
+  if (stores == flow.mappedVirtualStores.end())
+    return false;
+  const auto mapped = stores->second.find({source, destination});
+  if (mapped == stores->second.end() || !mapped->second)
+    return false;
+  const auto inputs = flow.retainingInputs.find(call);
+  if (inputs == flow.retainingInputs.end())
+    return false;
+  const auto input = inputs->second.find(source);
+  return input != inputs->second.end() && input->second &&
+         !input->second->empty();
+}
+
 // Cases over about 2 s of CPU run only in the daily slow tier
 // (gti_unit_tests_slow sets GTI_UNIT_SLOW=1); per-commit runs skip them.
 [[maybe_unused]] bool slowTier() {
@@ -2236,12 +2253,12 @@ GTI_UNIT_TEST(mir_declared_store_completeness) {
   flow.incompleteEffectInstructions = {3};
   flow.mappedVirtualStores[3][{formal, receiver}] = true;
   flow.mappedVirtualStores[3][{formal, parameter}] = false;
-  expect(mir_detail::hasResolvedVirtualStore(flow, 3, formal, receiver),
+  expect(hasResolvedVirtualStore(flow, 3, formal, receiver),
          "a declared store can be mapped even when other effects are unknown");
-  expect(!mir_detail::hasResolvedVirtualStore(flow, 3, formal, parameter),
+  expect(!hasResolvedVirtualStore(flow, 3, formal, parameter),
          "a mapped receiver cannot authorize a different destination");
   flow.mappedVirtualStores.clear();
-  expect(!mir_detail::hasResolvedVirtualStore(flow, 3, formal, receiver),
+  expect(!hasResolvedVirtualStore(flow, 3, formal, receiver),
          "a virtual store needs explicit mapping evidence");
   return 0;
 }

@@ -341,8 +341,7 @@ callable, and a note is where the callable is made. A missing judgment is
 `GTI-S2145`. A solver answer refused by its independent verifier remains an
 internal error.
 
-This conversion is for validation while the existing checker decides
-compilation. With proof hints requested, a diagnostic also identifies the
+With proof hints requested, a diagnostic also identifies the
 compilation, body and source of the borrow. The comparison report records the
 corresponding fields, concrete instances used by constant evaluation, and
 definitions omitted from the checked MIR. Only judged bodies receive an

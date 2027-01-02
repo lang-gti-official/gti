@@ -282,12 +282,12 @@ macro call is judged by itself, and then it runs:
   out of such an object, or out of a `VerifiedMacroUnit` made from one.
 - Nothing stored is used, and nothing is stored. Stores of macro programs,
   their proofs and their expansions, in memory, on disk, in a package or in an
-  editor, do not say which checker judged their content. An analysis that
-  enforces has none of them (`setProceduralVerificationCache`,
+  editor, do not say that this check judged their content. An analysis has
+  none of them (`setProceduralVerificationCache`,
   `storedMacroProofs`, and `cache` in `semantic_macro.cpp`). Only the compiled
   image of a macro that was judged in this run, and the results of that image,
   are kept: their key has the identity of that program, which names the check.
-  So each run of the compiler that enforces lowers, judges and expands every
+  So each run of the compiler lowers, judges and expands every
   macro it needs again, because no store could prove who judged its content.
   Such builds are slower, which is accepted until the stores say it.
 - The schemes come from the running analysis. They are made anew for each

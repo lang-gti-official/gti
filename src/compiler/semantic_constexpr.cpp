@@ -3731,7 +3731,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   }
   const bool requiresMir =
       expressionRoot || context.requireMir || closure->requiresMir;
-  // The old checker refused such a result before anything ran.
+  // A borrow of storage outside the constant is no constant.
   if (expressionRoot && result.detail.empty() &&
       result.failure == ConstantEvaluationFailure::UnsupportedExpression &&
       result.outsideStorage && containsBorrowedState(info->returnType))

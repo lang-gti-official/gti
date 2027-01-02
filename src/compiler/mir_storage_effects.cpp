@@ -935,8 +935,8 @@ MirVerificationResult analyzePersistentStorageEffects(
             std::span<const SymbolId> readySymbols) {
           lastQuery.reset();
           // With no live persistent/unknown origin there is no ambient loan to
-          // conflict with. Ordinary local/parameter/capture loans still use
-          // the existing checker; callers validate their concrete arguments.
+          // conflict with. The lifetime check judges local, parameter and
+          // capture loans; callers validate their concrete arguments.
           if (std::none_of(readySymbols.begin(), readySymbols.end(),
                            [&](SymbolId symbol) {
                              return symbol == 0 || isPersistent(symbol);

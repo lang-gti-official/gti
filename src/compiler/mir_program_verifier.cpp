@@ -11,7 +11,6 @@
 #include "mir_borrow_audits.h"
 #include "mir_carrier_flow.h"
 #include "mir_carrier_types.h"
-#include "mir_declared_stores.h"
 #include "mir_function_summary.h"
 #include "mir_loan_records.h"
 #include "mir_native_verification.h"

@@ -11223,7 +11223,7 @@ private:
              parameters[value.borrowArgument].kind != SemanticType::Reference &&
              parameters[value.borrowArgument].kind != SemanticType::TypePack;
     }();
-    // The earlier checker names what a payload borrows instead.
+    // No loan names what a payload borrows; its type does.
     if (value.info.type.kind == SemanticType::Enum &&
         value.info.traits.containsBorrowedState)
       return true;
@@ -26335,8 +26335,7 @@ private:
               // this use to the return statement for lifetime scheduling.
               // The call's loan names the object that the call selected. A
               // reference stored in that object has an address of its own,
-              // which has to be read from the selected field. The checks of
-              // the older loans do not know that form.
+              // which has to be read from the selected field.
               const MirPlaceId selectedField =
                   producer == *statement.value
                       ? 0

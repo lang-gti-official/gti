@@ -1,6 +1,6 @@
 #pragma once
 
-// Which borrow checker decides, and what is reported beside it. Everything that
+// What the borrow check reports beside its errors. Everything that
 // asks takes the answer from one object: `CompilationRequest` carries it
 // through the driver and `FrontendOptions` through an analysis. Only
 // `fromEnvironment` and `settleRegionCheckSetting`, which validates the

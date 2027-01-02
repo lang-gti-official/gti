@@ -418,9 +418,9 @@ public:
   const RegionScheme *stagedExpressionScheme = nullptr;
   class StagedRegionSchemes;
   // What outlives this analysis: stores of finished macro programs, of their
-  // proofs and of their results, in memory or on disk. Another checker may have
-  // judged what they hold, and no row says which. So with the lifetime check
-  // an analysis neither reads nor fills one.
+  // proofs and of their results, in memory or on disk. No row says
+  // that the lifetime check judged what it holds. So an analysis neither reads
+  // nor fills one.
   [[nodiscard]] const MacroProofAccess *storedMacroProofs() const;
   void setProceduralVerificationCache(std::shared_ptr<MirVerificationCache>);
   [[nodiscard]] std::vector<GenericBody> genericBodies() const {
