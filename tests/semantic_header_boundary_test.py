@@ -63,6 +63,9 @@ def main() -> None:
         "tests/unit/language_queries_tests.cpp",
         "tests/unit/mir_contract_forgery_tests.cpp",
         "tests/unit/semantic_request_reuse_tests.cpp",
+        # Asks the lifetime check about a program whose MIR was changed after
+        # the Frontend had finished, which needs the schemes of its classes.
+        "tests/unit/forged_mir.h",
         # Copies the semantic model and rechecks a second program on one
         # visitor. Frontend creates independent snapshots for each request.
         "tests/unit/projected_store_slots.cpp",
