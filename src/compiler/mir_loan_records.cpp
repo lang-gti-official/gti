@@ -30,6 +30,9 @@ struct Loan {
   bool used = false;
   // The first store that keeps the borrow in a variable and names its place.
   const MirInstruction *store = nullptr;
+  // The one place that the instructions it is handed to name for it.
+  MirPlaceId named = 0;
+  bool namedTwice = false;
 };
 
 [[nodiscard]] const std::vector<HirBindingId> *
@@ -201,6 +204,15 @@ MirVerificationResult verifyMirLoanRecords(const MirProgram &program,
     if (operand.loan != 0 && operand.loan < loans.size())
       loans[operand.loan].used = true;
   };
+  const auto handTo = [&](const MirOperand &operand) {
+    if (operand.kind != MirOperandKind::Loan || operand.place == 0 ||
+        operand.loan == 0 || operand.loan >= loans.size())
+      return;
+    Loan &handed = loans[operand.loan];
+    if (handed.named != 0 && handed.named != operand.place)
+      handed.namedTwice = true;
+    handed.named = operand.place;
+  };
   const auto useAll = [&](const std::vector<MirOperand> &operands) {
     std::for_each(operands.begin(), operands.end(), use);
   };
@@ -214,6 +226,15 @@ MirVerificationResult verifyMirLoanRecords(const MirProgram &program,
       useAll(instruction.operands);
       if (instruction.receiver)
         use(*instruction.receiver);
+      // One that makes a loan itself names the parent, and borrows from there.
+      if (!instruction.loan ||
+          (!instruction.operands.empty() &&
+           instruction.operands.front().kind == MirOperandKind::Loan &&
+           instruction.operands.front().loan == *instruction.loan)) {
+        std::ranges::for_each(instruction.operands, handTo);
+        if (instruction.receiver)
+          handTo(*instruction.receiver);
+      }
       if (makesLoan(instruction) && *instruction.loan < loans.size()) {
         Loan &made = loans[*instruction.loan];
         ++made.makers;
@@ -227,12 +248,16 @@ MirVerificationResult verifyMirLoanRecords(const MirProgram &program,
           !loans[instruction.operands.front().loan].store)
         loans[instruction.operands.front().loan].store = &instruction;
     }
+    const auto pass = [&](const std::vector<MirOperand> &arguments) {
+      useAll(arguments);
+      std::ranges::for_each(arguments, handTo);
+    };
     if (block.terminator.value)
-      use(*block.terminator.value);
-    useAll(block.terminator.targetArguments);
-    useAll(block.terminator.elseArguments);
+      pass({*block.terminator.value});
+    pass(block.terminator.targetArguments);
+    pass(block.terminator.elseArguments);
     for (const MirSwitchTarget &target : block.terminator.switchTargets)
-      useAll(target.arguments);
+      pass(target.arguments);
   }
 
   const auto *parameters = parametersOf(program, body, owner);
@@ -305,6 +330,22 @@ MirVerificationResult verifyMirLoanRecords(const MirProgram &program,
            (std::ranges::any_of(body.loans, madeForValue) ||
             !sameObject(*lender, *source)))) {
         refuse(loan, "is not borrowed from the loan of its value", known);
+        continue;
+      }
+    }
+
+    // With a place, the address is the one of that place. The native judgment
+    // takes the place from the first store of the borrow, or the one that all
+    // its users name. If they name several, it takes the borrow's own.
+    const MirPlaceId judged = known.store
+                                  ? known.store->operands.front().place
+                                  : (known.namedTwice ? 0 : known.named);
+    if (const MirPlace *lent = body.findPlace(operand.place);
+        lent && judged != 0 && !known.maker->result) {
+      const MirPlace *place = body.findPlace(judged);
+      if (!place || (!sameStorage(body, *place, *lent, operand.loan) &&
+                     !sameObject(*lent, *place))) {
+        refuse(loan, "does not borrow the place that its users name", known);
         continue;
       }
     }

@@ -347,6 +347,49 @@ int main() {
         return false;
       },
       "is not borrowed from the loan of its value");
+  // The address is the one of the borrowed place, and the judgment follows the
+  // place that the return or the variable names.
+  const auto otherField = [](MirBody &body) {
+    for (auto &block : body.blocks)
+      for (auto &instruction : block.instructions) {
+        if (instruction.kind != MirInstructionKind::Borrow ||
+            instruction.result || !instruction.loan ||
+            instruction.operands.size() != 1)
+          continue;
+        const MirPlace *lent =
+            body.findPlace(instruction.operands.front().place);
+        if (!lent || lent->projections.empty())
+          continue;
+        for (const auto &place : body.places)
+          if (place.id != lent->id && place.type == lent->type &&
+              place.root == lent->root && place.binding == lent->binding &&
+              place.projections.size() == lent->projections.size()) {
+            instruction.operands.front().place = place.id;
+            return true;
+          }
+      }
+    return false;
+  };
+  const std::string fields = R"(
+struct Two { int first; int second; };
+)";
+  failures += refused("another-returned-field", fields + R"(
+int& through(Two& two) {
+  int other = two.second;
+  return two.first;
+}
+int main() { Two two{1, 2}; return through(two) - 1; }
+)",
+                      otherField, "does not borrow the place that its users");
+  failures += refused("another-kept-field", fields + R"(
+int main() {
+  Two two{1, 2};
+  int other = two.second;
+  int& kept = two.first;
+  return kept + other - 3;
+}
+)",
+                      otherField, "does not borrow the place that its users");
   // A loop variable borrows what the iterator's reference designates.
   failures += refused(
       "another-element", R"(
