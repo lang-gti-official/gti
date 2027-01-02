@@ -122,7 +122,7 @@ GTI_UNIT_TEST(editor_body_diagnostics) {
     bool proof = false;
     if (baseline->check(before + edit + " return 0; } int main() { return 0; }",
                         nullptr, &proof) ||
-        !proof) {
+        proof) {
       std::cerr << "An early answer about borrows: " << edit << '\n';
       return 1;
     }

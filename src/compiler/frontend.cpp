@@ -2517,7 +2517,8 @@ Frontend::Frontend(FrontendOptions request) : options(std::move(request)) {
     // Qualification must see the original errors and the full definitions.
     // A saved analysis without a checked region row cannot certify a body.
     // An analysis for an observer alone qualifies nothing.
-    if (!options.inspectMir || !options.inspectionOnly)
+    if (!options.inspectionOnly ||
+        (!options.inspectMir && !options.regionObservation.enabled))
       options.overlook = {};
     options.reuseApplicationBodies = false;
     options.lowerLibraryOnlyInstanceBodies = true;
@@ -3303,7 +3304,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                                       options.completionOffset.has_value());
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
     semantic.setProjectedStoreRecording(options.recordProjectedStores);
-    semantic.setLambdaSchemeRecording(options.inspectSemantics || true);
+    semantic.setLambdaSchemeRecording(true);
     semantic.setProceduralVerificationCache(options.mirVerificationCache,
                                             options.mirLoweringJobs);
     semantic.setConstantInstanceRecording(true);
@@ -4949,8 +4950,6 @@ std::shared_ptr<const EditorBodyDiagnostics> EditorBodyDiagnostics::takeFrom(
       new EditorBodyDiagnostics(snapshot));
 }
 
-namespace {} // namespace
-
 bool EditorBodyDiagnostics::matchesSource(std::string_view source) const {
   const auto *unit =
       baseline->sourceGraph.findUnit(baseline->sourceGraph.entryUnit());
@@ -5084,9 +5083,15 @@ std::optional<std::vector<Diagnostic>> EditorBodyDiagnostics::checkEdit(
                            *prior,
                            *changed,
                            {}};
-  // Which values a borrow needs is a question for the whole program. Only the
-  // full analysis answers it.
-  (void)borrowProof;
+  // The lifetime check judges the whole program, so there is no early answer
+  // about borrows, for an error or for its absence. An empty answer would take
+  // away an error that the editor shows.
+  const auto *function = baseline->semantics.findFunction(*prior);
+  const bool viewResult =
+      function && function->returnType.kind == SemanticType::StringView;
+  if ((borrowProof || viewResult) && baseline->mirValid && recovery.empty())
+    input.verify = [](const SemanticModel &, SemanticInstanceProvider &,
+                      FunctionId) { return std::nullopt; };
   auto answer = context->diagnoseEditedBody(input, cancel);
   if (!answer)
     return std::nullopt;
