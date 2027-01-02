@@ -1,0 +1,38 @@
+// A loop lends each element, its fields and what a method returns from it, also when
+// the list itself is reached through a reference.
+//@ run-pass
+import std.vector;
+class Box {
+public:
+  mut int n;
+  Box(int n) : n(n) {}
+  mut int& open() mut { return this.n; }
+};
+void bump(mut int& number) { number += 1; }
+void grow(mut Box& box) { bump(box.n); }
+int total(mut std::vector<Box>& boxes) {
+  mut int sum = 0;
+  for (mut auto& box : boxes) {
+    grow(box);
+    mut Box& same = box;
+    bump(same.n);
+    bump(box.open());
+    sum += box.n;
+  }
+  return sum;
+}
+int main() {
+  mut std::vector<Box> boxes{};
+  boxes.push_back(Box(1));
+  boxes.push_back(Box(2));
+  mut std::vector<Box>& same = boxes;
+  if (total(same) != 9) { return 1; }
+  for (mut int i = 0; i < 3; i += 1) { bump(same[0u64].n); }
+  mut int count = 0;
+  mut int& counter = count;
+  while (counter < 5) {
+    mut int& next = counter;
+    bump(next);
+  }
+  return total(same) + count - 23;
+}

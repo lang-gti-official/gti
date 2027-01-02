@@ -1,0 +1,49 @@
+// Fields and nested fields of an object, reached through a reference to it, are lent
+// on their own: two of them at once, and through a reference field.
+//@ run-pass
+struct Box {
+  mut int n;
+  mut int m;
+  Box(int n, int m) : n(n), m(m) {}
+};
+struct Crate {
+  mut Box box;
+  Crate(int n, int m) : box(Box(n, m)) {}
+};
+class Holder<lifetime l> {
+public:
+  mut Box&<l> box;
+  Holder(mut Box&<l> box) : box(box) {}
+};
+void bump(mut int& number) { number += 1; }
+void grow(mut Box& box) { bump(box.n); }
+void add(mut int& to, mut int& from) {
+  to += from;
+  from += 1;
+}
+void twice(mut Holder& holder) {
+  grow(holder.box);
+  mut int& n = holder.box.n;
+  bump(n);
+}
+int main() {
+  mut Crate crate{1, 5};
+  mut Crate& same = crate;
+  bump(same.box.n);
+  {
+    mut Box& box = same.box;
+    grow(box);
+    add(box.n, box.m);
+    mut int& n = box.n;
+    mut int& m = box.m;
+    add(n, m);
+  }
+  if (crate.box.n != 14 || crate.box.m != 7) { return 1; }
+  {
+    mut Holder<_> holder{crate.box};
+    mut Holder<_>& same_holder = holder;
+    twice(same_holder);
+    grow(holder.box);
+  }
+  return crate.box.n - 17;
+}

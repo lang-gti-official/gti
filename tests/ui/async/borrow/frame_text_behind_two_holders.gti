@@ -1,0 +1,81 @@
+// Text goes into a list through an object that refers to another one that refers
+// to the list. Both are gone when the list is read, and the text still needs the
+// frame storage of its owner.
+//@ run-pass
+import std.async;
+import std.memory;
+import std.string_view;
+import std.vector;
+
+// It has no destructor, so nothing names it after its last use.
+class Word {
+  mut char bytes[8] = {' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
+public:
+  Word(char c) {
+    for (mut int i = 0; i < 8; i += 1) { this.bytes[i] = c; }
+  }
+  std::string_view view() {
+    unsafe { return std::assume_string_view(&this.bytes[0], uint64_t(8), this); }
+  }
+};
+// Refers to a list, and puts text into it.
+class Into<lifetime m, lifetime l> {
+  mut std::vector<std::string_view<l>>&<m> list;
+public:
+  Into(mut std::vector<std::string_view<l>>&<m> list) : list(list) {}
+  void add(std::string_view<l> text) mut { this.list.push_back(text); }
+};
+// Refers to an `Into`.
+class Through<lifetime k, lifetime m, lifetime l> {
+  mut Into<m, l>&<k> into;
+public:
+  Through(mut Into<m, l>&<k> into) : into(into) {}
+  void add(std::string_view<l> text) mut { this.into.add(text); }
+};
+void relay<lifetime m, lifetime l>(mut Into<m, l>& into, std::string_view<l> text) { into.add(text); }
+int32_t wrong(std::string_view text) { return text == "xxxxxxxx" ? 0 : 1; }
+async int32_t one_holder() {
+  Word word{'x'};
+  mut std::vector<std::string_view> list{};
+  {
+    mut Into<_, _> into{list};
+    into.add(word.view());
+  }
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(list[0u64]) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+async int32_t two_holders() {
+  Word word{'x'};
+  mut std::vector<std::string_view> list{};
+  {
+    mut Into<_, _> into{list};
+    mut Through<_, _, _> through{into};
+    through.add(word.view());
+  }
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(list[0u64]) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+async int32_t holder_in_a_call() {
+  Word word{'x'};
+  mut std::vector<std::string_view> list{};
+  {
+    mut Into<_, _> into{list};
+    relay(into, word.view());
+  }
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(list[0u64]) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+int main() {
+  return std::async::run(one_holder()) +
+         std::async::run(two_holders()) +
+         std::async::run(holder_in_a_call());
+}

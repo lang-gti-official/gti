@@ -1,0 +1,65 @@
+// A prefix `?` takes text out of an `expected`. The text needs the frame storage of its
+// owner, also when the `?` itself can suspend because a task is unfinished.
+//@ run-pass
+import std.async;
+import std.memory;
+import std.string_view;
+import std.vector;
+
+// It has no destructor, so nothing names it after its last use.
+class Word {
+  mut char bytes[8] = {' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
+public:
+  Word(char c) {
+    for (mut int i = 0; i < 8; i += 1) { this.bytes[i] = c; }
+  }
+  std::string_view view() {
+    unsafe { return std::assume_string_view(&this.bytes[0], uint64_t(8), this); }
+  }
+};
+int32_t wrong(std::string_view text) { return text == "xxxxxxxx" ? 0 : 1; }
+expected<std::string_view<l>, int32_t> asked<lifetime l>(std::string_view<l> text) {
+  if (text.empty()) { return unexpected(1); }
+  return text;
+}
+async int32_t zero() {
+  await std::async::yield_now();
+  return 0;
+}
+async expected<int32_t, int32_t> kept() {
+  Word word{'x'};
+  std::string_view kept = ?asked(word.view());
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(kept) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+async expected<int32_t, int32_t> into_a_list() {
+  Word word{'x'};
+  mut std::vector<std::string_view> list{};
+  list.push_back(?asked(word.view()));
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(list[0u64]) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+async expected<int32_t, int32_t> beside_a_task() {
+  Word word{'x'};
+  mut std::vector<std::string_view> list{};
+  {
+    auto pending = zero();
+    list.push_back(?asked(word.view()));
+    if (await pending != 0) { return 1; }
+  }
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(list[0u64]) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+int main() {
+  return std::async::run(kept()).value_or(2) + std::async::run(into_a_list()).value_or(2) +
+         std::async::run(beside_a_task()).value_or(2);
+}
