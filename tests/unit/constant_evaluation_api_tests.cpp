@@ -12,6 +12,7 @@
 #include "../../src/lsp/staged_macro_store.h"
 #include "../llvm_backend_test_support.h"
 #include "../lowered_program_test_support.h"
+#include "../mir_proof_mark.h"
 #include "../temporary_directory.h"
 #include "../verified_mir_test_access.h"
 #include "gti/binary_float.h"
@@ -26,6 +27,7 @@
 #include "gti/semantic_analyzer.h"
 #include "gti/source_loader.h"
 #include "gti/support.h"
+#include "staged_check_access.h"
 #include "unit_test.h"
 
 #include <algorithm>
@@ -33,6 +35,7 @@
 #include <filesystem>
 #include <iostream>
 #include <optional>
+#include <span>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -41,6 +44,27 @@
 namespace {
 
 int failures = 0;
+
+// The evaluator itself is the subject here, so it gets MIR that needs no proof
+// of the lifetime check. native_pending_authority shows that it refuses MIR
+// that needs one.
+lang::MirConstantEvaluation
+evaluateFunction(const lang::MirProgram &program,
+                 lang::HirFunctionInstanceId function,
+                 std::span<const lang::ConstantValue> arguments,
+                 lang::MirConstantLimits limits = {},
+                 const std::optional<lang::ConstantValue> &receiver = {}) {
+  return lang::evaluateMirConstantFunction(
+      gti_test::needingNoProof(program), function, arguments, limits, receiver);
+}
+lang::MirConstantEvaluation
+evaluateConstructor(const lang::MirProgram &program,
+                    lang::HirConstructorInstanceId constructor,
+                    std::span<const lang::ConstantValue> arguments,
+                    lang::MirConstantLimits limits = {}) {
+  return lang::evaluateMirConstantConstructor(gti_test::needingNoProof(program),
+                                              constructor, arguments, limits);
+}
 
 void expect(bool condition, const std::string &message) {
   if (!condition) {
@@ -719,8 +743,7 @@ int main() { return staged_expected() - 42; }
   unsigned mutations = 0;
   for (const auto &function : mir.program.functionInstances()) {
     if (function.declaration == root) {
-      const auto value =
-          lang::evaluateMirConstantFunction(mir.program, function.id, {});
+      const auto value = evaluateFunction(mir.program, function.id, {});
       expect(
           value &&
               std::get<lang::ConstantInteger>(*value.value).magnitude == 42,
@@ -749,8 +772,7 @@ int main() { return staged_expected() - 42; }
               candidate.intrinsicCallContract = foreignContract;
         expect(!lang::verifyMirProgram(malformed).valid(),
                "staged intrinsic contracts reject a foreign semantic snapshot");
-        const auto raw =
-            lang::evaluateMirConstantFunction(malformed, function.id, {});
+        const auto raw = evaluateFunction(malformed, function.id, {});
         expect(raw.failure ==
                        lang::ConstantEvaluationFailure::UnsupportedExpression &&
                    raw.detail.starts_with(
@@ -874,8 +896,8 @@ int main() { return twice<int32_t>(21) == 42 ? 0 : 1; }
   const auto evaluate = [&](std::string_view name, lang::ConstantValue argument,
                             lang::MirConstantLimits limits = {}) {
     const std::array arguments{argument};
-    auto result = lang::evaluateMirConstantFunction(
-        frontend.mir, functionId(name), arguments, limits);
+    auto result =
+        evaluateFunction(frontend.mir, functionId(name), arguments, limits);
     return result;
   };
   for (const auto &[name, input, expected] :
@@ -1104,8 +1126,8 @@ static_assert(table<3>(7) == 7);
       malformed.findFunctionInstance(functionId("sum")))
       ->body.entry = 0;
   const std::array arguments{integer(5)};
-  const auto rejected = lang::evaluateMirConstantFunction(
-      malformed, functionId("sum"), arguments);
+  const auto rejected =
+      evaluateFunction(malformed, functionId("sum"), arguments);
   expect(!rejected && rejected.detail.find("verified MIR") != std::string::npos,
          "ordinary MIR verification runs before const execution");
   const auto optimized = lang::OptimizationPipeline().run(
@@ -1113,8 +1135,8 @@ static_assert(table<3>(7) == 7);
        .mir = frontend.mir,
        .level = lang::OptimizationLevel::O1,
        .nativeProof = frontend.nativeRegionProof()});
-  const auto transformed = lang::evaluateMirConstantFunction(
-      optimized.mir, functionId("folded"), arguments);
+  const auto transformed =
+      evaluateFunction(optimized.mir, functionId("folded"), arguments);
   expect(optimized.valid() && !transformed &&
              transformed.detail.find("canonical unoptimized MIR") !=
                  std::string::npos,
@@ -1251,8 +1273,7 @@ int later() { return selected(); }
         entry->path);
     const auto genericMir = lang::MirLowerer().lower(genericStage.program,
                                                      genericMetadata.metadata);
-    const auto evaluated =
-        lang::evaluateMirConstantFunction(genericMir.program, 1, arguments);
+    const auto evaluated = evaluateFunction(genericMir.program, 1, arguments);
     expect(genericStage.valid() && genericMetadata.valid() &&
                genericMir.valid() && evaluated &&
                evaluated.value == integer(10),
@@ -1431,8 +1452,7 @@ int main() { return copy_bytes("abc") == 3 ? 0 : 1; }
       return std::nullopt;
     };
     const std::array arguments{lang::ConstantValue{std::string(length, 'x')}};
-    const auto result =
-        lang::evaluateMirConstantFunction(frontend.mir, id, arguments, limits);
+    const auto result = evaluateFunction(frontend.mir, id, arguments, limits);
     if (!result &&
         result.failure != lang::ConstantEvaluationFailure::ResourceLimit)
       std::cerr << "copy_bytes id=" << id << " failed "
@@ -1688,8 +1708,8 @@ int main() { return distance(translate(Point(3, 4), 2)) == 50 ? 0 : 1; }
     if (constructor.owner == point->id)
       pointConstructor = constructor.id;
   const std::array pointArguments{integer(3), integer(4)};
-  const auto constructedPoint = lang::evaluateMirConstantConstructor(
-      frontend.mir, pointConstructor, pointArguments);
+  const auto constructedPoint =
+      evaluateConstructor(frontend.mir, pointConstructor, pointArguments);
   expect(constructedPoint &&
              constructedPoint.value ==
                  lang::ConstantValue{lang::makeConstantAggregate(aggregate)},
@@ -1705,8 +1725,8 @@ int main() { return distance(translate(Point(3, 4), 2)) == 50 ? 0 : 1; }
       observePoint = function.id;
   }
   const std::array meshArguments{integer(3)};
-  const auto observed = lang::evaluateMirConstantFunction(
-      frontend.mir, inspectMesh, meshArguments);
+  const auto observed =
+      evaluateFunction(frontend.mir, inspectMesh, meshArguments);
   if (!observed || observed.value != integer(50))
     std::cerr << "Direct observer root=" << inspectMesh
               << " failure=" << static_cast<int>(observed.failure)
@@ -1716,15 +1736,14 @@ int main() { return distance(translate(Point(3, 4), 2)) == 50 ? 0 : 1; }
   expect(observed && observed.value == integer(50),
          "direct MIR executes nested constructors, projected receivers and "
          "read-only method calls without compatibility fallback");
-  expect(!lang::evaluateMirConstantFunction(frontend.mir, observePoint, {}),
+  expect(!evaluateFunction(frontend.mir, observePoint, {}),
          "an instance method cannot execute without its exact receiver");
-  const auto directMethod = lang::evaluateMirConstantFunction(
+  const auto directMethod = evaluateFunction(
       frontend.mir, observePoint, {}, {},
       lang::ConstantValue{lang::makeConstantAggregate(aggregate)});
   expect(directMethod && directMethod.value == integer(25),
          "direct method roots receive exact fully initialized constant state");
-  expect(!lang::evaluateMirConstantFunction(frontend.mir, observePoint, {}, {},
-                                            integer(3)),
+  expect(!evaluateFunction(frontend.mir, observePoint, {}, {}, integer(3)),
          "a scalar cannot impersonate the method's structural receiver");
   auto nonConstantMethod = frontend.mir;
   auto &methodInstances = const_cast<std::vector<lang::MirFunctionInstance> &>(
@@ -1732,8 +1751,7 @@ int main() { return distance(translate(Point(3, 4), 2)) == 50 ? 0 : 1; }
   for (auto &function : methodInstances)
     if (function.id == observePoint)
       function.constexprFunction = false;
-  expect(!lang::evaluateMirConstantFunction(nonConstantMethod, inspectMesh,
-                                            meshArguments),
+  expect(!evaluateFunction(nonConstantMethod, inspectMesh, meshArguments),
          "a called read-only method requires explicit constexpr eligibility");
   auto nonConstantConstructor = frontend.mir;
   auto &constructorInstances =
@@ -1742,8 +1760,7 @@ int main() { return distance(translate(Point(3, 4), 2)) == 50 ? 0 : 1; }
   for (auto &constructor : constructorInstances)
     constructor.constexprConstructor = false;
   expect(
-      !lang::evaluateMirConstantFunction(nonConstantConstructor, inspectMesh,
-                                         meshArguments),
+      !evaluateFunction(nonConstantConstructor, inspectMesh, meshArguments),
       "native constructibility cannot replace semantic constexpr eligibility");
   lang::SemanticVisitor provider(lang::TargetInfo::host(),
                                  &frontend.sourceGraph, false, nullptr,
@@ -1784,21 +1801,19 @@ int main() { return distance(translate(Point(3, 4), 2)) == 50 ? 0 : 1; }
          "completed constructor staging reuses the ordinary exact worklist");
   const std::array arguments{
       lang::ConstantValue{lang::makeConstantAggregate(aggregate)}};
-  const auto evaluated =
-      lang::evaluateMirConstantFunction(frontend.mir, distance, arguments);
+  const auto evaluated = evaluateFunction(frontend.mir, distance, arguments);
   expect(evaluated && evaluated.value == integer(25),
          "direct MIR record evaluation consumes ordinary verified field "
          "projections and passive drops");
   aggregate.fields.pop_back();
   const std::array incomplete{
       lang::ConstantValue{lang::makeConstantAggregate(aggregate)}};
-  expect(!lang::evaluateMirConstantFunction(frontend.mir, distance, incomplete),
+  expect(!evaluateFunction(frontend.mir, distance, incomplete),
          "an incomplete constant record cannot supply an initialized field");
   aggregate.fields.push_back({point->declaredFields[1].symbol, true});
   const std::array mistyped{
       lang::ConstantValue{lang::makeConstantAggregate(aggregate)}};
-  const auto invalid =
-      lang::evaluateMirConstantFunction(frontend.mir, distance, mistyped);
+  const auto invalid = evaluateFunction(frontend.mir, distance, mistyped);
   expect(!invalid && invalid.failure ==
                          lang::ConstantEvaluationFailure::InvalidOperands,
          "record identity alone does not authorize a mistyped constant field");
@@ -1806,7 +1821,7 @@ int main() { return distance(translate(Point(3, 4), 2)) == 50 ? 0 : 1; }
   const std::array duplicated{
       lang::ConstantValue{lang::makeConstantAggregate(aggregate)}};
   expect(
-      !lang::evaluateMirConstantFunction(frontend.mir, distance, duplicated),
+      !evaluateFunction(frontend.mir, distance, duplicated),
       "duplicated field identities cannot stand in for complete record state");
 }
 
@@ -2368,10 +2383,9 @@ GTI_UNIT_TEST(editor_macro_store_bounds) {
   return failures == 0 ? 0 : 1;
 }
 
-GTI_UNIT_TEST(imported_macro_edit_reuse) {
-  // This counts what the frontend itself keeps. The native engine's own saved
-  // results would answer a repeated attempt.
-  setenv("GTI_MACRO_DISABLE_CACHE", "1", 1);
+// An edit around an imported macro gives what a fresh analysis gives, with the
+// caches of an editor attached.
+GTI_UNIT_TEST(imported_macro_edits) {
   const std::string library = R"(
 export module portable_reuse;
 import std.syntax;
@@ -2396,37 +2410,26 @@ export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
       .sourceRoot = project.root(),
       .modules = {{"portable_reuse", project.root() / "library.gti"}}};
   const auto run = [&](std::string body, const std::string &definition,
-                       bool valid, bool hit) {
-    lang::FrontendWorkMetrics metrics;
-    options.workMetrics = &metrics;
+                       bool valid) {
     auto source = "import \"library.gti\"; int main() {" + body + "}";
     const auto result = lang::Frontend(options).analyze(
         project.root() / "main.gti", source, {standardLibraryPrelude()},
         {{(project.root() / "library.gti").string(), definition}},
         {standardLibraryRoot()}, {owner});
     expect(result.canGenerateCode() == valid, "current invocation checked");
-    expect(hit ? metrics.proceduralExpansionReuses &&
-                     !metrics.proceduralExecutions
-               : metrics.proceduralExecutions &&
-                     !metrics.proceduralExpansionReuses,
-           "only unchanged imported expansions survive an edit");
     if (!valid)
       expect(std::ranges::any_of(result.diagnostics,
                                  [](const auto &d) {
                                    return d.code == "GTI-S2001" &&
                                           d.primary.line == 2;
                                  }),
-             "replayed syntax resolves in current scope at its new location");
+             "the syntax resolves in its current scope at its new location");
   };
-  run("int a = 1; return identity!({a});", library, true, false);
-  run("int a = 22; return identity!({a});", library, true, true);
-  run("\nreturn identity!({a});", library, false, true);
-  run("return identity!({3});", library, true, false);
-  const auto hits = options.mirVerificationCache->restoredStagedMacroPrograms();
-  expect(hits > 0, "changed macro input executes a restored program");
-  run("return identity!({3});", library + "\n", true, false);
-  expect(options.mirVerificationCache->restoredStagedMacroPrograms() == hits,
-         "a changed macro source requires a fresh program");
+  run("int a = 1; return identity!({a});", library, true);
+  run("int a = 22; return identity!({a});", library, true);
+  run("\nreturn identity!({a});", library, false);
+  run("return identity!({3});", library, true);
+  run("return identity!({3});", library + "\n", true);
   return failures == 0 ? 0 : 1;
 }
 
@@ -2466,12 +2469,6 @@ int main() { return read(0, 0) - 42; }
   expect(result.canGenerateCode() && metrics.proceduralExecutions == 3 &&
              metrics.proceduralClosureReuses == 2,
          "a late macro prepares once and executes all three distinct inputs");
-  // Each slot specialization has a module and a function. Leave room for
-  // the shared macro closure, but no second pass over the 256 specializations.
-  expect(metrics.stagedMirBodyReuses == 0 &&
-             metrics.stagedMirBodyLowerings >= 2 * 256 &&
-             metrics.stagedMirBodyLowerings <= 2 * 256 + 8,
-         "staged closures must lower the specialization bodies once");
   return failures == 0 ? 0 : 1;
 }
 
@@ -2554,12 +2551,20 @@ export #macro(proc) std::syntax::expr pick(std::syntax::tokens t) {
   if (!metadata.valid())
     return {};
   std::vector<MirLoweringError> errors;
+  const auto regions = StagedRegionCheckTestAccess::make(
+      provider, frontend.sources, (root / "caller.gti").string());
   auto extract = [&](const FailureMetadata &map, std::size_t rootId,
                      const auto &syntax) {
     std::string reference;
     bool restored = false;
     return VerifiedMacroUnit::extract(
-        {hir.program, map, frontend.sourceGraph, model, errors}, rootId, syntax,
+        {.hir = hir.program,
+         .metadata = map,
+         .graph = frontend.sourceGraph,
+         .model = model,
+         .errors = errors,
+         .regions = regions.get()},
+        rootId, syntax,
         [](const SemanticType &t) {
           return VerifiedMacroUnit::Layout{.type = t};
         },

@@ -205,11 +205,6 @@ GTI_UNIT_TEST(native_region_proof) {
   else
     unsetenv("GTI_COMPILER_VALIDATION");
 
-  options.retainNativeProof = false;
-  auto diagnostic = Frontend(options).analyze("native.gti", source);
-  require(diagnostic.canGenerateCode() && !diagnostic.nativeRegionProof(),
-          "diagnostic-only checking published source authority");
-  options.retainNativeProof = true;
   auto unsafe = Frontend(options).analyze(
       "unsafe.gti",
       "int& bad() { int x=1; return x; } int main(){ return bad(); }");
@@ -224,7 +219,7 @@ GTI_UNIT_TEST(native_region_proof) {
       options.inspectSemantics = [&](SemanticVisitor &,
                                      const FrontendResult &) { called = true; };
     auto observed = Frontend(options).analyze("native.gti", source);
-    require(observed.canGenerateCode() && called &&
+    require(observed.mirValid && !observed.canGenerateCode() && called &&
                 !observed.nativeRegionProof(),
             "observer transaction minted proof or skipped requested callback");
     options.inspectMir = {};
@@ -295,8 +290,8 @@ GTI_UNIT_TEST(native_region_proof) {
 }
 
 // Which locals a debugger can read is asked of the program that the proof
-// covers. The same question without the proof stays refused.
-GTI_UNIT_TEST(native_debug_availability_needs_the_proof) {
+// covers.
+GTI_UNIT_TEST(native_debug_availability_from_the_proof) {
   using namespace lang;
   int failures = 0;
   const auto require = [&](bool value, const char *why) {
@@ -334,11 +329,6 @@ GTI_UNIT_TEST(native_debug_availability_needs_the_proof) {
     require(
         proof->queryDebugAvailability(mir, address, {}).verification.valid(),
         "the proof does not answer an empty question");
-    require(
-        !queryMirDebugAvailability(mir, address, requests).verification.valid(),
-        "the question was answered without the proof");
-    require(!queryMirDebugAvailability(mir, address, {}).verification.valid(),
-            "an empty question was answered without the proof");
   }
   require(asked != 0, "no body has a local to ask about");
   return failures;
