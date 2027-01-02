@@ -9,10 +9,6 @@
 #include <vector>
 
 namespace lang {
-namespace mir_detail {
-class NativeBorrowVerification;
-}
-
 // User diagnostics for MIR's borrow audits (mir_borrow_audits.h). MIR is the
 // authority for both: the raw-pointer audit's live-borrow finding
 // (GTI-S2102, an audit warning that strict mode promotes) and the
@@ -23,11 +19,11 @@ class NativeBorrowVerification;
 mirRawAuditDiagnostics(const MirProgram &program, const HirProgram &hir,
                        const std::string &fallbackSource);
 
-[[nodiscard]] std::vector<Diagnostic> mirPersistentStorageDiagnostics(
-    const MirProgram &program, const HirProgram &hir,
-    const std::string &fallbackSource,
-    std::vector<MirBodyAddress> &packageSources,
-    const mir_detail::NativeBorrowVerification *native = nullptr);
+[[nodiscard]] std::vector<Diagnostic>
+mirPersistentStorageDiagnostics(const MirProgram &program,
+                                const HirProgram &hir,
+                                const std::string &fallbackSource,
+                                std::vector<MirBodyAddress> &packageSources);
 
 // Task consumption (draft RFC 0015): a task that a normal path may destroy
 // while it is still owned (GTI-S2137), or that a `?` exit leaves owned

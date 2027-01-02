@@ -1419,12 +1419,9 @@ auto SemanticVisitor::Impl::validateReturnedReceiverRegion(
     }
     return false;
   };
-  // So does a pattern's name for a reference that the payload stores. Without
-  // the lifetime check, only a read-only one that nothing beside it can be
-  // taken for: a mutable one reaches no further than the receiver's borrow.
+  // So does a pattern's name for a reference that the payload stores.
   const auto *const selected = semanticPlace(value.get()).root;
-  if (!(selected && selected->selectedReference &&
-        (nativeConstants() || selected->selectedOnlySharedReference)) &&
+  if (!(selected && selected->selectedReference) &&
       std::any_of(places.begin(), places.end(),
                   [&](const SemanticLoanPlace &place) {
                     return place.receiver && place.root == 0 &&

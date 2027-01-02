@@ -388,8 +388,8 @@ MirVerificationResult
 MirBodyAnalysisManager::verifyEditedProgram(const MirProgram &candidate) const {
   if (!verifyEdits)
     return {};
-  return mir_detail::verifyMirProgramWithVerifiedBodies(
-      candidate, verifiedInput, nullptr, nativeVerification);
+  return mir_detail::verifyMirProgramWithVerifiedBodies(candidate,
+                                                        verifiedInput);
 }
 
 bool MirBodyAnalysisManager::accepts(const MirProgram &program) {

@@ -4015,7 +4015,7 @@ auto SemanticVisitor::Impl::textWithoutOwner(const Expr *expression) const
   // written lifetime or a consuming method names none. The text can still be
   // that of a thread-local variable. Only the lifetime check tells them apart.
   if (resolved->borrowOrigin == BorrowOriginKind::None)
-    return nativeConstants() && resolved->declaration != nullptr &&
+    return resolved->declaration != nullptr &&
            !resolved->declaration->hasCLinkage() &&
            (staticTextDeclaration(resolved->declaration->returnType(),
                                   info->type) ||
@@ -5992,7 +5992,6 @@ auto SemanticVisitor::Impl::completeBorrowQueryOnce(
       target, sourceGraph, false, workMetrics, sources, rawPointerAudit, false,
       TrustedBodyAnalysis::Complete, sourceDebugProfile, compileLimits,
       &semanticModel);
-  worker->nativeBorrowCheck = nativeConstants();
   if (state->idleCatalogs.empty())
     worker->catalog = catalog.snapshotForInstanceAnalysis();
   else {

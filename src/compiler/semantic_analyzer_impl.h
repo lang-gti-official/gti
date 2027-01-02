@@ -1,4 +1,3 @@
-#include "gti/borrow_check_options.h"
 #include "gti/mir_procedural.h"
 #pragma once
 
@@ -414,15 +413,10 @@ public:
   }
   // Workers share the request's StagedConstantResults, which carries it.
   std::shared_ptr<HirConstantInstances> constantInstances;
-  bool nativeBorrowCheck = false;
   // While the expression of a constant is judged: the scheme of the function
   // that stands for it, which no declaration describes.
   const RegionScheme *stagedExpressionScheme = nullptr;
   class StagedRegionSchemes;
-  // Whether the lifetime check judges what constants run, in a worker too.
-  [[nodiscard]] bool nativeConstants() const {
-    return BorrowCheckOptions::enforce;
-  }
   // What outlives this analysis: stores of finished macro programs, of their
   // proofs and of their results, in memory or on disk. Another checker may have
   // judged what they hold, and no row says which. So with the lifetime check
@@ -2619,8 +2613,6 @@ private:
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
     std::shared_ptr<HirConstantInstances> instances;
-    // SemanticVisitor::setNativeBorrowCheck, for the workers too.
-    bool nativeBorrowCheck = false;
     // The constants that the lifetime check did not accept or could not judge.
     // Whoever asked may take the failure for a "no", or drop its message with
     // the rest of an attempt. But it is no answer to any question of the
@@ -2680,9 +2672,7 @@ private:
   class ConstantSiteScope {
   public:
     ConstantSiteScope(const Impl &analyzer, const Expr &expression)
-        : results(analyzer.nativeConstants()
-                      ? analyzer.requestSession.stagedConstants.get()
-                      : nullptr) {
+        : results(analyzer.requestSession.stagedConstants.get()) {
       if (!results)
         return;
       site = {&expression, results->site};

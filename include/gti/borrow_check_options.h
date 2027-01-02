@@ -16,10 +16,6 @@ namespace lang {
 enum class RegionRecordMode { Disabled, CompareOnly, Store };
 
 struct BorrowCheckOptions {
-  // The RFC 0021 check decides, and an artifact needs its complete proof. No
-  // setting changes that.
-  static constexpr bool enforce = true;
-  static constexpr bool require = true;
   // GTI_REGION_PROOF=1: each error also names its body and its verdict, for the
   // tools that compare the check with others. No verdict changes.
   bool proofHints = false;
@@ -28,18 +24,13 @@ struct BorrowCheckOptions {
 
   [[nodiscard]] static BorrowCheckOptions fromEnvironment();
 
-  // Whether an accepted program needs the RFC 0021 check's judgment.
-  [[nodiscard]] bool needsProof() const { return enforce || require; }
   // Whether a build analyses every target for the report: the cache does not
   // say whether this check judged what it holds.
   [[nodiscard]] bool reports() const { return report.has_value(); }
-  // Whether a build may use no earlier result. A report and a qualification run
-  // have to see every body themselves. An enforcing build only stores what this
-  // check accepted, under keys that name the mode, `regionRulesVersion` and the
-  // compiler, so it can use that again.
-  [[nodiscard]] bool needsFreshAnalysis() const {
-    return reports() || (require && !enforce);
-  }
+  // Whether a build may use no earlier result. A report has to see every body
+  // itself. Any other build only stores what this check accepted, under keys
+  // that name `regionRulesVersion` and the compiler, so it can use that again.
+  [[nodiscard]] bool needsFreshAnalysis() const { return reports(); }
   // Whether `word` is among those of the report.
   [[nodiscard]] bool asks(std::string_view word) const;
   // Whether `records` is among them: a build then keeps a row for each accepted

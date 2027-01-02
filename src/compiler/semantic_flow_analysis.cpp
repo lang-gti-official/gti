@@ -604,7 +604,6 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
                 target, sourceGraph, toolingOccurrences, workMetrics, sources,
                 rawPointerAudit, requireFunctionDefinitions, trustedBodies,
                 sourceDebugProfile, compileLimits);
-            worker->nativeBorrowCheck = nativeConstants();
             worker->deferConstexprBodies = deferConstexprBodies;
             worker->catalog = catalog.snapshotForInstanceAnalysis();
             worker->semanticModel = semanticModel;
@@ -12047,7 +12046,6 @@ auto SemanticVisitor::Impl::runRawResultQuery(
                                        sources, RawPointerAuditMode::Warn,
                                        false, TrustedBodyAnalysis::Complete,
                                        sourceDebugProfile, compileLimits);
-  worker->nativeBorrowCheck = nativeConstants();
   // Every snapshot of the sealed catalog is identical, and the instance
   // analysis below asserts the worker's catalog unchanged on exit, so a
   // snapshot released by an earlier query is the same as a fresh one.

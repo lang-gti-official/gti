@@ -8,7 +8,6 @@
 #include "mir_carrier_flow.h"
 #include "mir_lowering_rounds.h"
 #include "mir_lowering_schedule.h"
-#include "mir_native_verification.h"
 #include "mir_source_debug.h"
 #include "mir_verification_session.h"
 #include "mir_verification_support.h"
@@ -293,11 +292,7 @@ MirLowerer::takeReachablePrefix(MirProgram &&program,
     const MirCarrierAnalysisScope scope(analysis);
     if (!exactDefinedFailureSummaries(deriveMirDefinedFailureEffects(program),
                                       program) ||
-        !(nativeVerification
-              ? mir_detail::verifyMirProgramWithVerifiedBodies(
-                    program, nullptr, nullptr, nativeVerification)
-              : verifyMirProgram(program, requiredMirVerificationComponents,
-                                 verification))
+        !mir_detail::verifyMirProgramWithVerifiedBodies(program, nullptr)
              .valid())
       return std::nullopt;
   }
@@ -305,29 +300,23 @@ MirLowerer::takeReachablePrefix(MirProgram &&program,
 }
 
 MirLoweringResult
-MirLowerer::lower(const HirProgram &source,
-                  const FailureMetadata &failureMetadata) const {
-  return lower(source, failureMetadata, ProofRetention::Remember);
+MirLowerer::lowerForDiagnostics(const HirProgram &source,
+                                const FailureMetadata &failureMetadata) const {
+  return lower(source, failureMetadata);
 }
 
 MirLoweringResult
-MirLowerer::lowerForDiagnostics(const HirProgram &source,
-                                const FailureMetadata &failureMetadata) const {
-  return lower(source, failureMetadata, ProofRetention::Discard);
-}
-
-MirLoweringResult MirLowerer::lower(const HirProgram &source,
-                                    const FailureMetadata &failureMetadata,
-                                    ProofRetention retention) const {
+MirLowerer::lower(const HirProgram &source,
+                  const FailureMetadata &failureMetadata) const {
   // A contextual lowering has its own provisional policy. Do not import
   // or publish ordinary body/lowering receipts from any round or retry.
-  if (nativeVerification && verification) {
+  if (verification) {
     auto isolated = *this;
     isolated.verification = nullptr;
-    return isolated.lower(source, failureMetadata, ProofRetention::Discard);
+    return isolated.lower(source, failureMetadata);
   }
   mir_detail::discardRecentMirVerifications();
-  MirLoweringResult result = lowerVerified(source, failureMetadata, retention);
+  MirLoweringResult result = lowerVerified(source, failureMetadata);
   if (result.valid() || (!shareExitCleanup_ && !shareFailureCleanup_)) {
     return result;
   }
@@ -349,22 +338,21 @@ MirLoweringResult MirLowerer::lower(const HirProgram &source,
   if (shareExitCleanup_) {
     ++cleanupSharingStatistics_.exitSharingProgramFallbacks;
     const Unshared unsharedExits(shareExitCleanup_);
-    result = lowerVerified(source, failureMetadata, retention);
+    result = lowerVerified(source, failureMetadata);
     if (result.valid() || !shareFailureCleanup_) {
       return result;
     }
     result = {};
     const Unshared unsharedFailureCleanup(shareFailureCleanup_);
-    return lowerVerified(source, failureMetadata, retention);
+    return lowerVerified(source, failureMetadata);
   }
   const Unshared unsharedFailureCleanup(shareFailureCleanup_);
-  return lowerVerified(source, failureMetadata, retention);
+  return lowerVerified(source, failureMetadata);
 }
 
 MirLoweringResult
 MirLowerer::lowerVerified(const HirProgram &source,
-                          const FailureMetadata &failureMetadata,
-                          ProofRetention retention) const {
+                          const FailureMetadata &failureMetadata) const {
   auto result = lowerProgram(source, failureMetadata);
   if (!result.valid())
     return result;
@@ -376,11 +364,7 @@ MirLowerer::lowerVerified(const HirProgram &source,
   if (verification)
     verification->finishedProgram(true);
   const auto proof =
-      nativeVerification || retention == ProofRetention::Discard
-          ? mir_detail::verifyMirProgramWithVerifiedBodies(
-                result.program, nullptr, verification, nativeVerification)
-          : verifyMirProgram(result.program, requiredMirVerificationComponents,
-                             verification);
+      mir_detail::verifyMirProgramWithVerifiedBodies(result.program, nullptr);
   if (verification)
     verification->finishedProgram(false);
   for (const auto &error : proof.errors)
@@ -406,8 +390,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
   definedFailureEffects.destructors.assign(source.destructorInstances().size(),
                                            true);
   MirLoweringResult result;
-  result.program.nativeBorrowProofRequired_ = nativeVerification != nullptr;
-  result.program.stagedForNativeCheck_ = nativeVerification && stages;
+  result.program.nativeBorrowProofRequired_ = true;
+  result.program.stagedForNativeCheck_ = stages;
   if (!source.valid()) {
     result.program.valid_ = false;
     return result;

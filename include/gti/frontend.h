@@ -35,9 +35,7 @@
 
 namespace lang {
 class NativeConstantCoverage;
-namespace mir_detail {
-class NativeBorrowVerification;
-}
+namespace mir_detail {}
 
 struct RegionCheckReport;
 struct RegionCheckObservation;
@@ -133,9 +131,6 @@ struct FrontendOptions {
     bool digests = false;
   } regionObservation;
 
-  [[nodiscard]] bool needsRegionFacts() const {
-    return borrowCheck.needsProof() || inspectMir;
-  }
   // For the same inspection only: an error for which this is true does not end
   // the analysis and is not in its result, which therefore says nothing about
   // the program. The errors that the RFC 0021 check replaces hide what it says
@@ -514,7 +509,7 @@ private:
 
   HirLoweringResult
   lowerHir(const FrontendResult &result, SemanticVisitor &semantic,
-           bool includeLibraryBodies, bool bindPackages,
+           bool includeLibraryBodies,
            const std::unordered_set<const FunctionDecl *> &packageSources,
            LoweringReuse *reuse, bool importedBodies = false) const;
   struct WholeJudgment;
@@ -534,7 +529,6 @@ private:
   void
   retainNativeRegionProof(const std::filesystem::path &entryPath,
                           FrontendResult &result, SemanticVisitor &semantic,
-                          const mir_detail::NativeBorrowVerification *native,
                           const NativeConstantCoverage *constantCoverage) const;
 
   FrontendOptions options;

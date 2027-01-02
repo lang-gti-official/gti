@@ -10,18 +10,13 @@
 #include <vector>
 
 namespace lang {
-namespace mir_detail {
-class NativeBorrowVerification;
-}
-
 class Frontend;
 class OptimizationPipeline;
 
 // A successful fresh judgment of one final frontend lowering transaction.
 // Only Frontend can issue it, while the exact HIR and semantic provider used
 // by that lowering are alive. Reports, providers and arbitrary MIR supplied
-// by callers cannot construct this object. Only the explicitly selected
-// native policy may omit its owned legacy caller-store rule.
+// by callers cannot construct this object.
 class NativeRegionProof {
 public:
   [[nodiscard]] const MirProgram &sourceMir() const {
@@ -48,9 +43,6 @@ public:
       std::span<const MirDebugAvailabilityRequest> requests) const;
 
 private:
-  [[nodiscard]] std::unique_ptr<const mir_detail::NativeBorrowVerification>
-  verificationContext() const;
-
   NativeRegionProof(
       MirSource source,
       std::vector<std::pair<MirBodyAddress, RegionRelations>> rows)

@@ -9,7 +9,6 @@
 #include "gti/staged_dependency_cache.h"
 #include "gti/support.h"
 #include "mir_body_verification_key.h"
-#include "mir_native_verification.h"
 #include "mir_staged_program_codec.h"
 #include "mir_verification_queries.h"
 #include "mir_verification_session.h"
@@ -4891,33 +4890,8 @@ private:
 } // namespace
 
 std::unique_ptr<StagedMirProgram>
-StagedMirProgram::lower(const HirProgram &source,
-                        const FailureMetadata &metadata,
-                        mir_detail::VerificationSession *reuse,
-                        std::vector<MirLoweringError> &errors) {
-  // This path performs every final borrow, cleanup and whole-program check.
-  // The owned result itself witnesses the check, so no second snapshot is
-  // needed.
-  MirLowerer lowerer(reuse);
-  if (reuse)
-    lowerer.functionJobs = reuse->bodyJobs;
-  auto result = lowerer.lowerForDiagnostics(source, metadata);
-  if (!result.valid() || result.program.requiresNativeBorrowProof()) {
-    errors = std::move(result.errors);
-    if (result.program.requiresNativeBorrowProof())
-      errors.push_back(
-          {.message = "staging requires native borrow proof authority"});
-    return nullptr;
-  }
-  return std::unique_ptr<StagedMirProgram>(
-      new StagedMirProgram(std::move(result.program)));
-}
-
-std::unique_ptr<StagedMirProgram>
 StagedMirProgram::lowerNative(const StagedMirInput &input) {
-  const mir_detail::NativeBorrowVerification native;
   MirLowerer lowerer;
-  lowerer.nativeVerification = &native;
   lowerer.recordScopeEnds = true;
   lowerer.stages = true;
   if (input.reuse)
@@ -4933,168 +4907,10 @@ StagedMirProgram::lowerNative(const StagedMirInput &input) {
       new StagedMirProgram(std::move(result.program)));
 }
 
-// An ordinary constant's stored program is used without verifying it again,
-// whether or not the compiler validates itself, so validation changes no
-// receipt or effect a build records.
-static bool trustsStoredConstant(const MirProgram &program) {
-  return std::ranges::none_of(program.functionInstances(),
-                              &MirFunctionInstance::proceduralFunction);
-}
-// Under GTI_COMPILER_VALIDATION a trusted program is verified too, with no
-// reuse session, so the check records nothing. A stored record that does not
-// verify is what validation exists to find: it stops the build.
-static void checkTrustedStoredConstant(const MirProgram &program,
-                                       const SemanticModel &model,
-                                       const std::string &key) {
-  if (!loweredProgramSealValidation())
-    return;
-  const auto result =
-      mir_detail::verifyMirProgramWithVerifiedBodies(program, nullptr);
-  if (result.valid())
-    return;
-  std::string record, names;
-  for (const unsigned char byte : key) {
-    constexpr std::string_view hex = "0123456789abcdef";
-    record += hex[byte >> 4];
-    record += hex[byte & 15];
-  }
-  for (const auto &function : program.functionInstances())
-    if (const auto *info = model.findFunction(function.declaration))
-      names += (names.empty() ? "" : ", ") + info->qualifiedName;
-  std::fprintf(stderr,
-               "internal compiler error: the stored constant program %s "
-               "(%s) does not verify: %s\n",
-               record.c_str(), names.c_str(),
-               result.errors.front().message.c_str());
-  std::abort();
-}
-
 std::unique_ptr<StagedMirProgram>
-StagedMirProgram::prepare(const StagedMirInput &input, std::string *reference) {
-  const auto &[hir, metadata, graph, model, errors, session, stored,
-               canRetryPending, regions] = input;
-  if (regions)
-    return lowerNative(input);
-  if (!stored || !session)
-    return lower(hir, metadata, session, errors);
-  auto &cache = *stored;
-  auto &reuse = *session;
-  const bool procedural = reference != nullptr;
-  reuse.recording = {.macro = procedural};
-  const auto record = [&](const StagedMirProgram &program, std::string key,
-                          std::string bytes) {
-    if (!reuse.effects)
-      return;
-    auto &row = reuse.recording;
-    row.prepared = 1;
-    row.verified = procedural || !trustsStoredConstant(program.program());
-    if (!bytes.empty()) {
-      row.key = std::move(key);
-      row.bytes = std::move(bytes);
-    }
-    reuse.effects->keep(std::move(row));
-    row = {};
-  };
-  const auto *store = cache.stagedMacroStore();
-  if (!store) {
-    auto result = lower(hir, metadata, &reuse, errors);
-    if (result)
-      record(*result, {}, {});
-    return result;
-  }
-  mir_detail::StagedLocals locals;
-  const auto key = [&] {
-    const PhaseTimeScope phase("staged-program-input-key");
-    auto key = mir_detail::stagedInputKey(hir, metadata, graph, model, locals);
-    if (!procedural && !key.empty())
-      key.insert(0, StagedMacroStore::constantKeyPrefix);
-    return key;
-  }();
-  constexpr std::string_view pendingHint =
-      "retry-incomplete-procedural-closure-v1";
-  if (reference && !key.empty()) {
-    mir_detail::MacroInvocation invocation{.key = key};
-    *reference = mir_detail::StagedProgramCodec::reference(invocation);
-    if (reuse.effects)
-      reuse.effects->program = key;
-  }
-  if (!key.empty()) {
-    if (const auto entry = store->read(key)) {
-      if (*entry == pendingHint) {
-        if (canRetryPending) {
-          // The same incomplete HIR previously failed ordinary lowering. The
-          // caller registers live body needs and retries in a new HIR closure.
-          const PhaseTimeScope phase("staged-program-wait-on-current-helper");
-          return nullptr;
-        }
-      } else {
-        const PhaseTimeScope phase("staged-program-restore");
-        auto *const effects = std::exchange(reuse.effects, nullptr);
-        auto program = mir_detail::StagedProgramCodec::decode(
-            *entry, hir, metadata, model, locals);
-        const bool trusted = program && program->valid() && !procedural &&
-                             trustsStoredConstant(*program);
-        if (trusted)
-          checkTrustedStoredConstant(*program, model, key);
-        if (program && program->valid() &&
-            (trusted || (verifyFailureMetadata(metadata).valid() &&
-                         mir_detail::verifyMirProgramWithVerifiedBodies(
-                             *program, nullptr, &reuse)
-                             .valid()))) {
-          if (procedural)
-            cache.recordStagedMacroReplay();
-          else
-            cache.recordStagedConstantReplay();
-          auto result = std::unique_ptr<StagedMirProgram>(
-              new StagedMirProgram(std::move(*program)));
-          result->restored_ = true;
-          // The project store is trusted less than a macro proof. Put what a
-          // fresh lowering proves into the proof, and only if it also gives
-          // the stored program. The build itself goes on with that one.
-          if (effects && reuse.proveAgain) {
-            const PhaseTimeScope phase("staged-program-prove-again");
-            reuse.effects = effects;
-            reuse.effectsOnly = true;
-            const auto start = std::chrono::steady_clock::now();
-            std::vector<MirLoweringError> ignored;
-            const auto fresh = lower(hir, metadata, &reuse, ignored);
-            reuse.effectsOnly = false;
-            const bool same =
-                fresh && mir_detail::StagedProgramCodec::encode(
-                             fresh->program(), model, locals) == *entry;
-            if (same)
-              record(*fresh, key, *entry);
-            else
-              effects->complete = false;
-            if (std::getenv("GTI_TRACE_MACRO_UNITS"))
-              std::fprintf(
-                  stderr, "macro-prove-again same=%u us=%llu\n", unsigned(same),
-                  static_cast<unsigned long long>(
-                      std::chrono::duration_cast<std::chrono::microseconds>(
-                          std::chrono::steady_clock::now() - start)
-                          .count()));
-          } else if (effects)
-            effects->complete = false;
-          return result;
-        }
-        reuse.effects = effects;
-      }
-    }
-  }
-  auto result = lower(hir, metadata, &reuse, errors);
-  if (!result && canRetryPending && !key.empty())
-    store->writeRetryHint(key, pendingHint);
-  std::string bytes;
-  if (result && !key.empty()) {
-    const PhaseTimeScope phase("staged-program-encode");
-    bytes = mir_detail::StagedProgramCodec::encode(result->program(), model,
-                                                   locals);
-    if (!bytes.empty())
-      store->write(key, bytes);
-  }
-  if (result)
-    record(*result, key, std::move(bytes));
-  return result;
+StagedMirProgram::prepare(const StagedMirInput &input) {
+  // Nothing runs before the lifetime check has judged it.
+  return input.regions ? lowerNative(input) : nullptr;
 }
 
 MirConstantEvaluation StagedMirProgram::evaluate(

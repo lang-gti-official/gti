@@ -3982,12 +3982,7 @@ void printUnreachedTarget(const BorrowCheckOptions &options,
 
 struct BuildRegionCheck::State {
   std::string setting;
-  // One analysis can lower a program again; the last MIR counts.
-  std::optional<RegionCheckReport> report;
-  std::string text;
   bool keepsText = false;
-  bool native = false;
-  std::string callbackSummary;
   std::vector<Diagnostic> overlooked;
 
   bool asks(std::string_view name) const { return hasWord(setting, name); }
@@ -3997,51 +3992,19 @@ struct BuildRegionCheck::State {
       const std::lock_guard lock(checkedMirMutex);
       return checkedMirWanted;
     }();
-    native = options.borrowCheck.enforce;
-    if (native) {
-      options.regionObservation = {true, keepsText, asks("records")};
-      return;
-    }
-    options.inspectMir = [this](RegionSchemeProvider &schemes,
-                                const HirProgram &hir, const MirProgram &mir) {
-      if (keepsText)
-        text = MirPrinter().print(mir);
-      const PhaseTimeScope timeScope("region-check");
-      const UncountedWork uncounted;
-      if (asks("callbacks")) {
-        regions::GlobalEffectsTable effects;
-        report = regions::checkWithCallbackEffects(
-            hir, mir, schemes, asks("records"), "live", effects);
-        std::size_t unknown = 0, obligations = 0;
-        for (const auto &[key, row] : effects) {
-          unknown += !row.known;
-          obligations += row.obligations.size();
-        }
-        callbackSummary = "region-check callback comparison: rows=" +
-                          std::to_string(effects.size()) +
-                          " unknown=" + std::to_string(unknown) +
-                          " obligations=" + std::to_string(obligations) + "\n";
-        return;
-      }
-      report = checkRegions(hir, mir, schemes, asks("records"));
-      settleRegionBodies(hir, mir, schemes, *report, asks("records"));
-    };
+    options.regionObservation = {true, keepsText, asks("records")};
   }
 
   const RegionCheckReport *observation(const FrontendResult &result) const {
-    if (native)
-      return result.regionObservation ? result.regionObservation->report.get()
-                                      : nullptr;
-    return report ? &*report : nullptr;
+    return result.regionObservation ? result.regionObservation->report.get()
+                                    : nullptr;
   }
 
   std::set<std::string> print(const FrontendResult &result) {
     {
       const std::lock_guard lock(checkedMirMutex);
-      checkedMir =
-          native ? (result.regionObservation ? result.regionObservation->mir
-                                             : std::string())
-                 : std::move(text);
+      checkedMir = result.regionObservation ? result.regionObservation->mir
+                                            : std::string();
     }
     const RegionCheckReport *checked = observation(result);
     std::string message =
@@ -4050,10 +4013,6 @@ struct BuildRegionCheck::State {
       message = formatPastRefusal(overlooked, message);
     std::cerr << message;
     const bool judged = !message.starts_with("region-check NOT JUDGED");
-    if (judged && overlooked.empty() && result.inspectionGap.empty() &&
-        result.hirValid && result.mirValid && !result.cancelled &&
-        !result.hadSuppressedDiagnostics && checked && checked->hasMir)
-      std::cerr << callbackSummary;
     if (judged && !result.inspectionGap.empty())
       std::cerr
           << "region-check NOT JUDGED: what nothing calls or only a constant "

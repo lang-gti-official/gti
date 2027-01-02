@@ -87,10 +87,7 @@ scriptIdentity(const ProjectBuildPlan &project, const BuildScriptPlan &plan,
   identity.add("cxx", options.cppCompiler);
   if (plan.source) {
     identity.add("gti-compiler", options.compilerIdentity);
-    if (options.borrowCheck.needsProof())
-      identity.add("region-check.required", regionRulesVersion);
-    if (options.borrowCheck.enforce)
-      identity.add("region-check.native-caller-store", regionRulesVersion);
+    identity.add("region-check.only", regionRulesVersion);
     identity.add("macro-engine", proceduralEngine());
     identity.add("host-cxx", options.hostCppCompiler);
     if (project.backend() != BackendKind::Cpp)

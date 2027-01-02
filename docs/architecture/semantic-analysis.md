@@ -4231,9 +4231,8 @@ lifetime validity belongs to MIR ([MIR](mir.md#body-local-lifetime-validity)).
 
 ## Loan Flow
 
-Borrows are checked on MIR, not here: by the [borrow checker with
-lifetimes](borrow-checker.md), or under `GTI_NATIVE_BORROW_CHECK=0` by the
-[earlier one](mir.md#body-local-lifetime-validity) (RFC 0004). MIR derives every
+Borrows are checked on MIR, not here, by the [borrow checker with
+lifetimes](borrow-checker.md). MIR derives every
 loan, its parent, carriers and end points from its own places, and semantic
 analysis has no loan: no loan identity, loan registry, carrier list, use, region
 or end point exists in the semantic model, and `BindingInfo` and the range plan

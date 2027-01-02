@@ -8,7 +8,6 @@
 namespace lang {
 namespace mir_detail {
 struct LoweringInputs;
-class NativeBorrowVerification;
 } // namespace mir_detail
 
 // Transient construction diagnostics, not part of serialized executable MIR.
@@ -93,7 +92,6 @@ private:
   takeReachablePrefix(MirProgram &&program, const HirProgram &reachable,
                       const FailureMetadata &metadata) const;
 
-  const mir_detail::NativeBorrowVerification *nativeVerification = nullptr;
   mir_detail::VerificationSession *verification = nullptr;
   unsigned functionJobs = 1;
   // Fill MirBody::scopeEnds.
@@ -107,15 +105,9 @@ private:
   static thread_local bool shareExitCleanup_;
   static thread_local MirCleanupSharingStatistics cleanupSharingStatistics_;
 
-  enum class ProofRetention { Remember, Discard };
-  [[nodiscard]] MirLoweringResult lower(const HirProgram &source,
-                                        const FailureMetadata &failureMetadata,
-                                        ProofRetention retention) const;
-
   [[nodiscard]] MirLoweringResult
   lowerVerified(const HirProgram &source,
-                const FailureMetadata &failureMetadata,
-                ProofRetention retention) const;
+                const FailureMetadata &failureMetadata) const;
 
   [[nodiscard]] MirLoweringResult
   lowerProgram(const HirProgram &source,

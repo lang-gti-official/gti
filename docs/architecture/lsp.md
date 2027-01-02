@@ -399,18 +399,9 @@ diagnostics only when it reproduces the complete published set, including the
 source ranges and related information, and can check the new body. An error
 from another declaration remains the responsibility of the full check.
 
-For an eligible body edit with valid types, the worker lowers that function
-and its concrete callees against the retained semantic facts. It runs the
-compiler’s MIR borrow and cleanup checks. A rejection owned by the edited
-function can publish immediately, together with its local loan locations.
-A subsequent repair can withdraw that rejection after the same checks pass.
-Clients that enable staged diagnostics see `borrowChecking` on these updates.
-These early answers are those of the earlier borrow checker, which only
-`GTI_NATIVE_BORROW_CHECK=0` selects. By default there is no early answer about
-borrows, neither an error nor its withdrawal, and the complete frontend reports
-both.
-Incomplete lowering, nonlocal findings or a changed dependency defer the
-answer to project verification.
+There is no early answer about borrows, neither an error nor its withdrawal.
+Which values a borrow needs is a question for the whole program, so the complete
+frontend reports it.
 
 The complete frontend still checks callers, lifetimes, cleanup and MIR for
 every settled edit. Its diagnostics replace the partial result and its snapshot

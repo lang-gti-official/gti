@@ -266,7 +266,6 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
   requestSession.stagedConstants->instances = constantInstances;
-  requestSession.stagedConstants->nativeBorrowCheck = nativeBorrowCheck;
   requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
   requestSession.stagedConstants->proceduralVerificationCache =
       proceduralVerificationCache;
@@ -8462,20 +8461,6 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
     BindingInfo updated = *semanticModel.findBinding(stmt);
     updated.traits = *dependentValueTraits;
     semanticModel.record(stmt, std::move(updated));
-  }
-  // Only the native check follows what a static field borrows from a global.
-  // Without it a mutable global could be replaced while the field is read.
-  if (bindingKind == SemanticBindingKind::StaticField && !nativeConstants() &&
-      (ownerDependentText || ownerDependentValue) && !stmt.isThreadLocal() &&
-      classInfo(*currentClass).genericParameters.empty()) {
-    Diagnostic diagnostic = makeDiagnostic(
-        "GTI-S2045", DiagnosticPhase::Semantics, stmt.name(),
-        "A static field cannot be initialized with text that is borrowed "
-        "from another value yet.");
-    diagnostic.hints.emplace_back(
-        "Make the field an owning std::string, or declare a view of a global "
-        "as a global of the namespace.");
-    diagnostics.emplace_back(std::move(diagnostic));
   }
 
   // A contextual construction or conversion is a fresh value of the declared
