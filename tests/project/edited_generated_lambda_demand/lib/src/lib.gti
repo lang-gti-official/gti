@@ -1,8 +1,0 @@
-export module scale;
-import std.syntax;
-export namespace scale {
-export #macro(proc) std::syntax::expr select(std::syntax::tokens input) {
-  return std::syntax::parse(
-      std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
-}
-}

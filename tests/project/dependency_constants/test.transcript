@@ -1,24 +1,10 @@
 // Reuse imported constant calls and structural results only with matching inputs and limits.
-// What a later build reuses is the subject. A build that enforces the lifetime
-// check reuses none of it, so the earlier checker makes these builds. The other
-// one makes the same program after each edit.
-env GTI_NATIVE_BORROW_CHECK=0
 $ cd app
 $ gti run --verbose
 ? 27
-!stderr: dependency constant evaluation
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 27
-env GTI_NATIVE_BORROW_CHECK=0
 $ python3 ../edit.py caller
 $ gti run --verbose
 ? 28
-stderr: reused 2 dependency constant evaluations
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 28
-env GTI_NATIVE_BORROW_CHECK=0
 $ gti build --constexpr-steps 1
 ? 65
 stderr: error[GTI-S2057]
@@ -26,26 +12,11 @@ stderr: The request used all 1 steps
 $ python3 ../edit.py argument
 $ gti run --verbose
 ? 64
-stderr: reused 1 dependency constant evaluation
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 64
-env GTI_NATIVE_BORROW_CHECK=0
 $ python3 ../edit.py constructor
 $ gti run --verbose
 ? 66
-stderr: reused 1 dependency constant evaluation
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 66
-env GTI_NATIVE_BORROW_CHECK=0
 $ python3 ../edit.py helper
 $ gti run --verbose
 ? 73
-!stderr: dependency constant evaluation
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 73
-env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --no-cache
 ? 73

@@ -1,6 +1,0 @@
-manifest-version = 1
-[package]
-name = "generated-lambda-client"
-version = "1.0.0"
-[dependencies]
-scale = { path = "lib" }

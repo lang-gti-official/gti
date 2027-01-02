@@ -1,5 +1,4 @@
 // Native reporting uses owned observations, never mutable inspection callbacks.
-env GTI_NATIVE_BORROW_CHECK=1
 env GTI_REGION_CHECK=all
 $ gti main.gti --emit-mir -o accepted.mir
 stderr: region-check summary:

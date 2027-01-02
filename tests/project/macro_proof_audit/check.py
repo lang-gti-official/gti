@@ -1,6 +1,6 @@
 """Alternate the raw-pointer audit in one namespace; reports match uncached.
 
-A build that enforces the lifetime check saves no proof and reports the same."""
+A build saves no proof yet, so each one reports for itself."""
 import os
 from pathlib import Path
 import pwd
@@ -25,15 +25,13 @@ def run(namespace, mode, **settings):
         (result.returncode, report)
 
 
-for check, order in ((check, order) for check in ("0", "1")
-                     for order in (("off", "warn"), ("warn", "off"))):
-    os.environ["GTI_NATIVE_BORROW_CHECK"] = check
+for order in (("off", "warn"), ("warn", "off")):
     namespace = secrets.token_hex(32)
     try:
         for mode in order:
             _, report = run(namespace, mode)
             states, again = run(namespace, mode)
-            assert set(states) == {"hit" if check == "0" else "bypass"}, (check, order, mode, states)
+            assert set(states) == {"bypass"}, (order, mode, states)
             _, uncached = run(namespace, mode, GTI_MACRO_DISABLE_CACHE="1")
             assert report == again == uncached, (order, mode, report, again, uncached)
             assert report[0] == 0 and bool(report[1]) == (mode != "off"), report

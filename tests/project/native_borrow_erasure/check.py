@@ -7,7 +7,7 @@ import sys
 
 compiler = str(Path(sys.argv[1]).resolve())
 timeout = 30 * max(1, float(os.environ.get("GTI_TEST_TIME_SCALE") or "1"))
-environment = dict(os.environ, GTI_NATIVE_BORROW_CHECK="1", GTI_COMPILER_VALIDATION="0")
+environment = dict(os.environ, GTI_COMPILER_VALIDATION="0")
 positives = ("span_live", "restore_read", "restore_mut", "restore_shared", "own_read_live")
 negative_codes = {
     "span_clear": "GTI-S2017", "span_move": "GTI-S2017",

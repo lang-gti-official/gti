@@ -1,16 +1,8 @@
 // Procedural macros read package files through std.macro; editing, creating or removing one invalidates cached builds.
-// What a later build reuses is the subject. A build that enforces the lifetime
-// check reuses none of it, so the earlier checker makes these builds. The other
-// one makes the same program after each edit.
-env GTI_NATIVE_BORROW_CHECK=0
 $ cd app
 $ gti run -v --progress=never
 ? 173
 stderr: gti: cache miss
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 173
-env GTI_NATIVE_BORROW_CHECK=0
 // The first build learned which files its macros read; later builds are keyed by their contents.
 $ gti run -v --progress=never
 ? 173
@@ -22,21 +14,11 @@ stderr: gti: cache hit
 $ sh -c "sed 's/version() - 1/version() - 2/' src/main.gti > edit && mv edit src/main.gti"
 $ gti run -v --progress=never
 ? 172
-stderr: reused 3 dependency macro expansions
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 172
-env GTI_NATIVE_BORROW_CHECK=0
 $ sh -c "sed 's/version() - 2/version() - 1/' src/main.gti > edit && mv edit src/main.gti"
 $ sh -c "sed 's/brand: 7/brand: 9/' theme.css > edit && mv edit theme.css"
 $ gti run -v --progress=never
 ? 193
 stderr: gti: cache miss
-!stderr: dependency macro expansion
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 193
-env GTI_NATIVE_BORROW_CHECK=0
 $ gti run -v --progress=never
 ? 193
 stderr: gti: cache hit
@@ -45,28 +27,15 @@ $ sh -c "sed 's/muted: 3/muted: 4/' ../ui/theme.css > edit && mv edit ../ui/them
 $ gti run -v --progress=never
 ? 194
 stderr: gti: cache miss
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 194
-env GTI_NATIVE_BORROW_CHECK=0
 // A file the macro found absent, then created.
 $ sh -c "echo 'x --shade-brand: 5;' > overrides.css"
 $ gti run -v --progress=never
 ? 154
 stderr: gti: cache miss
-!stderr: dependency macro expansion
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 154
-env GTI_NATIVE_BORROW_CHECK=0
 $ rm overrides.css
 $ gti run -v --progress=never
 ? 194
 stderr: gti: cache hit
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 194
-env GTI_NATIVE_BORROW_CHECK=0
 // A failed lookup points into the theme file.
 $ sh -c "sed 's/--shade-brand: 9;//' theme.css > edit && mv edit theme.css"
 $ gti build --progress=never

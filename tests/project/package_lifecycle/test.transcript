@@ -1,44 +1,25 @@
 // An application binds a package's constructors and destructors. A fact about one that its callers see gives the same result as the package's source.
-// The counts are of the earlier checker: the new one checks everything again.
-env GTI_NATIVE_BORROW_CHECK=0
 $ cp lib/src/lib.gti library.gti
 $ gti run --verbose
-stderr: imported 5 checked package instances before body lowering
 
 // Neither touches storage, keeps a borrow or keeps text.
 $ cp uses/storage.gti src/main.gti
 $ gti run --verbose
-stderr: imported 2 checked package instances before body lowering
 $ cp uses/text.gti src/main.gti
 $ gti run --verbose
-stderr: checked package instances before body lowering
 $ cp uses/kept.gti src/main.gti
 $ gti run --verbose
-stderr: checked package instances before body lowering
 $ cp uses/reference.gti src/main.gti
 $ gti run --verbose
-stderr: imported 1 checked package instances before body lowering
 $ cp uses/failed.gti src/main.gti
 $ gti run
 ? 70
 stderr: src/lib.gti:7: runtime error[GTI-R0002]: division_by_zero
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 70
-stderr: src/lib.gti:7: runtime error[GTI-R0002]: division_by_zero
-env GTI_NATIVE_BORROW_CHECK=0
 $ cp uses/failed_cleanup.gti src/main.gti
 $ gti run
 ? 70
 stderr: src/lib.gti:7: runtime error[GTI-R0002]: division_by_zero
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 70
-stderr: src/lib.gti:7: runtime error[GTI-R0002]: division_by_zero
-env GTI_NATIVE_BORROW_CHECK=0
 
-// The new checker reuses nothing, but gives the same results.
-env GTI_NATIVE_BORROW_CHECK=1
 $ python3 edit.py constructor_storage
 $ cp uses/storage.gti src/main.gti
 $ gti build

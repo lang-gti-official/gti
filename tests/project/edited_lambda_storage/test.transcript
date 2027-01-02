@@ -1,15 +1,10 @@
 // Adding the first callback invocation to an edited function checks the
 // storage effects of a lambda whose address is taken in a dependency.
-// The counts are of the earlier checker: the new one checks everything again.
-env GTI_NATIVE_BORROW_CHECK=0
-env GTI_EDIT_COMPARE=1
 $ gti run
 ? 8
 $ python3 edit.py "int result = 8;" "int result = f(9);"
 $ gti run --verbose
 ? 9
-stderr: compiled only
-stderr: gti edit compare:
 $ cp src/main.gti original
 // Even an uncalled function can form a target in the diagnostic program.
 $ cp unused.gti src/main.gti

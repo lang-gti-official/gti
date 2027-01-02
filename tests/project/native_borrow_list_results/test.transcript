@@ -1,6 +1,5 @@
 // A method that returns a list of text views can fail like any other call, so
 // its result exists only once the call has succeeded.
-env GTI_NATIVE_BORROW_CHECK=1
 $ gti main.gti -O0 -o app-O0
 $ ./app-O0
 $ gti main.gti -O3 -o app-O3

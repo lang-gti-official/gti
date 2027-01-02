@@ -7,7 +7,6 @@ import sys
 
 compiler = str(Path(sys.argv[1]).resolve())
 timeout = 60 * max(1, float(os.environ.get("GTI_TEST_TIME_SCALE") or "1"))
-native = dict(os.environ, GTI_NATIVE_BORROW_CHECK="1")
 manifest = """manifest-version = 1
 [package]
 name = "counts"
@@ -81,7 +80,7 @@ def build(name, body):
     (package / "gti.toml").write_text(manifest)
     (package / "src/library.gti").write_text(start + "export " + body + "\n")
     return subprocess.run([compiler, "build", "--progress=never"], cwd=package,
-                          env=native, capture_output=True, text=True,
+                          env=os.environ, capture_output=True, text=True,
                           timeout=timeout)
 
 def refused(result, name):
@@ -111,7 +110,7 @@ for name, (body, fine, wrong) in left_to_program.items():
         (package / "main.gti").write_text(
             "import counts;\nimport std.functional;\n" + text + "\n")
         # Nothing defines the C functions, so the program is not linked.
-        result = subprocess.run([compiler, "check"], cwd=package, env=native,
+        result = subprocess.run([compiler, "check"], cwd=package, env=os.environ,
                                 capture_output=True, text=True, timeout=timeout)
         if kind == "wrong":
             refused(result, package.name)
