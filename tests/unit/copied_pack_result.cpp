@@ -1,12 +1,10 @@
 // A mapped call result keeps the selected entry even with equal pack types.
 #include "../compiler_test_fixture.h"
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "unit_test.h"
 
 GTI_UNIT_TEST(copied_pack_result) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   const auto result = lang::Frontend().analyze("copied-pack.gti", R"(
 class View {
   int& value;
@@ -27,7 +25,7 @@ int main() {
   return read(View(x), 0, View(y));
 }
 )");
-  if (!result.canGenerateCode() || !gti_test::verifyMir(result.mir).valid())
+  if (!result.canGenerateCode() || !lang::verifyMirProgram(result.mir).valid())
     return 1;
   auto changed = result.mir;
   for (const auto &function : changed.functionInstances()) {
@@ -54,7 +52,9 @@ int main() {
       if (loan.source != first)
         return 2;
       loan.source = last;
-      return gti_test::verifyMir(changed).valid() ? 3 : 0;
+      // Only the identical code shows that this is harmless: nothing reads the
+      // source of a stored loan any more.
+      return gti_test::refusedOrWithoutEffect(result, changed) ? 0 : 3;
     }
   }
   return 4;

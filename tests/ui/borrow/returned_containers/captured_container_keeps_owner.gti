@@ -47,8 +47,8 @@ int local_in_lambda() {
     mut auto store = [mut &outer]() -> void {
       int x = 1;
       mut std::vector<Plain> in{};
-      in.push_back(Plain(x));
-      outer.push_back(std::move(in));  //~ ERROR GTI-S2045
+      in.push_back(Plain(x));  //~ ERROR GTI-S2045
+      outer.push_back(std::move(in));
     };
     store();
   }

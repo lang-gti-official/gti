@@ -1,0 +1,38 @@
+// A weak owner beside the shared one destroys an object that reads a text. The text changes before
+// the owner ends.
+//@ check-fail
+//@ slow
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+struct Both {
+  mut std::shared_ptr<Note> strong{};
+  mut std::weak_ptr<Note> weak{};
+  Both() = default;
+  Both(Both&& other) = default;
+};
+
+Both both(Note note) {
+  mut Both made{};
+  made.strong = std::make_shared<Note>(std::move(note));
+  made.weak = made.strong.downgrade();
+  return std::move(made);
+}
+
+int main() {
+  mut std::string text{"a text that is long enough for the heap"};
+  Both owner = both(Note(text.view()));
+  text = std::string("another text that is long enough for the heap");  //~ ERROR GTI-S2017
+  return 0;
+}

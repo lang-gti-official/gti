@@ -5,7 +5,6 @@
 #include "gti/mir_printer.h"
 #include "gti/native_region_proof.h"
 #include "mir_loan_records.h"
-#include "mir_native_verification.h"
 #include "mir_verification_support.h"
 #include "native_region_proof_support.h"
 
@@ -73,9 +72,28 @@ bool mayLackDefinitions(const FrontendOptions &options) {
 
 // Whether a GTI program can use what is analysed here. It is then judged again
 // as a part of that program. A library for C has no such program.
-bool programFollows(const FrontendOptions &options) {
+RegionProgram judgedProgram(const FrontendOptions &options) {
   return !options.requireEntryPoint && !options.program.testSuite &&
-         options.program.kind != ProgramKind::Library;
+                 options.program.kind != ProgramKind::Library
+             ? RegionProgram::Library
+             : RegionProgram::Whole;
+}
+
+// Whether an analysis of the entry unit alone leaves out code of the program:
+// that of its imports, and of the files that import a unit without `main`.
+bool leavesOutBodies(const FrontendOptions &options, const SourceGraph &graph) {
+  if (options.lowerEntryUnitOnly && !options.requireEntryPoint)
+    return true;
+  return options.lowerEntryUnitOnly &&
+         std::ranges::any_of(graph.sourceUnits(), [&](const SourceUnit &unit) {
+           return !unit.entry && unit.declarationCount != 0 &&
+                  !graph.isCompilerTrusted(unit.id);
+         });
+}
+
+bool wasCancelled(const FrontendOptions &options) {
+  return options.cancellation &&
+         options.cancellation->load(std::memory_order_relaxed);
 }
 
 // What an analysis found, from its `first` diagnostic on.
@@ -2331,7 +2349,6 @@ struct SemanticPreambleBuild::State {
   CompileLimits limits;
   bool reuseConstantEvaluations = true;
   bool recordsLambdaSchemes = false;
-  bool nativeBorrowCheck = false;
   bool deferConstexprBodies = true;
   std::shared_ptr<SemanticPreambleCache> cache;
   // A deferred build first looks for a preamble another build stored since
@@ -2376,7 +2393,6 @@ SemanticPreambleBuild::run(const std::atomic<bool> *cancellation,
                             state->sourceDebugProfile, state->limits);
     builder.setConstantEvaluationReuse(state->reuseConstantEvaluations);
     builder.setLambdaSchemeRecording(state->recordsLambdaSchemes);
-    builder.setNativeBorrowCheck(state->nativeBorrowCheck);
     builder.setConstexprBodyDeferral(state->deferConstexprBodies);
     builder.setCancellation(cancellation);
     auto preamble = builder.buildPreamble(std::move(prefix));
@@ -2496,14 +2512,13 @@ bool Frontend::appendTestDispatcher(
 }
 
 Frontend::Frontend(FrontendOptions request) : options(std::move(request)) {
-  // Enforcing needs the complete proof, and keeps it.
-  options.borrowCheck.require |= options.borrowCheck.enforce;
-  options.retainNativeProof |= options.borrowCheck.enforce;
-  if (options.borrowCheck.require) {
+  options.retainNativeProof = true;
+  {
     // Qualification must see the original errors and the full definitions.
     // A saved analysis without a checked region row cannot certify a body.
     // An analysis for an observer alone qualifies nothing.
-    if (!options.inspectMir || !options.inspectionOnly)
+    if (!options.inspectionOnly ||
+        (!options.inspectMir && !options.regionObservation.enabled))
       options.overlook = {};
     options.reuseApplicationBodies = false;
     options.lowerLibraryOnlyInstanceBodies = true;
@@ -3034,11 +3049,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       "\nlimits:" + compileLimitsIdentity(options.limits) +
       "\nmacro-engine:" + proceduralEngine() +
       (options.reuseConstantEvaluations ? "" : "\nconstant-reuse:off") +
-      (options.inspectSemantics ||
-               (options.borrowCheck.require ||
-                (options.inspectMir && options.inspectionOnly))
-           ? "\nlambda-schemes"
-           : "") +
+      "\nlambda-schemes" +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
       (options.declarationsOnly ? "\nbodies:declarations" : "") +
       "\nsource-owners:" +
@@ -3095,8 +3106,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     key.context = frontendCacheContext + "\npreamble:" +
                   (options.toolingOccurrences ? "tooling" : "plain") +
                   (requireDefinitions ? ":definitions" : ":fragments") +
-                  (options.needsRegionFacts() ? "\nlambda-schemes" : "") +
-                  (options.borrowCheck.enforce ? "\nnative-borrow-check" : "");
+                  "\nregion-check:" + std::string(regionRulesVersion);
     std::size_t trustedPrefixSize = 0;
     bool trustedPrefix = true;
     reuseImports = options.lowerEntryUnitOnly &&
@@ -3160,9 +3170,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                     .limits = options.limits,
                     .reuseConstantEvaluations =
                         options.reuseConstantEvaluations,
-                    .recordsLambdaSchemes =
-                        options.inspectSemantics || options.needsRegionFacts(),
-                    .nativeBorrowCheck = options.borrowCheck.enforce,
+                    .recordsLambdaSchemes = true,
                     .deferConstexprBodies = options.deferConstexprBodies,
                     .cache = options.preambleCache,
                     .deferred = options.deferPreambleBuild}));
@@ -3296,12 +3304,10 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                                       options.completionOffset.has_value());
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
     semantic.setProjectedStoreRecording(options.recordProjectedStores);
-    semantic.setLambdaSchemeRecording(options.inspectSemantics ||
-                                      options.needsRegionFacts());
+    semantic.setLambdaSchemeRecording(true);
     semantic.setProceduralVerificationCache(options.mirVerificationCache,
                                             options.mirLoweringJobs);
-    semantic.setConstantInstanceRecording(options.needsRegionFacts());
-    semantic.setNativeBorrowCheck(options.borrowCheck.enforce);
+    semantic.setConstantInstanceRecording(true);
     semantic.setMacroUnitObserver(options.onMacroUnit);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
     semantic.setDeclarationsOnly(options.declarationsOnly);
@@ -3569,6 +3575,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     bool restartWithSelectedBodies = false;
     const auto resetLowering = [&] {
       result.inspectionGap.clear();
+      result.leftToBuild = 0;
       result.qualifiedRegions.reset();
       result.regionObservation.reset();
       result.nativeRegionProof_.reset();
@@ -3590,8 +3597,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         lowerings.emplace(*options.mirVerificationCache, frontendCacheContext,
                           options.workMetrics);
       auto *reuse = lowerings ? &*lowerings : nullptr;
-      hir = lowerHir(result, semantic, includeLibraryBodies, bindPackages,
-                     packageSources, reuse);
+      hir = lowerHir(result, semantic, includeLibraryBodies, packageSources,
+                     reuse);
       if (retryingPackageSources && options.cancellation &&
           options.cancellation->load(std::memory_order_relaxed)) {
         resetLowering();
@@ -3679,6 +3686,11 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       const bool cleanSemantics = result.diagnostics.empty();
       std::unordered_set<const FunctionDecl *> candidates;
       verifyLowering(entryPath, result, hir, semantic, reuse, candidates);
+      // What only the imported files' bodies reported is not of this lowering.
+      semanticDiagnosticCount = semantic.errors().size();
+      if (!hir.requiredSemanticBodies.empty() && !wasCancelled(options) &&
+          trustedBodies != TrustedBodyAnalysis::Complete)
+        break;
       applyAuditPolicy();
       if (canConfirm &&
           result.needsLibraryBodyConfirmation(hir.omittedInstanceBodies) &&
@@ -3799,11 +3811,15 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
 
 HirLoweringResult Frontend::lowerHir(
     const FrontendResult &result, SemanticVisitor &semantic,
-    bool includeLibraryBodies, bool bindPackages,
+    bool includeLibraryBodies,
     const std::unordered_set<const FunctionDecl *> &packageSources,
-    LoweringReuse *reuse) const {
+    LoweringReuse *reuse, bool importedBodies) const {
   if (options.workMetrics != nullptr)
-    ++options.workMetrics->hirPasses;
+    ++(importedBodies ? options.workMetrics->importedBodyPasses
+                      : options.workMetrics->hirPasses);
+  // With the imported files' bodies, this lowers what a build does.
+  const bool entryOnly = options.lowerEntryUnitOnly && !importedBodies;
+  const bool reachableOnly = options.lowerReachableOnly || importedBodies;
   const auto hirStart = std::chrono::steady_clock::now();
   const std::size_t lateDemandStart =
       options.workMetrics == nullptr
@@ -3820,10 +3836,11 @@ HirLoweringResult Frontend::lowerHir(
                           ? 0
                           : options.limits.errorLimit -
                                 errorDiagnosticCount(result.diagnostics),
-        .reachablePrefix = options.lowerReachableOnly,
-        .expressionCache = options.hirExpressions.get(),
+        .reachablePrefix = reachableOnly,
+        .expressionCache =
+            importedBodies ? nullptr : options.hirExpressions.get(),
         .reuse = reuse};
-    if (options.lowerReachableOnly && !options.lowerEntryUnitOnly) {
+    if (reachableOnly && !entryOnly) {
       std::vector<std::pair<std::size_t, std::size_t>> complete;
       for (const SourceUnit &unit : result.sourceGraph.sourceUnits()) {
         if (!unit.recordedBodies &&
@@ -3836,12 +3853,12 @@ HirLoweringResult Frontend::lowerHir(
       // Every application body must reach the MIR borrow checker. When
       // library declarations are lowered completely too, the application
       // units are lowered first so the check need not see the rest.
-      if (options.lowerLibraryReachableOnly)
+      if (options.lowerLibraryReachableOnly || importedBodies)
         scope.completeDeclarations = std::move(complete);
       else
         scope.borrowCheckedDeclarations = std::move(complete);
     }
-    if (options.lowerEntryUnitOnly) {
+    if (entryOnly) {
       if (const SourceUnit *entry =
               result.sourceGraph.findUnit(result.sourceGraph.entryUnit())) {
         scope.entryDeclarations = {entry->declarationStart,
@@ -3860,16 +3877,11 @@ HirLoweringResult Frontend::lowerHir(
         if (result.sourceGraph.isCompilerTrusted(unit.id))
           scope.trustedUnits.push_back(unit.id);
     }
-    if (options.lowerReachableOnly && includeLibraryBodies &&
-        !options.lowerEntryUnitOnly && bindPackages &&
-        !(options.borrowCheck.require ||
-          (options.inspectMir && options.inspectionOnly)))
-      scope.packageGraph = &result.sourceGraph;
     scope.packageSources = &packageSources;
     scope.packageConstructors = options.retainApplicationBodies;
     // The RFC 0021 check judges what nothing calls (gti#1187) and what only
     // constants run.
-    scope.inspectsApart = options.needsRegionFacts();
+    scope.inspectsApart = true;
     scope.beforeInspected = [&] {
       ownDiagnostics = semantic.errors().size();
       hirEnd = std::chrono::steady_clock::now();
@@ -3896,7 +3908,8 @@ HirLoweringResult Frontend::lowerHir(
       if (parsed.ec == std::errc() && parsed.ptr == text.data() + text.size())
         scope.demandRowLimit = value;
     }
-    scope.executableRootsOnly = options.lowerExecutableRootsOnly;
+    scope.executableRootsOnly =
+        options.lowerExecutableRootsOnly || importedBodies;
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
   }();
@@ -4018,6 +4031,78 @@ HirLoweringResult Frontend::lowerHir(
     options.workMetrics->hirOmittedInstanceBodies = hir.omittedInstanceBodies;
   }
   return hir;
+}
+
+struct Frontend::WholeJudgment {
+  RegionCheckReport report;
+  std::vector<Diagnostic> errors;
+  std::string mir;
+};
+
+std::optional<Frontend::WholeJudgment>
+Frontend::judgeWithImports(const std::filesystem::path &entryPath,
+                           const FrontendResult &result,
+                           SemanticVisitor &semantics,
+                           std::vector<const FunctionDecl *> &missing) const {
+  // Code that is not here cannot be judged.
+  for (const SourceUnit &unit : result.sourceGraph.sourceUnits())
+    if (unit.recordedBodies || unit.compiledScalarInterface ||
+        unit.verifiedPackageBodies)
+      return std::nullopt;
+  if (wasCancelled(options))
+    return std::nullopt;
+  const PhaseTimeScope timeScope("region-check-imported-bodies");
+  const UncountedWork uncounted;
+  const std::size_t before = semantics.errors().size();
+  HirLoweringResult hir = lowerHir(result, semantics, true, {}, nullptr, true);
+  if (wasCancelled(options))
+    return std::nullopt;
+  missing = std::move(hir.requiredSemanticBodies);
+  const auto need = [&](const std::vector<const FunctionDecl *> &bodies) {
+    missing.insert(missing.end(), bodies.begin(), bodies.end());
+  };
+  if (options.trustedBodies == TrustedBodyAnalysis::Reachable) {
+    need(semantics.bodiesMissingInConstants());
+    need(semantics.unmetBodyDemands());
+  }
+  if (semantics.lateDemandFailed())
+    need(semantics.lateDemandedBodies());
+  const auto &reported = semantics.errors();
+  if (!missing.empty() || !hir.valid() || !hir.inspectionGap.empty() ||
+      hir.omittedInstanceBodies != 0 || hasErrorDiagnostics(hir.diagnostics) ||
+      std::any_of(reported.begin() + static_cast<std::ptrdiff_t>(before),
+                  reported.end(), [](const auto &found) {
+                    return found.severity == DiagnosticSeverity::Error;
+                  }))
+    return std::nullopt;
+  const HirProgram &program = hir.inspected ? *hir.inspected : hir.program;
+  const FailureMetadataBuildResult metadata = FailureMetadataBuilder().build(
+      result.sourceGraph, result.sources, program, entryPath);
+  if (!metadata.valid())
+    return std::nullopt;
+  const ProgressScope progress(options.progress, ProgressPhase::MirLowering);
+  MirLowerer lowerer;
+  lowerer.functionJobs = options.mirLoweringJobs;
+  lowerer.recordScopeEnds = true;
+  const MirLoweringResult made =
+      lowerer.lowerForDiagnostics(program, metadata.metadata);
+  if (!made.valid() || !made.errors.empty() || !made.diagnostics.empty() ||
+      wasCancelled(options))
+    return std::nullopt;
+  const bool digests =
+      options.regionObservation.enabled && options.regionObservation.digests;
+  WholeJudgment whole;
+  whole.report = checkRegions(program, made.program, semantics, digests);
+  if (wasCancelled(options))
+    return std::nullopt;
+  settleRegionBodies(program, made.program, semantics, whole.report, digests);
+  whole.errors = regionCheckDiagnostics(
+      whole.report, program, made.program, result.sources, entryPath.string(),
+      options.borrowCheck.proofHints, mayLackDefinitions(options),
+      &result.sourceGraph);
+  if (options.regionObservation.enabled && options.regionObservation.retainMir)
+    whole.mir = MirPrinter().print(made.program);
+  return whole;
 }
 
 void Frontend::verifyLowering(
@@ -4186,8 +4271,6 @@ void Frontend::verifyLowering(
   bool rawAudited = false;
   // A persistent-storage rejection fails MIR verification. It is the
   // program's borrow error, anchored at the rejected invocation, not an ICE.
-  const mir_detail::NativeBorrowVerification nativeContext;
-  const auto *native = options.borrowCheck.enforce ? &nativeContext : nullptr;
   const auto persistentStorageRejection = [&](MirBorrowCheck &check,
                                               const MirProgram &program,
                                               const HirProgram &source) {
@@ -4203,7 +4286,7 @@ void Frontend::verifyLowering(
     }
     std::vector<MirBodyAddress> candidates;
     auto storage = mirPersistentStorageDiagnostics(
-        program, source, entryPath.string(), candidates, native);
+        program, source, entryPath.string(), candidates);
     if (storage.empty())
       return;
     check.internal = false;
@@ -4252,7 +4335,7 @@ void Frontend::verifyLowering(
   // The capability never leaves this exact lowering transaction. Observers
   // can mutate the semantic provider, so their analysis never gets a proof and
   // nothing can be built from it. A caller that wants both is refused here.
-  if (options.borrowCheck.enforce && !options.inspectionOnly &&
+  if (!options.inspectionOnly &&
       (options.inspectMir || options.inspectSemantics)) {
     result.diagnostics.push_back(makeDiagnostic(
         DiagnosticId::RegionProofIncomplete,
@@ -4261,15 +4344,37 @@ void Frontend::verifyLowering(
     result.mirValid = false;
     return;
   }
-  // Some rules for MIR rely on a program without borrow errors. The region
-  // check gets no MIR that breaks one, but the checker before it can still say
-  // what is wrong with the program. A loan record that contradicts its body is
-  // the compiler's own mistake, and an older rule must not blame the program.
-  const auto explainInvalid = [&](MirBorrowCheck &check,
-                                  const MirProgram &refused,
-                                  const HirProgram &source,
-                                  const FailureMetadata &metadata) {
-    if (!native || !check.diagnostics.empty())
+  // MIR that breaks a rule of its own is never judged, so the program is
+  // refused. If the function holds a borrow, what is missing is a proof about
+  // it, and the error says so at the place. A loan record that contradicts its
+  // body, or a function without a borrow, is an internal error.
+  const auto refuseUnjudged = [](MirBorrowCheck &check,
+                                 const MirLoweringResult &made,
+                                 const MirProgram &refused,
+                                 const HirProgram &lowered) {
+    const auto holdsBorrow = [](const MirBody &body) {
+      return !body.loans.empty() ||
+             std::ranges::any_of(body.values, [](const MirValue &value) {
+               return value.info.type.kind == SemanticType::Reference ||
+                      value.info.traits.containsBorrowedState;
+             });
+    };
+    // A rule that compares bodies does not know a place in the source.
+    const auto place =
+        [&](const MirLoweringError &error) -> std::optional<SourceSpan> {
+      if (error.source)
+        return error.source;
+      if (error.body.kind == MirBodyKind::Function)
+        for (const auto &instance : lowered.functionInstances())
+          if (instance.id == error.body.owner && instance.source)
+            return tokenSpan(instance.source->name());
+      if (error.body.kind == MirBodyKind::Constructor)
+        for (const auto &instance : lowered.constructorInstances())
+          if (instance.id == error.body.owner && instance.source)
+            return tokenSpan(instance.source->name());
+      return std::nullopt;
+    };
+    if (!check.diagnostics.empty())
       return;
     for (const auto address : enumerateMirBodyAddresses(refused))
       if (const auto *body = lang::findMirBody(refused, address);
@@ -4277,21 +4382,28 @@ void Frontend::verifyLowering(
           !mir_detail::verifyMirLoanRecords(refused, *body, address.owner)
                .valid())
         return;
-    MirLowerer earlier;
-    earlier.functionJobs = options.mirLoweringJobs;
-    const MirLoweringResult made =
-        earlier.lowerForDiagnostics(source, metadata);
-    if (!made.valid())
-      check =
-          mirBorrowDiagnostics(made, made.program, source, result.sourceGraph);
+    for (const MirLoweringError &error : made.errors) {
+      const auto *body = lang::findMirBody(refused, error.body);
+      const auto at = place(error);
+      if (!body || !at || !holdsBorrow(*body))
+        continue;
+      Diagnostic diagnostic = makeDiagnostic(
+          DiagnosticId::RegionProofIncomplete, *at,
+          {"this function: the compiler has no form yet for a borrow in it (" +
+           error.message + ")"});
+      diagnostic.hints.emplace_back(
+          "The compiler cannot tell whether the program is right. Give the "
+          "borrowed value a variable of its own, or end its use earlier.");
+      check.diagnostics.push_back(std::move(diagnostic));
+      return;
+    }
   };
   MirLowerer lowerer(verification.enabled() ? &verification : nullptr);
-  lowerer.nativeVerification = native;
   verification.lowerings = reuse;
   verification.bodyJobs = options.mirLoweringJobs;
   verification.producesPackage = options.retainApplicationBodies;
   lowerer.functionJobs = options.mirLoweringJobs;
-  lowerer.recordScopeEnds = options.needsRegionFacts();
+  lowerer.recordScopeEnds = true;
   if (options.workMetrics)
     lowerer.peakFunctionWorkers = &options.workMetrics->mirLoweringWorkers;
   std::optional<MirProgram> checkedApplication;
@@ -4349,22 +4461,36 @@ void Frontend::verifyLowering(
   bool inspected = false;
   const auto inspect = [&](const HirProgram &source,
                            const MirLoweringResult &lowered) {
-    if (inspected || !options.needsRegionFacts())
+    if (inspected)
       return;
     inspected = true;
-    if (options.borrowCheck.require && lowered.valid() &&
-        lowered.errors.empty() && lowered.diagnostics.empty() &&
-        result.inspectionGap.empty()) {
+    if (lowered.valid() && lowered.errors.empty() &&
+        lowered.diagnostics.empty() && result.inspectionGap.empty()) {
       const PhaseTimeScope timeScope("region-check");
       const bool digests = options.regionObservation.enabled &&
                            options.regionObservation.digests;
-      auto report = checkRegions(source, lowered.program, semantics, digests,
-                                 programFollows(options));
+      const bool part = leavesOutBodies(options, result.sourceGraph);
+      auto report =
+          checkRegions(source, lowered.program, semantics, digests,
+                       part ? RegionProgram::Part : judgedProgram(options));
       settleRegionBodies(source, lowered.program, semantics, report, digests);
       regionErrors = regionCheckDiagnostics(
           report, source, lowered.program, result.sources, entryPath.string(),
           options.borrowCheck.proofHints, mayLackDefinitions(options),
           &result.sourceGraph);
+      std::string wholeMir;
+      if (report.openQuestions != 0) {
+        result.leftToBuild = report.openQuestions;
+        // Without `main` the importing program decides, which is not here.
+        if (lowered.program.hostedStartupPlan())
+          if (auto whole = judgeWithImports(entryPath, result, semantics,
+                                            hir.requiredSemanticBodies)) {
+            result.leftToBuild = whole->report.openQuestions;
+            report = std::move(whole->report);
+            regionErrors = std::move(whole->errors);
+            wholeMir = std::move(whole->mir);
+          }
+      }
       if (regionErrors->empty() && options.retainNativeProof &&
           !options.inspectMir && !options.inspectSemantics) {
         // This widest graph was structurally checked by the same lowerer and
@@ -4390,9 +4516,10 @@ void Frontend::verifyLowering(
           result.regionObservation =
               std::make_shared<const RegionCheckObservation>(
                   RegionCheckObservation{
-                      owned, options.regionObservation.retainMir
-                                 ? MirPrinter().print(lowered.program)
-                                 : std::string()});
+                      owned,
+                      !options.regionObservation.retainMir ? std::string()
+                      : wholeMir.empty() ? MirPrinter().print(lowered.program)
+                                         : std::move(wholeMir)});
         if (options.retainApplicationBodies && regionErrors->empty())
           qualifiedRegions = std::move(owned);
       }
@@ -4401,7 +4528,7 @@ void Frontend::verifyLowering(
       options.inspectMir(semantics, source, lowered.program);
   };
   result.inspectionGap = std::move(hir.inspectionGap);
-  if (options.needsRegionFacts() && hir.inspected) {
+  if (hir.inspected) {
     const PhaseTimeScope timeScope("region-check-extra-mir");
     const UncountedWork uncounted;
     // Apart from the lowerer of the build, whose proofs and caches must not
@@ -4409,7 +4536,6 @@ void Frontend::verifyLowering(
     FailureMetadataBuildResult metadata = FailureMetadataBuilder().build(
         result.sourceGraph, result.sources, *hir.inspected, entryPath);
     MirLowerer apart;
-    apart.nativeVerification = native;
     apart.functionJobs = options.mirLoweringJobs;
     apart.recordScopeEnds = true;
     if (metadata.valid()) {
@@ -4427,12 +4553,7 @@ void Frontend::verifyLowering(
         "gti-mir-application-diagnostics");
     // borrowChecked can omit additional declarations even when the
     // inspection did not need to instantiate any extra bodies.
-    const HirProgram &checked =
-        !options.borrowCheck.require &&
-                !(options.inspectMir && options.inspectionOnly) &&
-                hir.borrowChecked
-            ? *hir.borrowChecked
-            : result.hir;
+    const HirProgram &checked = result.hir;
     FailureMetadataBuildResult completeMetadata =
         FailureMetadataBuilder().build(result.sourceGraph, result.sources,
                                        checked, entryPath);
@@ -4453,8 +4574,7 @@ void Frontend::verifyLowering(
         MirBorrowCheck check = mirBorrowDiagnostics(
             complete, complete.program, checked, result.sourceGraph);
         persistentStorageRejection(check, complete.program, checked);
-        explainInvalid(check, complete.program, checked,
-                       completeMetadata.metadata);
+        refuseUnjudged(check, complete, complete.program, checked);
         const bool borrowRejection = !check.diagnostics.empty();
         // A body only this check lowers must not hide an internal failure.
         if (check.internal && check.diagnostics.empty())
@@ -4503,7 +4623,7 @@ void Frontend::verifyLowering(
         }
         checkedApplication.emplace(std::move(complete.program));
       }
-    } else if (options.needsRegionFacts() && result.inspectionGap.empty()) {
+    } else if (result.inspectionGap.empty()) {
       // A successful lowering of the executable prefix cannot supply the
       // missing judgment for this diagnostic program.
       result.inspectionGap =
@@ -4582,7 +4702,7 @@ void Frontend::verifyLowering(
     MirBorrowCheck check =
         mirBorrowDiagnostics(mir, result.mir, result.hir, result.sourceGraph);
     persistentStorageRejection(check, result.mir, result.hir);
-    explainInvalid(check, result.mir, result.hir, result.failureMetadata);
+    refuseUnjudged(check, mir, result.mir, result.hir);
     // Another body's failure can follow from the one rejected here.
     if (!check.diagnostics.empty()) {
       result.semanticValid = false;
@@ -4655,9 +4775,8 @@ void Frontend::verifyLowering(
   }
   if (!awaitsAudited && rejectedAwaitHolds(result.mir, result.hir))
     return;
-  if (options.borrowCheck.require &&
-      (!result.inspectionGap.empty() || !regionErrors ||
-       !regionErrors->empty())) {
+  if (!result.inspectionGap.empty() || !regionErrors ||
+      !regionErrors->empty()) {
     if (regionErrors && !regionErrors->empty())
       append(result.diagnostics, *regionErrors);
     if (!regionErrors || !result.inspectionGap.empty())
@@ -4687,27 +4806,28 @@ void Frontend::verifyLowering(
     result.mir.setHiddenImplementations(*executableHidden);
     result.hir.setHiddenImplementations(*std::move(executableHidden));
   }
-  retainNativeRegionProof(entryPath, result, semantics, native,
-                          constantCoverage.get());
+  retainNativeRegionProof(entryPath, result, semantics, constantCoverage.get());
 }
 
 void Frontend::retainNativeRegionProof(
     const std::filesystem::path &entryPath, FrontendResult &result,
     SemanticVisitor &semantic,
-    const mir_detail::NativeBorrowVerification *native,
     const NativeConstantCoverage *constantCoverage) const {
   result.nativeRegionProof_.reset();
   // An earlier accepted observation cannot certify a failed final pass.
   auto observation = std::exchange(result.regionObservation, {});
+  const bool part = leavesOutBodies(options, result.sourceGraph);
   // Observers can access the live provider, so this transaction cannot
   // establish unchanged pairing when either callback is configured. Keep
   // their diagnostic behavior, but do not issue execution authority.
-  if (!options.borrowCheck.require || !options.retainNativeProof ||
-      options.inspectMir || options.inspectSemantics ||
+  if (!options.retainNativeProof || options.inspectMir ||
+      options.inspectSemantics ||
       !(result.sourceValid && result.syntaxValid && result.semanticValid &&
         result.hirValid && result.failureMetadataValid && result.mirValid) ||
       result.cancelled || result.hadSuppressedDiagnostics ||
       !result.inspectionGap.empty() ||
+      // Without `main`, a program that is not here decides what is built.
+      (part && !result.mir.hostedStartupPlan()) ||
       hasErrorDiagnostics(result.diagnostics) ||
       (options.cancellation &&
        options.cancellation->load(std::memory_order_relaxed)))
@@ -4716,10 +4836,8 @@ void Frontend::retainNativeRegionProof(
   // This is the final pair, after executable trimming and hidden-target
   // replacement. An earlier diagnostic graph's report cannot certify it.
   const PhaseTimeScope timeScope("region-check-final-proof");
-  const auto structural = native
-                              ? mir_detail::verifyMirProgramWithVerifiedBodies(
-                                    result.mir, nullptr, nullptr, native)
-                              : verifyMirProgram(result.mir);
+  const auto structural =
+      mir_detail::verifyMirProgramWithVerifiedBodies(result.mir, nullptr);
   if (!structural.valid()) {
     result.diagnostics.push_back(makeDiagnostic(
         "GTI-B0001", DiagnosticPhase::Backend,
@@ -4728,9 +4846,13 @@ void Frontend::retainNativeRegionProof(
     result.mirValid = false;
     return;
   }
-  auto report = checkRegionsWithConstantCoverage(result.hir, result.mir,
-                                                 semantic, constantCoverage,
-                                                 programFollows(options));
+  auto report = checkRegionsWithConstantCoverage(
+      result.hir, result.mir, semantic, constantCoverage,
+      part ? RegionProgram::Part : judgedProgram(options));
+  // All that `main` reaches is here. But code that is not can still decide
+  // what a call through a base or a pointer runs.
+  if (report.openQuestions != 0)
+    return;
   settleRegionBodies(result.hir, result.mir, semantic, report);
   auto errors = regionCheckDiagnostics(report, result.hir, result.mir,
                                        result.sources, entryPath.string(),
@@ -4851,68 +4973,6 @@ std::shared_ptr<const EditorBodyDiagnostics> EditorBodyDiagnostics::takeFrom(
   return std::shared_ptr<const EditorBodyDiagnostics>(
       new EditorBodyDiagnostics(snapshot));
 }
-
-namespace {
-// Only the edited declaration has current statement locations. Check its
-// concrete call closure, then publish solely diagnostics owned by this body.
-// The background pass owns callers, program storage and cross-body findings.
-std::optional<std::vector<Diagnostic>>
-verifyEditedBody(const SemanticModel &model, SemanticInstanceProvider &provider,
-                 FunctionId root, const BlockStmt &body,
-                 const SourceGraph &graph, const SourceManager &sources,
-                 const std::filesystem::path &entry,
-                 const std::atomic<bool> *cancel) {
-  const auto cancelled = [&] {
-    return cancel && cancel->load(std::memory_order_relaxed);
-  };
-  if (cancelled())
-    return std::nullopt;
-  auto hir = HirLowerer(model.analysisSeal().target)
-                 .lowerEditedFunction(model, provider, root, body);
-  if (!hir.valid() || !hir.diagnostics.empty() || cancelled())
-    return std::nullopt;
-  auto metadata =
-      FailureMetadataBuilder().build(graph, sources, hir.program, entry);
-  if (!metadata.valid() || cancelled())
-    return std::nullopt;
-  auto mir = MirLowerer().lowerForDiagnostics(hir.program, metadata.metadata);
-  if (!mir.diagnostics.empty() || cancelled())
-    return std::nullopt;
-  if (mir.valid()) {
-    // A value held across an await may relate to other declarations; the
-    // background pass reports it.
-    if (!mirAwaitHoldDiagnostics(mir.program, hir.program, model,
-                                 entry.string())
-             .empty())
-      return std::nullopt;
-    return std::vector<Diagnostic>{};
-  }
-  if (mir.errors.empty())
-    return std::nullopt;
-  for (const auto &error : mir.errors) {
-    const auto *instance = hir.program.findFunctionInstance(error.body.owner);
-    if (error.body.kind != MirBodyKind::Function || !instance ||
-        instance->declaration != root)
-      return std::nullopt;
-  }
-  auto checked = mirBorrowDiagnostics(mir, mir.program, hir.program, graph);
-  if (checked.internal || checked.diagnostics.empty())
-    return std::nullopt;
-  const auto &span = *body.extent();
-  const auto local = [&](const SourceSpan &site) {
-    return site.source == span.source && site.start >= span.start &&
-           site.end <= span.end;
-  };
-  for (const auto &diagnostic : checked.diagnostics) {
-    if (!local(diagnostic.primary) || !diagnostic.fixes.empty())
-      return std::nullopt;
-    for (const auto &related : diagnostic.related)
-      if (!local(related.span))
-        return std::nullopt;
-  }
-  return checked.diagnostics;
-}
-} // namespace
 
 bool EditorBodyDiagnostics::matchesSource(std::string_view source) const {
   const auto *unit =
@@ -5047,24 +5107,15 @@ std::optional<std::vector<Diagnostic>> EditorBodyDiagnostics::checkEdit(
                            *prior,
                            *changed,
                            {}};
+  // The lifetime check judges the whole program, so there is no early answer
+  // about borrows, for an error or for its absence. An empty answer would take
+  // away an error that the editor shows.
   const auto *function = baseline->semantics.findFunction(*prior);
   const bool viewResult =
       function && function->returnType.kind == SemanticType::StringView;
-  if ((borrowProof || viewResult) && baseline->mirValid && recovery.empty()) {
-    input.verify =
-        [&](const SemanticModel &model, SemanticInstanceProvider &provider,
-            FunctionId root) -> std::optional<std::vector<Diagnostic>> {
-      // verifyEditedBody asks the earlier borrow checker. Where RFC 0021's
-      // check decides, only the full analysis can answer.
-      if (context->nativeBorrowCheck())
-        return std::nullopt;
-      auto result = verifyEditedBody(model, provider, root, *changed,
-                                     input.graph, sources, unit->path, cancel);
-      if (borrowProof)
-        *borrowProof = result.has_value();
-      return result;
-    };
-  }
+  if ((borrowProof || viewResult) && baseline->mirValid && recovery.empty())
+    input.verify = [](const SemanticModel &, SemanticInstanceProvider &,
+                      FunctionId) { return std::nullopt; };
   auto answer = context->diagnoseEditedBody(input, cancel);
   if (!answer)
     return std::nullopt;

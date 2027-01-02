@@ -22,9 +22,9 @@ std::vector<View<a>> underCondition<lifetime a>(Growing<a> growing, bool some) {
   mut std::vector<View<a>> views{};
   if (some) {
     int& at = growing.owner[0u64];
-    views.push_back(View<a>(at));
+    views.push_back(View<a>(at));  //~ ERROR GTI-S2017
   }
-  return views;  //~ ERROR GTI-S2017
+  return views;
 }
 
 int main() { return 0; }

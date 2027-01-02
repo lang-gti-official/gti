@@ -63,6 +63,9 @@ def main() -> None:
         "tests/unit/language_queries_tests.cpp",
         "tests/unit/mir_contract_forgery_tests.cpp",
         "tests/unit/semantic_request_reuse_tests.cpp",
+        # Asks the lifetime check about a program whose MIR was changed after
+        # the Frontend had finished, which needs the schemes of its classes.
+        "tests/unit/forged_mir.h",
         # Copies the semantic model and rechecks a second program on one
         # visitor. Frontend creates independent snapshots for each request.
         "tests/unit/projected_store_slots.cpp",
@@ -107,11 +110,6 @@ def main() -> None:
         # complete library bodies and compares what each keeps about a borrow.
         # Frontend repeats such a question itself and does not expose it.
         "tests/unit/region_missing_bodies.cpp",
-        # Gives one visitor a store of verified programs, and in the second file
-        # saved macro expansions, to check that the lifetime check uses neither;
-        # Frontend takes the store away before the visitor could get it.
-        "tests/unit/region_made_up_bodies.cpp",
-        "tests/unit/region_saved_expansions.cpp",
         "tests/unit/region_scheme_tests.cpp",
     }
     actual: set[str] = set()

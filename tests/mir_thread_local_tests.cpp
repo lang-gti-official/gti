@@ -22,7 +22,7 @@ void reject(const lang::MirProgram &source, std::string_view message,
             std::string_view diagnostic) {
   auto forged = source;
   mutate(forged);
-  const auto result = gti_test::verifyMir(forged);
+  const auto result = lang::verifyMirProgram(forged);
   expect(!result.valid(), message);
   const bool expected = std::any_of(
       result.errors.begin(), result.errors.end(), [&](const auto &error) {
@@ -66,7 +66,7 @@ int main() { return invoke(process_result); }
          "valid initializer inputs");
   if (!frontend.canGenerateCode())
     return;
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "initializer locals verify without granting a caller activation");
   const auto symbol = [&](std::string_view name) {
     for (const auto &record : frontend.semantics.database().symbols())
@@ -154,7 +154,7 @@ int main() { return invoke(process_result); }
       expect(changed && (mutation != 0 || removedInitialization) &&
                  lang::rebuildMirValueUses(*body),
              "malformed initializer changes an exact slot and rebuilds uses");
-      const auto proof = gti_test::verifyMir(forged);
+      const auto proof = lang::verifyMirProgram(forged);
       const std::string_view expected =
           mutation == 0   ? "initializer binding cannot claim caller entry"
           : mutation == 1 ? "initializer symbol does not name declared"
@@ -408,8 +408,8 @@ int main() { return address == nullptr ? 0 : 1; }
   const auto localDynamic = lang::Frontend().analyze(
       "/tmp/gti-mir-thread-local/local-dynamic.gti", R"(
 int seed() { return 7; }
-int& current() { thread_local int value = seed(); return value; }
-int main() { int& value = current(); return value - 7; }
+int current() { thread_local int value = seed(); return value; }
+int main() { return current() - 7; }
 )");
   for (const auto &diagnostic : localDynamic.diagnostics)
     std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
@@ -417,13 +417,10 @@ int main() { int& value = current(); return value - 7; }
          "dynamic local first-use declaration has an exact failure site");
   if (localDynamic.canGenerateCode())
     reject(
-        localDynamic.mir,
-        "caller witness cannot hide an unguarded callee return",
+        localDynamic.mir, "a caller cannot hide an unguarded callee read",
         [](auto &forged) {
           for (const auto address : lang::enumerateMirBodyAddresses(forged)) {
             auto *body = lang::findMirBody(forged, address);
-            if (body->returnType.kind != lang::SemanticType::Reference)
-              continue;
             for (auto &block : body->blocks)
               for (auto &instruction : block.instructions)
                 if (instruction.kind ==

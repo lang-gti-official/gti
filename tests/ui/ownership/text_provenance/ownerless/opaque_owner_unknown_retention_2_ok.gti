@@ -1,0 +1,21 @@
+// Opaque owner unknown retention: an unsafe owner can publish borrowed text
+// through a raw address if its type names the lifetime of the text.
+//@ check-pass
+import std.string;
+import std.memory;
+extern "C" { void opaque_effect(void* context); }
+class Owner<lifetime a> {
+  std::string_view<a> last = "";
+public:
+  Owner() = default;
+  unsafe void write(std::string_view<a>* address, std::string_view<a> value) mut {
+    unsafe { opaque_effect(nullptr); std::initialize_owned_at(address, this, value); }
+  }
+};
+int main() {
+  std::string text{"borrowed"};
+  mut std::uninitialized<std::string_view<_>> slot{};
+  mut Owner<_> owner{};
+  unsafe { owner.write(slot.data(), text.view()); }
+  return 0;
+}

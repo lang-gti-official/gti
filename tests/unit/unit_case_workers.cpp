@@ -5,11 +5,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <thread>
+#include <vector>
 
 GTI_UNIT_TEST_OWN_ENGINE(unit_case_workers) {
   constexpr auto marker = "GTI_UNIT_WORKER_TEST";
@@ -68,4 +71,66 @@ GTI_UNIT_TEST_OWN_ENGINE(unit_case_workers) {
   return !(result == child && WIFEXITED(status) && WEXITSTATUS(status) == 1 &&
            log.contains("exit status 42") &&
            log.contains("RESULT fail: 1 passed, 1 failed, 0 skipped"));
+}
+
+// The shards of any number are all cases, each in one shard.
+GTI_UNIT_TEST_OWN_ENGINE(unit_case_shards) {
+  const auto run = [&](const std::string &arguments, int &status) {
+    std::vector<std::string> lines;
+    // The child is a runner again, and not this case.
+    const std::string command = "env -u GTI_UNIT_TEST_CASE '" +
+                                std::string(argv[0]) + "' " + arguments +
+                                " 2>/dev/null";
+    status = -1;
+    FILE *output = popen(command.c_str(), "r");
+    if (!output)
+      return lines;
+    std::string text;
+    char buffer[4096];
+    while (const auto count = fread(buffer, 1, sizeof buffer, output))
+      text.append(buffer, count);
+    status = pclose(output);
+    for (std::size_t at = 0, end; (end = text.find('\n', at)) != text.npos;
+         at = end + 1)
+      lines.push_back(text.substr(at, end - at));
+    return lines;
+  };
+  int status = 0;
+  auto all = run("--list", status);
+  std::ranges::sort(all);
+  if (status != 0 || all.size() < 100)
+    return 1;
+  for (const int count : {1, 5, 7}) {
+    std::vector<std::string> parts;
+    for (int index = 1; index <= count; ++index) {
+      const auto part = run("--list --shard " + std::to_string(index) + "/" +
+                                std::to_string(count),
+                            status);
+      if (status != 0 || part.empty())
+        return 2;
+      parts.insert(parts.end(), part.begin(), part.end());
+    }
+    // Equal as sorted lists: none is missing and none is there twice.
+    std::ranges::sort(parts);
+    if (parts != all)
+      return 3;
+  }
+  for (const char *wrong :
+       {"0/5", "6/5", "1/0", "1", "1/", "/5", "-1/5", "1/5x", "a/5"}) {
+    run(std::string("--list --shard ") + wrong, status);
+    if (status == 0)
+      return 4;
+  }
+  // One case is in one of two shards. The other has nothing to run, which is
+  // no pass.
+  int listed = 0, refused = 0;
+  for (const char *part : {"1/2", "2/2"}) {
+    const std::string one =
+        std::string("--test unit_case_shards --shard ") + part;
+    if (!run("--list " + one, status).empty())
+      ++listed;
+    else if (run(one, status); status != 0)
+      ++refused;
+  }
+  return listed == 1 && refused == 1 ? 0 : 5;
 }

@@ -1,6 +1,7 @@
-// Borrowed storage: growable views adapter iterator copy rejects ended storage.
+// Borrowed storage: a text view copied out of a vector through an iterator borrows
+// the text and not the vector, so the vector may end first.
 //@ slow
-//@ check-fail
+//@ run-pass
 //@ opt: O3
 //@ reason: Preserve optimized borrowed-storage execution and rejection coverage.
 import std.string;
@@ -17,5 +18,5 @@ int main() {
   auto adapter = values.begin();
   selected = *adapter;
   }
-  return selected == "first" ? 0 : 1;  //~ ERROR GTI-S2017 Cannot use a borrowed value after its owner or retained dependency has become unavailable.
+  return selected == "first" ? 0 : 1;
 }

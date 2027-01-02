@@ -2751,6 +2751,9 @@ struct SemanticSourceDebugTables {
   SourceDebugBodyKind kind = SourceDebugBodyKind::Function;
   const void *source = nullptr;
   const void *creator = nullptr;
+  // A closure written in a default argument. No body creates it there: each
+  // call that omits the argument does.
+  bool inDefaultArgument = false;
   std::size_t snapshot = 0;
   SemanticSourceDebugInstance instance;
   std::vector<SourceDebugScope> scopes;

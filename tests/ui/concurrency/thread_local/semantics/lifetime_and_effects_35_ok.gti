@@ -1,0 +1,6 @@
+// Lifetime and effects: a thread-local variable is read before another one, which its initializer changes, is borrowed.
+//@ check-pass
+//@ execution-profile: concurrent
+thread_local mut int value = 1;
+void modify() { value = 2; }
+int initialize() { modify(); return 4; } thread_local mut int other = initialize(); int main() { int warmed = other; int& ready = other; int copied = other; int& borrowed = value; return warmed + ready + borrowed + copied; }

@@ -6,12 +6,12 @@ import std.vector;
 
 using Names = std::vector<std::string_view>;
 
-class Box {
-  mut Names names{};
+class Box<lifetime n> {
+  mut std::vector<std::string_view<n>> names{};
 
 public:
   Box() = default;
-  mut Names& get() mut { return this.names; }
+  mut std::vector<std::string_view<n>>& get() mut { return this.names; }
 };
 
 uint64_t pointer() {

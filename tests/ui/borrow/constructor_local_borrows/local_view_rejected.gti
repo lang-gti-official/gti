@@ -13,8 +13,8 @@ public:
   mut View<a> item;
   Stored(int&<a> x) : item(View<a>(x)) {
     int t = 3;
-    View<a> v = View<a>(t);
-    this.item = v;  //~ ERROR GTI-S2045 This stores a reference in something that outlives this function
+    View<a> v = View<a>(t);  //~ ERROR GTI-S2045 The lifetime named here outlives this function, but the borrowed value does not live that long.
+    this.item = v;
   }
 };
 
@@ -34,8 +34,8 @@ public:
   mut View<a> item;
   Referenced(int&<a> x) : item(View<a>(x)) {
     int t = 3;
-    int&<a> r = t;
-    this.item = View<a>(r);  //~ ERROR GTI-S2045
+    int&<a> r = t;  //~ ERROR GTI-S2045 The lifetime named here outlives this function, but the borrowed value does not live that long.
+    this.item = View<a>(r);
   }
 };
 

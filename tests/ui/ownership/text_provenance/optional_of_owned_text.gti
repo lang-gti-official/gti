@@ -1,0 +1,32 @@
+// Text that only looks as if it had no owner: the result depends on the text that a call passes on.
+import std.optional;
+import std.string;
+import std.string_view;
+import std.utility;
+std::optional<std::string_view> some(std::string_view text) { return text; }
+std::optional<std::string_view> relay(std::string_view text) { return some(text); }
+std::string_view same(std::string_view text) { return text; }
+std::string_view second<lifetime a>(std::string_view<a> one, std::string_view<a> two) { return two; }
+std::optional<std::string_view> through_a_relay() {
+  std::string owner{"abc"};
+  return relay(owner.view()); //~ ERROR GTI-S2017
+}
+std::optional<std::string_view> in_one_arm(int n) {
+  std::string owner{"abc"};
+  return some(n == 1 ? "a" : owner.view()); //~ ERROR GTI-S2017
+}
+std::optional<std::string_view> through_a_call() {
+  std::string owner{"abc"};
+  return some(same(owner.view())); //~ ERROR GTI-S2017
+}
+std::optional<std::string_view> second_of_two() {
+  std::string owner{"abc"};
+  return some(second("a", owner.view())); //~ ERROR GTI-S2017
+}
+std::optional<std::string_view> written_later() {
+  std::string owner{"abc"};
+  mut std::string_view text = "a";
+  text = owner.view();
+  return some(std::move(text)); //~ ERROR GTI-S2017
+}
+int main() { return 0; }

@@ -1,0 +1,28 @@
+// #1511: The function that restores the object stores `static` text in it.
+//@ run-pass
+import std.memory;
+import std.string;
+class Raw<lifetime a> {
+  mut std::string_view<a>* slot = nullptr;
+public:
+  Raw(mut std::string_view<a>& s) { this.slot = &s; }
+  void put(std::string_view<a> t) { unsafe { *this.slot = t; } }
+};
+class Any<lifetime s> {
+  std::erased_object&<s> object;
+public:
+  Any<T>(T&<s> target) : object(std::erase_ref(target)) {}
+  unsafe void put(std::string_view<static> t) {
+    unsafe { std::restore_ref<Raw>(this.object).put(t); }
+  }
+};
+int main() {
+  mut std::string_view out = "none";
+  {
+    Raw<_> raw{out};
+    Any<_> any{raw};
+    unsafe { any.put("a text that is long enough to be on the heap"); }
+  }
+  std::string other{"another text that takes over the same memory"};
+  return out == "a text that is long enough to be on the heap" ? 0 : 1;
+}

@@ -8,6 +8,6 @@ class Holder {
 public:
   int x = 1;
   Holder() {}
-  Pair with_other(int& other) { return Pair(this.x, other); }  //~ ERROR GTI-S2085
+  Pair with_other(int& other) { return Pair(this.x, other); }  //~ ERROR GTI-S2127
 };
 int main() { return 0; }

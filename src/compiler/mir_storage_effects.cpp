@@ -499,17 +499,12 @@ MirVerificationResult analyzePersistentStorageEffects(
     const MirProgram &program, std::vector<MirBorrowAuditFinding> *findings,
     MirStorageSummaries *exports = nullptr,
     StorageExport exportKind = StorageExport::Closed,
-    const std::vector<MirBodyAddress> *wanted = nullptr,
-    const mir_detail::NativeBorrowVerification *native = nullptr) {
-  if (program.requiresNativeBorrowProof() && !native)
-    return {{{.message = "MIR requires native borrow proof authority"}}};
-  // Diagnostics may collect failures under the same private policy, but
-  // cannot publish an ordinary reusable storage summary. The closed form only
-  // tells which functions touch no such storage, which no borrow rule decides.
-  if (native && (!program.requiresNativeBorrowProof() ||
-                 (exports && exportKind != StorageExport::Closed)))
-    return {{{.message = "native verification cannot publish ordinary storage "
-                         "summaries"}}};
+    const std::vector<MirBodyAddress> *wanted = nullptr) {
+  // Another program may not take over what this one's bodies touch. The closed
+  // form only tells which functions touch no such storage.
+  if (program.requiresNativeBorrowProof() && exports &&
+      exportKind != StorageExport::Closed)
+    return {{{.message = "a judged program publishes no storage summaries"}}};
   const bool nativePackage = exportKind == StorageExport::NativePackage;
   std::vector<SymbolId> persistent;
   for (const auto &step : program.programInitializationPlan().steps)
@@ -592,7 +587,7 @@ MirVerificationResult analyzePersistentStorageEffects(
       std::vector<MirPersistentStorageAccess> direct;
       auto proof = verifyMirPersistentStorageLoanFlow(
           *node.body, node.address.owner, {}, &direct, nullptr, {}, &program,
-          &carrierAnalysis, native);
+          &carrierAnalysis);
       if (!proof.valid()) {
         if (findings == nullptr)
           return proof;
@@ -940,8 +935,8 @@ MirVerificationResult analyzePersistentStorageEffects(
             std::span<const SymbolId> readySymbols) {
           lastQuery.reset();
           // With no live persistent/unknown origin there is no ambient loan to
-          // conflict with. Ordinary local/parameter/capture loans still use
-          // the existing checker; callers validate their concrete arguments.
+          // conflict with. The lifetime check judges local, parameter and
+          // capture loans; callers validate their concrete arguments.
           if (std::none_of(readySymbols.begin(), readySymbols.end(),
                            [&](SymbolId symbol) {
                              return symbol == 0 || isPersistent(symbol);
@@ -977,7 +972,7 @@ MirVerificationResult analyzePersistentStorageEffects(
     if (findings == nullptr) {
       auto proof = verifyMirPersistentStorageLoanFlow(
           *node.body, node.address.owner, hidden, nullptr, &query, persistent,
-          &program, &carrierAnalysis, native);
+          &program, &carrierAnalysis);
       if (!proof.valid()) {
         if (!nativePackage)
           return proof;
@@ -1072,7 +1067,7 @@ MirVerificationResult analyzePersistentStorageEffects(
       lastQuery.reset();
       auto proof = verifyMirPersistentStorageLoanFlow(
           *node.body, node.address.owner, hidden, nullptr, &query, persistent,
-          &program, &carrierAnalysis, native);
+          &program, &carrierAnalysis);
       if (proof.valid())
         break;
       const auto &error = proof.errors.front();
@@ -1119,11 +1114,10 @@ MirVerificationResult analyzePersistentStorageEffects(
 
 } // namespace
 
-MirVerificationResult verifyMirPersistentStorageEffects(
-    const MirProgram &program,
-    const mir_detail::NativeBorrowVerification *native) {
-  return analyzePersistentStorageEffects(
-      program, nullptr, nullptr, StorageExport::Closed, nullptr, native);
+MirVerificationResult
+verifyMirPersistentStorageEffects(const MirProgram &program) {
+  return analyzePersistentStorageEffects(program, nullptr, nullptr,
+                                         StorageExport::Closed);
 }
 
 MirStorageSummaries
@@ -1147,33 +1141,30 @@ MirStorageSummaries nativePackageStorageSummaries(const MirProgram &program) {
 }
 
 std::vector<MirStorageSummary>
-functionStorageSummaries(const MirProgram &program,
-                         const mir_detail::NativeBorrowVerification *native) {
+functionStorageSummaries(const MirProgram &program) {
   MirStorageSummaries result;
   if (!analyzePersistentStorageEffects(program, nullptr, &result,
-                                       StorageExport::Closed, nullptr, native)
+                                       StorageExport::Closed)
            .valid())
     return {};
   return std::move(result.functions);
 }
 
-std::unordered_set<HirFunctionInstanceId> functionsWithoutAmbientStorage(
-    const MirProgram &program,
-    const mir_detail::NativeBorrowVerification *native) {
+std::unordered_set<HirFunctionInstanceId>
+functionsWithoutAmbientStorage(const MirProgram &program) {
   std::unordered_set<HirFunctionInstanceId> result;
-  const auto summaries = functionStorageSummaries(program, native);
+  const auto summaries = functionStorageSummaries(program);
   for (std::size_t i = 0; i < summaries.size(); ++i)
     if (!summaries[i].unknown && summaries[i].accesses.empty())
       result.insert(i + 1);
   return result;
 }
 
-std::vector<MirBorrowAuditFinding> auditMirPersistentStorageBorrows(
-    const MirProgram &program,
-    const mir_detail::NativeBorrowVerification *native) {
+std::vector<MirBorrowAuditFinding>
+auditMirPersistentStorageBorrows(const MirProgram &program) {
   std::vector<MirBorrowAuditFinding> findings;
   (void)analyzePersistentStorageEffects(program, &findings, nullptr,
-                                        StorageExport::Closed, nullptr, native);
+                                        StorageExport::Closed);
   return findings;
 }
 

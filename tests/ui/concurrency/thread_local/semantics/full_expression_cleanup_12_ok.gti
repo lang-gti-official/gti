@@ -1,0 +1,7 @@
+// Full expression cleanup: an object whose destructor changes a thread-local variable moves into an owner after the last use of a borrow of that variable.
+//@ check-pass
+//@ execution-profile: concurrent
+thread_local mut int value = 1;
+void modify() { value = 2; }
+struct Cleanup { ~Cleanup() { modify(); }  public: Cleanup() = default; };
+struct Wrapper<T> { Cleanup item; T marker; Wrapper(Cleanup source, T value) : item(std::move(source)), marker(value) {} }; int main() { int& borrowed = value; int copied = borrowed; Wrapper<int> held{Cleanup(), 1}; return copied; }

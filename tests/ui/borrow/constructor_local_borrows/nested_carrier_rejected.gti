@@ -41,8 +41,8 @@ public:
   mut Holder<a> inner;
   Local(int&<a> x) : inner(Holder<a>(View<a>(x))) {
     int t = 3;
-    Holder<a> n = Holder<a>(View<a>(t));
-    this.inner = n;  //~ ERROR GTI-S2045
+    Holder<a> n = Holder<a>(View<a>(t));  //~ ERROR GTI-S2045
+    this.inner = n;
   }
 };
 

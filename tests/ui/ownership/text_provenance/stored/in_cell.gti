@@ -49,6 +49,6 @@ int main() {
   mut Names names{};
   names.push_back(owner.view());
   Cell moved{std::move(names)};
-  owner.clear();
-  return int(moved.borrow()->size());  //~ ERROR GTI-S2017
+  owner.clear();  //~ ERROR GTI-S2017
+  return int(moved.borrow()->size());
 }

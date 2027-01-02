@@ -1,7 +1,7 @@
-main.gti:8:3: error[GTI-S2017]: Cannot use a parent loan while an overlapping child reborrow may still be live.
+main.gti:8:3: error[GTI-S2017]: Cannot assign to storage while an overlapping borrow may still be live.
  8 |   parent = 3;  //~ ERROR GTI-S2017
    |   ^~~~~~
-main.gti:7:20: note: Retained borrow originates here.
+main.gti:7:20: note: Retained borrow originates here. This borrows 'parent'.
  7 |   mut int& child = parent;
    |                    ^~~~~~
 main.gti:9:3: note: The borrowed value is used later here.

@@ -13,7 +13,7 @@ Maybe broken(int& value) {
   mut auto held = Hold(value, "static");
   for (mut int i = 0; i < 2; ++i) {
     if (i == 1) {
-      return Maybe::some(held);  //~ ERROR GTI-S2045 cannot follow all of its borrows
+      return Maybe::some(held);  //~ ERROR GTI-S2017 A returned borrow does not outlive the function: it depends on storage the function owns.
     }
     held.text = owner.view();
   }

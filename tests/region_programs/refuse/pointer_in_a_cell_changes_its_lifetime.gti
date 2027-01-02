@@ -1,0 +1,16 @@
+// The same for a cell.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.memory;
+import std.ref_cell;
+import std.string_view;
+void look(std::string_view text) {}
+void run<lifetime a>(std::function_ptr<void(std::string_view<a>)> g, std::string_view<a> text) {
+  std::shared_ptr<std::ref_cell<std::function_ptr<void(std::string_view<a>)>>> m = std::make_shared<std::ref_cell<std::function_ptr<void(std::string_view<a>)>>>(g);
+  std::shared_ptr<std::ref_cell<std::function_ptr<void(std::string_view<static>)>>> h = m.clone();
+}
+int main() {
+  run(std::function_ptr<void(std::string_view)>(look), "t");
+  return 0;
+}

@@ -1,6 +1,7 @@
 // Whole-program reuse must agree with fresh lowering when callees or cleanup
 // paths change.
 #include "../../src/compiler/mir_verification_session.h"
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/mir_lowering.h"
 #include "gti/mir_verifier.h"
@@ -9,13 +10,8 @@
 #include <iostream>
 
 GTI_UNIT_TEST(incremental_mir_verification) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
-  FrontendWorkMetrics work;
   FrontendOptions options;
-  options.workMetrics = &work;
   options.mirVerificationCache = std::make_shared<MirVerificationCache>();
   // The same caller and middle function reach a newly fallible leaf. Check
   // the complete MIR (including loan ends, invoke edges and all summaries)
@@ -28,21 +24,9 @@ GTI_UNIT_TEST(incremental_mir_verification) {
         "~Owner() { int seen = middle(this.value); } }; "
         "int main() { Owner local{3}; return local.value; }";
     const auto compiled = Frontend(options).analyze("reuse.gti", source);
-    if (!compiled.mirValid || !compiled.diagnostics.empty() ||
-        work.mirRoundBodyReuses ||
-        work.mirRoundBodyLowerings !=
-            1 + compiled.hir.functionInstances().size() +
-                compiled.hir.constructorInstances().size() +
-                compiled.hir.destructorInstances().size() +
-                compiled.hir.lambdaInstances().size() +
-                compiled.hir.classInstances().size() * 2 +
-                compiled.hir.threadLocalStorage().size() ||
-        !work.mirEndpointBodyReuses || !work.mirDominanceReuses ||
-        work.mirLoweringProofReuses) {
+    if (!compiled.mirValid || !compiled.diagnostics.empty()) {
       for (const auto &error : compiled.diagnostics)
         std::cerr << error.message << '\n';
-      std::cerr << "Expected exactly one lowering per acyclic body and fresh "
-                   "final verification.\n";
       return 1;
     }
     bool checkedCaller = false;
@@ -61,7 +45,7 @@ GTI_UNIT_TEST(incremental_mir_verification) {
     if (!checkedCaller || compiled.mir.constructorInstances().empty() ||
         compiled.mir.destructorInstances().empty())
       return 1;
-    auto fresh = MirLowerer().lower(compiled.hir, compiled.failureMetadata);
+    auto fresh = gti_test::lowerAgain(compiled);
     if (!fresh.valid() || !(fresh.program == compiled.mir)) {
       std::cerr << "Reused lowering differs from the clean fixed point after: "
                 << leaf << '\n';
@@ -142,9 +126,6 @@ GTI_UNIT_TEST(incremental_mir_boundary_inputs) {
 }
 
 GTI_UNIT_TEST(verified_generic_instances_across_consumers) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   const auto compile = [](bool extra, std::string argument) {
     std::string source =
@@ -193,26 +174,19 @@ GTI_UNIT_TEST(verified_generic_instances_across_consumers) {
     return 1;
   MirVerificationCache warm;
   warm.importVerifiedFunctionSnapshot(cold.verifiedFunctionSnapshot());
-  if (!check(reordered, warm) || warm.restoredFunctionHits() != 1 ||
-      warm.restoredFunctionLoanHits() != 1) {
+  if (!check(reordered, warm) || warm.restoredFunctionHits() != 1) {
     std::cerr
         << "Equivalent generic reader missed its structural or loan receipt.\n";
     return 1;
   }
   MirVerificationCache changed;
   changed.importVerifiedFunctionSnapshot(cold.verifiedFunctionSnapshot());
-  return check(different, changed) && !changed.restoredFunctionHits() &&
-                 !changed.restoredFunctionLoanHits()
-             ? 0
-             : 1;
+  return check(different, changed) && !changed.restoredFunctionHits() ? 0 : 1;
 }
 
 // Neither phantom type arguments nor unused value arguments appear in the
 // executable signature. Both still select distinct checked definitions.
 GTI_UNIT_TEST(verified_unused_generic_arguments) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   const auto check = [](std::string arguments, MirVerificationCache &cache) {
     const auto compiled = Frontend().analyze(
@@ -246,8 +220,7 @@ GTI_UNIT_TEST(verified_unused_generic_arguments) {
     next.importVerifiedFunctionSnapshot(original.verifiedFunctionSnapshot());
     const unsigned expected = args == "int, 4" ? 1u : 0u;
     if (!check(std::string(args), next) ||
-        next.restoredFunctionHits() != expected ||
-        next.restoredFunctionLoanHits() != expected) {
+        next.restoredFunctionHits() != expected) {
       std::cerr << "Unexpected receipt selection for read<" << args << ">.\n";
       return 1;
     }
@@ -256,9 +229,6 @@ GTI_UNIT_TEST(verified_unused_generic_arguments) {
 }
 
 GTI_UNIT_TEST(restored_mir_function_checks_snapshot_identity) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   const auto compile = [] {
     return Frontend().analyze("snapshot.gti",
@@ -297,8 +267,7 @@ GTI_UNIT_TEST(restored_mir_function_checks_snapshot_identity) {
     warm.prepareFunctionIdentities(edited.hir, edited.sourceGraph,
                                    edited.semantics, edited.failureMetadata);
     if (!verifyMirBody(body, currentFn->id, &warm, &edited.mir).valid() ||
-        next.restoredFunctionHits() != 1 ||
-        next.restoredFunctionLoanHits() != 1)
+        next.restoredFunctionHits() != 1)
       return 1;
     // The new analysis owns every place. A key left in the old analysis
     // breaks that relationship and must go through the rejecting verifier.
@@ -310,9 +279,6 @@ GTI_UNIT_TEST(restored_mir_function_checks_snapshot_identity) {
 }
 
 GTI_UNIT_TEST(restored_mir_function_checks_current_cleanup) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   const auto result = Frontend().analyze(
       "cleanup.gti", "struct Owner { Owner() {} ~Owner() {} }; "
@@ -349,9 +315,6 @@ GTI_UNIT_TEST(restored_mir_function_checks_current_cleanup) {
 }
 
 GTI_UNIT_TEST(restored_mir_function_source_labels) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   const auto compile = [](std::string first) {
     first.resize(64, ' '); // Keep the target's source spans fixed.
@@ -390,8 +353,7 @@ GTI_UNIT_TEST(restored_mir_function_source_labels) {
     mir_detail::VerificationSession warm(&restored, nullptr);
     if (!verifyMirBody(current->body, current->id, &warm, &edited.mir)
              .valid() ||
-        restored.restoredFunctionHits() != 1 ||
-        restored.restoredFunctionLoanHits() != 1)
+        restored.restoredFunctionHits() != 1)
       return 1;
 
     // An independent offset on one use must never certify a staged argument

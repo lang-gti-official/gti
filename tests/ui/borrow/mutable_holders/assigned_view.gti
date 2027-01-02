@@ -16,7 +16,7 @@ public:
   mut int count = 0;
   Holder(mut std::vector<int>&<a> items) : items(items) {}
   int& near() { return this.items[0u64]; }
-  int&<a> front() { return this.items[0u64]; }
+  int&<this> front() { return this.items[0u64]; }
   int size() { return this.count; }
   void drop_all() mut {
     this.items.clear();

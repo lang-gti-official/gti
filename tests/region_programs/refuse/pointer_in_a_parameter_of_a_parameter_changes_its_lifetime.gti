@@ -1,0 +1,9 @@
+// Two parameters inside the other one, the direction is that of a parameter again.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.string_view;
+void run<lifetime a>(std::function_ptr<void(std::function_ptr<void(std::function_ptr<void(std::string_view<static>)>)>)> g, std::string_view<a> text) {
+  std::function_ptr<void(std::function_ptr<void(std::function_ptr<void(std::string_view<a>)>)>)> h = g;
+}
+int main() { return 0; }

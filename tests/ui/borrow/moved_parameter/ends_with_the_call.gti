@@ -1,0 +1,22 @@
+// A list that was moved into the function may hold a borrow of a local. It ends
+// with the call, and destroying it reads no element.
+//@ run-pass
+//@ stdout: 2
+import std.io;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+uint64_t add(mut std::vector<std::string_view> out) {
+  std::string note{"a text long enough to be on the heap"};
+  out.push_back(note.view());
+  return out.size();
+}
+
+int main() {
+  mut std::vector<std::string_view> out{};
+  out.push_back("first");
+  std::println(add(std::move(out)));
+  return 0;
+}

@@ -1,0 +1,31 @@
+// A list is an element of a list that lives longer than the text.
+//@ check-fail
+//@ slow
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+std::vector<Note> filled(Note note) {
+  mut std::vector<Note> values{};
+  values.push_back(std::move(note));
+  return std::move(values);
+}
+
+int main() {
+  mut std::vector<std::vector<Note>> owners{};
+  {
+    std::string text{"a text that is long enough for the heap"};
+    owners.push_back(filled(Note(text.view())));  //~ ERROR GTI-S2017
+  }
+  return 0;
+}

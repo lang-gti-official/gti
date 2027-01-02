@@ -38,7 +38,7 @@ int cleared() {
   h.items.push_back(std::move(t));
   auto r = h.take();
   owner.clear();  //~ ERROR GTI-S2017
-  owner.shrink_to_fit();
+  owner.shrink_to_fit();  //~ ERROR GTI-S2017
   return r[0u64].get() - 41;
 }
 

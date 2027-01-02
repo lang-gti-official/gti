@@ -1,0 +1,19 @@
+enum class Slot { none, held(int& value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::held(auto& value): return value;
+  }
+}
+void add(mut int& n) { n = n + 1; }
+int main() {
+  int number = 7;
+  mut int lent = 3;
+  mut int& alias = lent;
+  add(alias);
+  Slot slot = Slot::held(number);
+  auto call = [&slot]() -> int { return read(slot); };
+  int result = call() + lent;
+  int last = result - 11;
+  return last;
+}

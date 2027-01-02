@@ -1,4 +1,6 @@
-// Global borrow returns: two retained mutable borrows from one global accessor should conflict even when the first carrier is otherwise unused.
+// Global borrow returns: a mutable borrow that is never used does not conflict
+// with a second one from the same global accessor.
+//@ check-pass
 class Application {
 public:
   static mut Application& Get() {
@@ -11,6 +13,6 @@ public:
 };
 int main() {
   mut Application& first = Application::Get();
-  mut Application& second = Application::Get();  //~ ERROR GTI-S2045
+  mut Application& second = Application::Get();
   return 0;
 }

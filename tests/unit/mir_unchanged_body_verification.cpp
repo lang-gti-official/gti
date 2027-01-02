@@ -2,6 +2,7 @@
 // contract changes as a full verification, with the same diagnostics.
 #include "../../src/compiler/mir_verification_support.h"
 #include "../lowered_program_test_support.h"
+#include "../mir_proof_mark.h"
 #include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/mir_lowering.h"
@@ -12,15 +13,12 @@
 #include <iostream>
 
 GTI_UNIT_TEST(mir_unchanged_body_verification) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   const FrontendResult frontend = Frontend().analyze(
       "reuse.gti",
       "int f(int n) { return n + 1; } int main() { return f(3); }");
   const MirProgram &input = frontend.mir;
-  if (!frontend.canGenerateCode() || !gti_test::verifyMir(input).valid() ||
+  if (!frontend.canGenerateCode() || !lang::verifyMirProgram(input).valid() ||
       input.functionInstances().size() != 2 ||
       !mir_detail::verifyMirProgramWithVerifiedBodies(input, &input).valid())
     return 1;
@@ -28,7 +26,7 @@ GTI_UNIT_TEST(mir_unchanged_body_verification) {
   const auto id = input.functionInstances().front().id;
   const MirBodyAddress address{MirBodyKind::Function, id};
   const auto rejectedLikeFull = [&](const MirProgram &candidate) {
-    const auto full = gti_test::verifyMir(candidate);
+    const auto full = lang::verifyMirProgram(candidate);
     const auto edited =
         mir_detail::verifyMirProgramWithVerifiedBodies(candidate, &input);
     return !full.valid() &&
@@ -68,24 +66,22 @@ GTI_UNIT_TEST(mir_unchanged_body_verification) {
 }
 
 GTI_UNIT_TEST(mir_optimizer_owns_verified_input) {
-  gti_unit::useEarlierBorrowCheck(
-      "MIR that the test edits, for which there is no native proof");
-
   using namespace lang;
   const auto frontend =
       Frontend().analyze("source.gti", "int main() { return 0; }");
   if (!frontend.canGenerateCode())
     return 1;
+  const MirProgram source = gti_test::needingNoProof(frontend.mir);
   auto optimize = [&](MirProgram input) {
     return OptimizationPipeline().run(
         OptimizationRequest{.hir = frontend.hir,
                             .mir = std::move(input),
                             .level = OptimizationLevel::O3});
   };
-  MirProgram input = frontend.mir;
+  MirProgram input = source;
   const auto *functions = input.functionInstances().data();
   const auto accepted = optimize(std::move(input));
-  if (!accepted.valid() || accepted.sourceMir() != frontend.mir ||
+  if (!accepted.valid() || accepted.sourceMir() != source ||
       accepted.sourceMir().functionInstances().data() != functions ||
       accepted.mir.functionInstances().data() == functions) {
     std::cerr
@@ -93,7 +89,7 @@ GTI_UNIT_TEST(mir_optimizer_owns_verified_input) {
     return 1;
   }
 
-  MirProgram forged = frontend.mir;
+  MirProgram forged = source;
   const auto address = MirBodyAddress{MirBodyKind::Function,
                                       forged.functionInstances().front().id};
   findMirBody(forged, address)->entry = 0;
@@ -107,7 +103,7 @@ GTI_UNIT_TEST(mir_optimizer_owns_verified_input) {
     obsolete = expression;
     auto &type = findMirBody(previous, address)->returnType;
     type.valueArguments.push_back({.expression = std::move(expression)});
-    if (gti_test::verifyMir(previous).valid())
+    if (lang::verifyMirProgram(previous).valid())
       return 1;
   }
   const auto cold = optimize(forged);
@@ -115,7 +111,7 @@ GTI_UNIT_TEST(mir_optimizer_owns_verified_input) {
     std::cerr << "optimizer retained an obsolete verifier snapshot\n";
     return 1;
   }
-  const auto full = gti_test::verifyMir(forged);
+  const auto full = lang::verifyMirProgram(forged);
   const auto cached = optimize(forged);
   const auto sameError = [](const auto &a, const auto &b) {
     return a.bodyKind == b.bodyKind && a.owner == b.owner &&
@@ -156,9 +152,6 @@ std::weak_ptr<int> trackCopies(const lang::SemanticType &type) {
 } // namespace
 
 GTI_UNIT_TEST(mir_diagnostic_lowering_releases_program) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   std::weak_ptr<int> lifetime;
   {
@@ -168,8 +161,7 @@ GTI_UNIT_TEST(mir_diagnostic_lowering_releases_program) {
         !mir_detail::verifyMirOptimizationInput(frontend.mir).valid())
       return 1;
     lifetime = trackCopies(frontend.hir.classInstances().front().type);
-    auto lowered = MirLowerer().lowerForDiagnostics(frontend.hir,
-                                                    frontend.failureMetadata);
+    const auto lowered = gti_test::lowerAgain(frontend);
     if (!lowered.valid() || lowered.program != frontend.mir)
       return 1;
   }
@@ -181,9 +173,6 @@ GTI_UNIT_TEST(mir_diagnostic_lowering_releases_program) {
 }
 
 GTI_UNIT_TEST(mir_native_admission_releases_verifier_snapshots) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   std::weak_ptr<int> lifetime;
   {
@@ -208,9 +197,6 @@ GTI_UNIT_TEST(mir_native_admission_releases_verifier_snapshots) {
 }
 
 GTI_UNIT_TEST(mir_replay_releases_optimized_program) {
-  gti_unit::useEarlierBorrowCheck(
-      "MIR that the test edits, for which there is no native proof");
-
   using namespace lang;
   std::weak_ptr<int> lifetime;
   {
@@ -225,7 +211,7 @@ GTI_UNIT_TEST(mir_replay_releases_optimized_program) {
       return 1;
     }
     lifetime = trackCopies(optimized.mir.classInstances().front().type);
-    const auto replay = gti_test::verifyMirRewrites(
+    const auto replay = lang::verifyMirOptimizationCoherence(
         optimized.sourceMir(), optimized.mir, optimized.report.transformations);
     if (!replay.valid())
       return 1;

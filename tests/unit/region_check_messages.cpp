@@ -364,3 +364,252 @@ int main() {
              ? 0
              : 1;
 }
+
+// What a C call without `unsafe` can run is C's to choose. The error names the
+// function, the callback and the way out. `app_give` takes the callback in the
+// call itself, so `unsafe` would not help there.
+GTI_UNIT_TEST(region_check_names_the_c_function_that_calls_back) {
+  const auto program = [](const std::string &call) {
+    return R"(import std.vector;
+using Hook = (int) -> void;
+extern "C" {
+  int app_stamp(int n);
+  void app_keep(Hook hook);
+  int app_give(Hook hook);
+  int app_next(int n);
+  int app_last(int n);
+}
+thread_local mut std::vector<int> files{};
+void hook(int n) { files.clear(); }
+int stamp(int n) { )" +
+           call + R"( }
+int main() {
+  unsafe { app_keep(hook); }
+  files.push_back(stamp(1));
+  return 0;
+}
+)";
+  };
+  const std::string place =
+      "15 'stamp(1)': GTI-S2045 This call accesses persistent storage through "
+      "an overlapping path while a conflicting borrow is live.\n";
+  const std::string rest =
+      "  15 'files': Retained borrow originates here.\n"
+      "  15 'files.push_back(stamp(1));': The borrowed value is used later "
+      "here.\n";
+  const std::string general =
+      "  End the borrow of persistent storage before this call, or avoid "
+      "accessing the same storage inside the call.\n";
+  const bool plain = shows(
+      program("return app_stamp(n);"),
+      place +
+          "  12 'app_stamp(n)': 'app_stamp' is a C function and may run a "
+          "callback that C was given. 'hook' is one, and running it changes "
+          "'files'.\n" +
+          rest +
+          "  If 'app_stamp' runs no callback, write `unsafe { ... }` around "
+          "its call.\n" +
+          general);
+  const bool given = shows(program("unsafe { return app_give(hook); }"),
+                           place + rest + general);
+  const bool vouched = shows(program("unsafe { return app_stamp(n); }"), "");
+  // Here `stamp` changes the global itself.
+  const bool twice =
+      shows(program("files.clear(); return app_stamp(n);"),
+            place +
+                "  12 'files': The conflicting transitive storage access "
+                "occurs here.\n" +
+                rest + general);
+  // The help names every function that a note names, and each one once.
+  const auto note = [](const std::string &function, const std::string &call) {
+    return "  12 '" + call + "': '" + function +
+           "' is a C function and may run a callback that C was given. 'hook' "
+           "is one, and running it changes 'files'.\n";
+  };
+  const bool two =
+      shows(program("return app_stamp(n) + app_next(n);"),
+            place + note("app_stamp", "app_stamp(n)") +
+                note("app_next", "app_next(n)") + rest +
+                "  If 'app_stamp' and 'app_next' run no callback, write "
+                "`unsafe { ... }` around their calls.\n" +
+                general);
+  const bool three = shows(
+      program("return app_stamp(n) + app_next(n) + app_last(n);"),
+      place + note("app_stamp", "app_stamp(n)") +
+          note("app_next", "app_next(n)") + note("app_last", "app_last(n)") +
+          rest +
+          "  If 'app_stamp', 'app_next' and 'app_last' run no callback, write "
+          "`unsafe { ... }` around their calls.\n" +
+          general);
+  const bool again =
+      shows(program("return app_stamp(n) + app_stamp(2);"),
+            place + note("app_stamp", "app_stamp(n)") +
+                note("app_stamp", "app_stamp(2)") + rest +
+                "  If 'app_stamp' runs no callback, write `unsafe { ... }` "
+                "around its calls.\n" +
+                general);
+  return plain && given && vouched && twice && two && three && again ? 0 : 1;
+}
+
+// A borrow of a mutable global cannot be judged if the calls made meanwhile
+// reach a body that is not understood. Every error names that body, which comes
+// first and says what is not understood, and not that it borrows a global too.
+GTI_UNIT_TEST(region_check_names_the_body_with_unknown_effects) {
+  return shows(R"(import std.vector;
+thread_local mut std::vector<int> seen{};
+class Need<T> { public: int n = 1; Need() requires outlives<T, static> {} };
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+void unclear<T>(T x) {
+  seen.push_back(1);
+  Need<T> need{};
+}
+int next(int n) { int k = 1; unclear(V(k)); return n; }
+void before() { seen.push_back(next(1)); }
+int main() {
+  before();
+  return 0;
+}
+)",
+               "5 'unclear': GTI-S2145 Cannot prove the lifetime requirements "
+               "of unclear.\n"
+               "  The checker could not resolve a requirement on a type "
+               "argument that the call does not show.\n"
+               "9 'next': GTI-S2145 Cannot prove the lifetime requirements of "
+               "next.\n"
+               "  5 'unclear': 'unclear' has no proof of its own, so no call "
+               "of it can be proven.\n"
+               "  Repair 'unclear' first. 'next' may need no change.\n"
+               "10 'before': GTI-S2145 Cannot prove the lifetime requirements "
+               "of before.\n"
+               "  5 'unclear': It is not known which globals 'unclear' "
+               "changes, and this body can run it while it borrows one.\n"
+               "  Repair 'unclear' first. 'before' may need no change.\n")
+             ? 0
+             : 1;
+}
+
+// A body tells the first of its own reasons in the source, not the first in the
+// alphabet.
+GTI_UNIT_TEST(region_check_tells_the_first_reason_in_the_source) {
+  const auto told = [](const std::string &steps, const std::string &reason) {
+    return shows(R"(import std.memory;
+import std.string_view;
+class Writer<lifetime a> {
+  mut std::string_view<a> text;
+public:
+  Writer(std::string_view<a> text) : text(text) {}
+};
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+class Need<T> { public: int n = 1; Need() requires outlives<T, static> {} };
+unsafe void both<lifetime a, T>(mut std::erased_object& object, T x,
+                                std::string_view<a> text) {
+)" + steps + R"(}
+int main() {
+  mut Writer<_> writer{"one"};
+  int k = 1;
+  unsafe { both(std::erase_mut(writer), V(k), "two"); }
+  return 0;
+}
+)",
+                 "10 'both': GTI-S2145 Cannot prove the lifetime requirements "
+                 "of both.\n"
+                 "  The checker could not resolve " +
+                     reason +
+                     ".\n"
+                     "15 'main': GTI-S2145 Cannot prove the lifetime "
+                     "requirements of main.\n"
+                     "  10 'both': 'both' has no proof of its own, so no call "
+                     "of it can be proven.\n"
+                     "  Repair 'both' first. 'main' may need no change.\n");
+  };
+  const std::string need = "  Need<T> need{};\n";
+  const std::string restore = "  unsafe { mut Writer<a>& out = "
+                              "std::restore_mut<Writer<a>>(object); }\n";
+  const bool type = told(need + restore, "a requirement on a type argument "
+                                         "that the call does not show");
+  const bool lifetime =
+      told(restore + need, "a lifetime written where no operation shows it");
+  return type && lifetime ? 0 : 1;
+}
+
+// A body that only waits for another one is told after all that need a repair.
+GTI_UNIT_TEST(region_check_tells_what_follows_last) {
+  return shows(R"(import std.memory;
+import std.string_view;
+class Writer<lifetime a> {
+  mut std::string_view<a> text;
+public:
+  Writer(std::string_view<a> text) : text(text) {}
+};
+unsafe void one<lifetime a>(mut std::erased_object& object,
+                            std::string_view<a> text) {
+  unsafe { mut Writer<a>& out = std::restore_mut<Writer<a>>(object); }
+}
+void waits(mut Writer& writer) {
+  unsafe { one(std::erase_mut(writer), "two"); }
+}
+unsafe void other<lifetime a>(mut std::erased_object& object,
+                              std::string_view<a> text) {
+  unsafe { mut Writer<a>& out = std::restore_mut<Writer<a>>(object); }
+}
+int main() { return 0; }
+)",
+               "8 'one': GTI-S2145 Cannot prove the lifetime requirements of "
+               "one.\n"
+               "  The checker could not resolve a lifetime written where no "
+               "operation shows it.\n"
+               "15 'other': GTI-S2145 Cannot prove the lifetime requirements "
+               "of other.\n"
+               "  The checker could not resolve a lifetime written where no "
+               "operation shows it.\n"
+               "12 'waits': GTI-S2145 Cannot prove the lifetime requirements "
+               "of waits.\n"
+               "  8 'one': 'one' has no proof of its own, so no call of it can "
+               "be proven.\n"
+               "  Repair 'one' first. 'waits' may need no change.\n")
+             ? 0
+             : 1;
+}
+
+// `unsafe` at the C call does not help where the function also calls code that
+// nobody knows.
+GTI_UNIT_TEST(region_check_advises_unsafe_only_where_it_helps) {
+  const auto program = [](const std::string &step) {
+    return R"(import std.vector;
+using Hook = (int) -> void;
+extern "C" {
+  int app_stamp(int n);
+}
+thread_local mut std::vector<int> files{};
+int stamp(int n, Hook other) {
+  )" + step +
+           R"(
+  return app_stamp(n);
+}
+void add(Hook other) { files.push_back(stamp(1, other)); }
+)";
+  };
+  const std::string place =
+      "11 'stamp(1, other)': GTI-S2045 This call accesses persistent storage "
+      "through an overlapping path while a conflicting borrow is live.\n";
+  const std::string rest =
+      "  11 'files': Retained borrow originates here.\n"
+      "  11 'files.push_back(stamp(1, other));': The borrowed value is used "
+      "later here.\n";
+  const std::string general =
+      "  End the borrow of persistent storage before this call, or avoid "
+      "accessing the same storage inside the call.\n";
+  const bool helps =
+      shows(program(""),
+            place +
+                "  9 'app_stamp(n)': 'app_stamp' is a C function and may run a "
+                "callback that C was given. This program does not show "
+                "which.\n" +
+                rest +
+                "  If 'app_stamp' runs no callback, write `unsafe { ... }` "
+                "around its call.\n" +
+                general);
+  const bool useless =
+      shows(program("unsafe { other(n); }"), place + rest + general);
+  return helps && useless ? 0 : 1;
+}

@@ -1,0 +1,18 @@
+// `a` in the parameter of the closure is new at each call (LC-9). It is no lifetime
+// that the closure has, so the clause asks only about the capture.
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+void need<T, lifetime a>() requires outlives<T, a> {}
+void look(std::string_view text) {}
+void ask<F>(F f) { need<F, static>(); }
+void go<lifetime a>(std::function_ptr<void(std::string_view<a>)> g, std::string_view<a> text) {
+  ask([g](std::string_view<a> x) -> void { g(x); });
+}
+int main() {
+  std::function_ptr<void(std::string_view)> any{look};
+  std::string local{"text"};
+  go(any, local.view());
+  return 0;
+}

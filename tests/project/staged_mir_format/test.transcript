@@ -1,3 +1,0 @@
-// Staged MIR preserves payload reference suppliers and mutable and consuming
-// receivers across edits. Older archives are refused and recomputed.
-$ python3 run.py "$GTI"

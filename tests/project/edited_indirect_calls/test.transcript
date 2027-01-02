@@ -5,7 +5,6 @@
 // rejected as a whole build rejects it, and an edit that changes what a
 // target can do starts over. main.gti does not import targets.gti. Each
 // scenario first rebuilds the base program.
-env GTI_EDIT_COMPARE=1
 $ gti run
 ? 4
 // An edited indirect call that holds nothing is accepted.
@@ -18,8 +17,6 @@ $ gti run
 $ python3 edit.py "int through(state::Fn fn) { return fn(0); }" "int through(state::Fn fn) {@@  int result = fn(0);@@  return result;@@}"
 $ gti run --verbose
 ? 14
-stderr: compiled only
-stderr: gti edit compare:
 // Through a parameter.
 $ cp base.gti src/main.gti
 $ cp base_glue.gti src/glue.gti
@@ -30,7 +27,6 @@ $ gti run
 $ python3 edit.py "int through(state::Fn fn) { return fn(0); }" "int through(state::Fn fn) {@@  mut int& held = state::counter;@@  int result = fn(0);@@  held = held + result;@@  return held;@@}"
 $ gti build --verbose
 ? 65
-stderr: an edited function has errors
 stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
 // Through a field.
 $ cp base.gti src/main.gti
@@ -42,7 +38,6 @@ $ gti run
 $ python3 edit.py "int via_field(lib::Holder holder) { return holder.fn(0); }" "int via_field(lib::Holder holder) {@@  mut int& held = state::counter;@@  int result = holder.fn(0);@@  held = held + result;@@  return held;@@}"
 $ gti build --verbose
 ? 65
-stderr: an edited function has errors
 stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
 // Through a global.
 $ cp base.gti src/main.gti
@@ -54,7 +49,6 @@ $ gti run
 $ python3 edit.py "int via_global() { return lib::global_fn(0); }" "int via_global() {@@  mut int& held = state::counter;@@  int result = lib::global_fn(0);@@  held = held + result;@@  return held;@@}"
 $ gti build --verbose
 ? 65
-stderr: an edited function has errors
 stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
 // An application lambda starts writing what main holds across the call.
 $ cp base.gti src/main.gti
@@ -66,7 +60,6 @@ $ gti run
 $ python3 edit.py src/glue.gti "return value + 0;" "state::other = state::other + 1;@@    return value;"
 $ gti build --verbose
 ? 65
-stderr: compiled every function, because what a lambda called through a pointer can do changed
 stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
 // The function that defines that lambda, edited without changing it.
 $ cp base.gti src/main.gti
@@ -78,9 +71,8 @@ $ gti run
 $ python3 edit.py src/glue.gti "  return state::Fn([](int value) -> int { return value + 0; });" "  state::Fn made = state::Fn([](int value) -> int { return value + 0; });@@  return made;"
 $ gti run --verbose
 ? 59
-stderr: compiled only
-stderr: gti edit compare:
-// A target in a file main does not import starts writing what main holds.
+// A target in a file main does not import starts writing what main holds. Its
+// pointer type is another one than main calls, so main keeps its borrow.
 $ cp base.gti src/main.gti
 $ cp base_glue.gti src/glue.gti
 $ cp base_targets.gti src/targets.gti
@@ -88,9 +80,12 @@ $ python3 edit.py "helper(0)" "helper(60)"
 $ gti run
 ? 64
 $ python3 edit.py src/targets.gti "  state::fourth = state::fourth + 1;" "  state::other = state::other + 1;"
+$ gti run
+? 64
+// A target of the type that main calls is refused by both.
+$ python3 edit.py src/targets.gti "  state::counter = state::counter + 1;" "  state::other = state::other + 1;"
 $ gti build --verbose
 ? 65
-stderr: compiled every function, because what a function called through a pointer can do changed
 stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
 // A target edited without changing what it can do.
 $ cp base.gti src/main.gti
@@ -102,8 +97,6 @@ $ gti run
 $ python3 edit.py src/targets.gti "int plain(int value) { return value; }" "int plain(int value) {@@  int copy = value;@@  return copy;@@}"
 $ gti run --verbose
 ? 74
-stderr: compiled only
-stderr: gti edit compare:
 // A new indirect call instance whose recorded target has no instance in the
 // edited program: it cannot be analysed, so the build starts over.
 $ cp base.gti src/main.gti
@@ -115,14 +108,10 @@ $ gti run
 $ python3 edit.py "int via_global() { return lib::global_fn(0); }" "int via_global() {@@  state::Fn kept = state::Fn(lib::glue_plain);@@  mut int& held = state::fourth;@@  int result = lib::long_fn()(int64_t(0));@@  held = held + result;@@  return held;@@}"
 $ gti build --verbose
 ? 65
-// An omitted lambda now makes the invocation an unknown write before
-// the driver compares indirect targets. The complete build confirms it.
-stderr: compiled every function, because an edited function has errors or other warnings
 stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
 // With no persistent loan the missing named target still forces a rebuild.
 $ python3 edit.py "mut int& held = state::fourth;" "mut int held = 0;"
 $ gti build --verbose
-stderr: compiled every function, because the indirect call targets could not be proved unchanged
 // The same call with the target present: only omitted code takes its address,
 // so the edited program must assume it.
 $ cp base.gti src/main.gti
@@ -134,7 +123,6 @@ $ gti run
 $ python3 edit.py src/glue.gti "int long_user() { return 0; }" "int long_user() {@@  state::Fn kept = state::Fn(glue_plain);@@  int before = targets::bump_long(int64_t(0));@@  mut int& held = state::fourth;@@  int result = long_fn()(int64_t(0));@@  held = held + result + before;@@  return held;@@}"
 $ gti build --verbose
 ? 65
-stderr: an edited function has errors
 stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
 // A dependency's lambda writes what the edit holds.
 $ cp base.gti src/main.gti
@@ -146,7 +134,6 @@ $ gti run
 $ python3 edit.py "int via_dep() { return through(dep::make_dep()); }" "int via_dep() {@@  mut int& held = dep::dep_global;@@  int result = through(dep::make_dep());@@  held = held + result;@@  return held;@@}"
 $ gti build --verbose
 ? 65
-stderr: an edited function has errors
 stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
 // Taking a new address: omitted indirect calls were proved without it.
 $ cp base.gti src/main.gti
@@ -158,4 +145,3 @@ $ gti run
 $ python3 edit.py "int via_global() { return lib::global_fn(0); }" "int via_global() { return through(state::Fn(helper)); }"
 $ gti run --verbose
 ? 113
-stderr: compiled every function, because the indirect call targets could not be proved unchanged

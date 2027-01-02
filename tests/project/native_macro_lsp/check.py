@@ -9,8 +9,7 @@ next edit works; a result of a replaced version is never published; nothing is
 saved while an open document differs from its file;
 and no worker or temporary file outlives the server, however it ends.
 
-A server that enforces the lifetime check (GTI_NATIVE_BORROW_CHECK=1) behaves the
-same, but saves and reuses no proof: it judges a macro again for each edit.
+The server saves and reuses no proof: it judges a macro again for each edit.
 """
 import json
 import os
@@ -28,7 +27,6 @@ import time
 
 LSP = str(Path(sys.argv[1]).resolve().with_name("gti_lsp"))
 SCALE = max(1, float(os.environ.get("GTI_TEST_TIME_SCALE") or "1"))
-ENFORCING = os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1"
 HOME = Path(pwd.getpwuid(os.geteuid()).pw_dir)
 MACRO = '''import "library.gti";
 int main() { int value = choose!({%d}); return value%s; }
@@ -298,8 +296,8 @@ def saving(root, namespace):
         assert server.diagnostics(path, server.write(path, path.read_text())) == []
     server.stop()
     kinds = {file.parent.parent.name for file in records(namespace) - before}
-    assert len(kinds) == (2 if ENFORCING else 3), kinds
-    assert (".gti-macro-producers-v1" in kinds) != ENFORCING, kinds
+    assert len(kinds) == 2, kinds
+    assert ".gti-macro-producers-v1" not in kinds, kinds
 
 
 def producers(root, namespace):
@@ -314,7 +312,7 @@ def producers(root, namespace):
     def prepared(count):
         """Once for each version of the macro, or again for each request."""
         requests = len(re.findall("^macro-request ", server.text(), re.M))
-        return prepare_count() == (requests if ENFORCING else count)
+        return prepare_count() == requests
 
     try:
         for value in (1, 2, 3):
@@ -323,7 +321,7 @@ def producers(root, namespace):
             log = server.text()[previous:]
             assert re.search(r"^macro-request .* name=choose ", log, re.M), log[-1800:]
             if value > 1:
-                assert bool(re.search(r"^macro-proof .* state=hit staged=0 ", log, re.M)) != ENFORCING, log[-1800:]
+                assert not re.search(r"^macro-proof .* state=hit staged=0 ", log, re.M), log[-1800:]
             assert prepared(1), log[-1800:]
         # An overlay changes a helper. Its restored caller must now fail at
         # the new invocation, including after a second edit of that caller.

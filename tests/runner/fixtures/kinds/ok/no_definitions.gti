@@ -1,3 +1,6 @@
-// Without the requirement, check accepts the bodyless declaration.
+// Without the requirement, check still needs the definition: the borrows of
+// `main` cannot be proven without the code that it calls. An unused bodyless
+// declaration is accepted.
+int unused(int value);
 int helper(int value);
-int main() { return helper(7); }
+int main() { return helper(7); }  //~ ERROR GTI-S2106

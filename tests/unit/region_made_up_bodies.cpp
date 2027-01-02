@@ -10,7 +10,6 @@
 #include "gti/mir_effects.h"
 #include "gti/mir_verification_cache.h"
 #include "gti/region_check.h"
-#include "gti/semantic_analyzer.h"
 #include "unit_test.h"
 
 #include <algorithm>
@@ -264,7 +263,7 @@ int main() { return shown() - plain(); }
         const auto *plain = function(hir, "plain");
         if (!shown || !plain)
           return expect(false, "no functions");
-        const WrittenTypes types(schemes.declarations(), hir, mir.target());
+        const WrittenTypes types({schemes.declarations(), hir, mir.target()});
         // Nothing is known to be harmless in advance.
         const auto reason =
             types.reason(shown->source, nullptr, shown->body, {});
@@ -273,6 +272,119 @@ int main() { return shown() - plain(); }
                       reason.value_or("a member was not noticed")) +
                expect(!none, none.value_or(""));
       });
+}
+
+// A constant gets the table of written types of the one before it only if that
+// was made from the same declarations, variables and target. No program has a
+// macro that declares something between two constants: GTI does not allow
+// declarations there. So the case adds one to the list itself.
+GTI_UNIT_TEST(region_written_types_are_kept) {
+  return inspect(
+      R"(class Fixed<uint64_t n> { public: uint64_t size = n; Fixed() = default; };
+constexpr uint64_t limit = 2;
+using One = Fixed<1>;
+int counts() { One one{}; return int(one.size); }
+uint64_t sizes() { Fixed<limit> two{}; return two.size; }
+int main() { return counts() + int(sizes()) - 3; }
+)",
+      [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+          const MirProgram &mir) {
+        const auto *counts = function(hir, "counts");
+        const auto *sizes = function(hir, "sizes");
+        if (!counts || !sizes)
+          return expect(false, "no functions");
+        const auto known = [&](const WrittenTypes &types, const auto *body) {
+          return !types.reason(body->source, nullptr, body->body, {});
+        };
+        const WrittenTypes::Inputs all(schemes.declarations(), hir,
+                                       mir.target());
+        std::shared_ptr<const WrittenTypes> kept;
+        // The alias comes between two constants.
+        WrittenTypes::Inputs before = all;
+        std::erase_if(before.declarations, [](const Stmt *declaration) {
+          const auto *const alias = stmtAs<TypeAliasDecl>(declaration);
+          return alias && alias->name().lexeme == "One";
+        });
+        const auto without = WrittenTypes::find(before, &kept);
+        int failures = expect(before.declarations != all.declarations &&
+                                  !known(*without, counts),
+                              "a name that nothing declares is known");
+        const auto with = WrittenTypes::find(all, &kept);
+        failures += expect(with != without && known(*with, counts),
+                           "a new declaration is not known");
+        failures += expect(WrittenTypes::find(all, &kept) == with,
+                           "the same table was made twice");
+        // So does a variable.
+        WrittenTypes::Inputs unnamed = all;
+        std::erase(unnamed.variables, "limit");
+        const auto fewer = WrittenTypes::find(unnamed, &kept);
+        failures += expect(unnamed.variables != all.variables &&
+                               fewer != with && !known(*fewer, sizes),
+                           "a variable that is not there is known");
+        failures += expect(known(*WrittenTypes::find(all, &kept), sizes),
+                           "a new variable is not known");
+        WrittenTypes::Inputs elsewhere = all;
+        elsewhere.target.os += "-other";
+        const auto first = kept;
+        failures += expect(WrittenTypes::find(elsewhere, &kept) != first,
+                           "the table of another target was taken");
+        failures += expect(WrittenTypes::find(all, nullptr) != first,
+                           "a table was kept without a place for it");
+        return failures;
+      });
+}
+
+// The same while programs are analyzed: each kept table is made again and
+// compared. The constants are those of variables, of a class, of an expanded
+// loop beside macros, and of the library.
+GTI_UNIT_TEST(region_written_types_stay_right) {
+  struct Compare {
+    Compare() { WrittenTypes::compareKept = 0; }
+    ~Compare() { WrittenTypes::compareKept = -1; }
+  } compare;
+  int failures = 0;
+  for (const char *source : {
+           R"(import std.algorithm;
+import std.vector;
+int main() {
+  std::vector<int> source = {1, 2};
+  mut std::vector<int> target = {0, 0};
+  std::copy(source.begin(), source.end(), target.begin_mut());
+  return target[1] - 2;
+}
+)",
+           R"(import std.meta;
+constexpr int twice(int x) { return x * 2; }
+struct Counter { int left; int right; };
+#macro int look(int value) {
+  mut int sum = value;
+  if (sum > 0) { sum += twice(4); }
+  return sum;
+}
+constexpr int four = twice(2);
+int first = look!(four);
+class Pair { public: static constexpr int size = twice(four); };
+int fields() {
+  mut int sum = 0;
+  constexpr for (auto field : std::meta::fields_of<Counter>()) {
+    constexpr int more = twice(1);
+    sum += more;
+  }
+  return sum;
+}
+constexpr int eight = twice(four);
+int main() { return first + look!(1) + Pair::size + eight + fields() - 41; }
+)"}) {
+    const int before = WrittenTypes::compareKept;
+    failures += inspect(
+        source,
+        [](RegionSchemeProvider &, const HirProgram &, const MirProgram &) {
+          return 0;
+        },
+        {}, {}, "std/thread.gti", "made-up.gti");
+    failures += expect(WrittenTypes::compareKept > before, "no table was kept");
+  }
+  return failures;
 }
 
 // Only a variable or a field that is called has a name that is no type.
@@ -562,7 +674,7 @@ int main() { return runs() + answered() + asserted() - 3; }
 )",
       [&](RegionSchemeProvider &schemes, const HirProgram &hir,
           const MirProgram &mir) {
-        const WrittenTypes types(schemes.declarations(), hir, mir.target());
+        const WrittenTypes types({schemes.declarations(), hir, mir.target()});
         int failures = 0;
         for (const auto &[name, noted] : {std::pair{"runs", true},
                                           {"answered", false},
@@ -714,7 +826,7 @@ int main() { return answered() + runs() - 2; }
 )",
       [&](RegionSchemeProvider &schemes, const HirProgram &hir,
           const MirProgram &mir) {
-        const WrittenTypes types(schemes.declarations(), hir, mir.target());
+        const WrittenTypes types({schemes.declarations(), hir, mir.target()});
         const auto branches =
             [](const HirFunctionInstance *one) -> const IfStmt * {
           if (one)
@@ -825,27 +937,6 @@ int main() { return make() - 2; }
                expect(!unknown(mir), "a real constructor is not known") +
                expect(unknown(changed), "an unknown constructor runs nothing");
       });
-}
-
-// A store of programs that an earlier compilation has verified does not say
-// what the lifetime check thinks of them.
-// The case asks `SemanticVisitor` directly. No program gets there:
-// `Frontend` already takes the store away (frontend.cpp:2512).
-GTI_UNIT_TEST(region_made_up_store_of_verified_programs) {
-  int failures = 0;
-  for (const bool first : {true, false})
-    for (const bool native : {true, false}) {
-      const auto cache = std::make_shared<MirVerificationCache>();
-      SemanticVisitor visitor;
-      if (first)
-        visitor.setNativeBorrowCheck(native);
-      visitor.setProceduralVerificationCache(cache);
-      if (!first)
-        visitor.setNativeBorrowCheck(native);
-      failures += expect((cache.use_count() == 1) == native,
-                         "the check has the wrong store");
-    }
-  return failures;
 }
 
 // A body for a type that is not known yet may name it. Then nothing in the body
@@ -1047,7 +1138,7 @@ GTI_UNIT_TEST(region_function_pointer_inside_a_foreign_result) {
 // Changed: one fact at a time says that a part is missing. The program itself
 // is accepted, for `run` can only be `other`. No build with the check leaves a
 // body out: Frontend asks for every body then, reuses none of an earlier build
-// and binds no package (frontend.cpp, where `borrowCheck.require` is read).
+// and binds no package (frontend.cpp).
 GTI_UNIT_TEST(region_made_up_program_with_a_part_left_out) {
   return inspect(
       R"(import std.functional;
@@ -1153,7 +1244,7 @@ int main() { return read_ten() == 10u64 ? count_fields() - 2 : 1; }
 )",
       [&](RegionSchemeProvider &schemes, const HirProgram &hir,
           const MirProgram &mir) {
-        const WrittenTypes types(schemes.declarations(), hir, mir.target());
+        const WrittenTypes types({schemes.declarations(), hir, mir.target()});
         int failures = 0;
         for (const char *name : {"read_ten", "count_fields"}) {
           const auto *one = function(hir, name);

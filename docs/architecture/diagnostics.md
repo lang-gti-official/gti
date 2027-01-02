@@ -341,8 +341,7 @@ callable, and a note is where the callable is made. A missing judgment is
 `GTI-S2145`. A solver answer refused by its independent verifier remains an
 internal error.
 
-This conversion is for validation while the existing checker decides
-compilation. With proof hints requested, a diagnostic also identifies the
+With proof hints requested, a diagnostic also identifies the
 compilation, body and source of the borrow. The comparison report records the
 corresponding fields, concrete instances used by constant evaluation, and
 definitions omitted from the checked MIR. Only judged bodies receive an
@@ -462,7 +461,9 @@ retained limit error; failed required constants are not runtime effect roots.
 
 `GTI-S2105` reports deterministic concrete-instance discovery exhaustion (64
 new-instance levels or the configured `generic-instances` budget, which defaults
-to 32,768 per HIR request). Only count exhaustion suggests a budget override. It anchors
+to 32,768 per HIR request), or a type argument that names more than 32,768
+types. Only count exhaustion suggests a budget override. Where type arguments
+grow, a note names the growing declaration and outlines its arguments. It anchors
 the requesting source, relates the declaration and explains that runtime
 branches do not bound generic instantiation. There is no safe automatic edit.
 An invalid HIR result with no earlier error always produces a located
@@ -1143,8 +1144,7 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   receiver or selected reference-parameter storage, not merely its external
   borrowed owners. Returning a local copy's shell reports `GTI-S2017` at the
   returned expression, with a hint to return the object by value or choose
-  longer-lived storage. It offers no ownership-changing fix-it. A by-value
-  carrier parameter keeps its existing, more specific `GTI-S2085` rule below.
+  longer-lived storage. It offers no ownership-changing fix-it.
   The same physical-origin check applies to inline fields returned by ordinary
   operators and accessors, including through reference aliases and relay calls.
   A temporary or local carrier's external owner does not extend that carrier's
@@ -1568,17 +1568,18 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   `std.atomic` unit; public unsupported type arguments fail through the
   `std::atomic_scalar` constraint. Do not replace exact identity, place,
   mutability, operand-type, or domain failures with a backend error.
-- `GTI-S2085` owns an incoherent return from a by-value direct
-  stored-reference carrier. Point at the actionable terminal token of the
-  returned expression and distinguish a carrier-shell field/projection, a
-  projection beyond the exact stored referent, an unrelated source, and a
-  returned dependency whose referent type differs from the carrier's proven
-  external referent. Relate the exact carrier parameter and suggest returning
-  either the carrier itself or its one exact stored referent. Do not offer a
-  fix-it: choosing the intended owner, value, or API shape requires user
-  intent. Ordinary reference value-type/addressability errors remain
-  `GTI-S2017`. The LSP publishes `GTI-S2085` unchanged, including its source
-  range, phase data, and related parameter.
+- `GTI-S2085` owned an incoherent
+  return from a by-value direct stored-reference carrier. The lifetime check
+  reports `GTI-S2017` or `GTI-S2127` instead. Point at the actionable terminal
+  token of the returned expression and distinguish a carrier-shell
+  field/projection, a projection beyond the exact stored referent, an unrelated
+  source, and a returned dependency whose referent type differs from the
+  carrier's proven external referent. Relate the exact carrier parameter and
+  suggest returning either the carrier itself or its one exact stored referent.
+  Do not offer a fix-it: choosing the intended owner, value, or API shape
+  requires user intent. Ordinary reference value-type/addressability errors
+  remain `GTI-S2017`. The LSP publishes `GTI-S2085` unchanged, including its
+  source range, phase data, and related parameter.
 - `GTI-S2086` owns an invalid prefix `?` propagation expression. Point at the
   operator and distinguish a non-`expected<T, E>` operand, a callable that does
   not return `expected<U, E>`, a non-identical enclosing error type, and an

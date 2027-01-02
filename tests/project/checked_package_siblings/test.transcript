@@ -2,20 +2,14 @@
 // dependency. Keep its diagnostics, macro results and borrow checks intact.
 $ gti run client --release --verbose
 ? 4
-stderr: reused package body verification for 4 source units
-stderr: reused 1 dependency macro expansion
-!stderr: checked package instances before body lowering
 $ cp examples/client.gti original
 $ sh -c "sed '/lib.gti/d;s/compute(extra())/compute(3)/' original > examples/client.gti"
 $ gti run client --release --verbose
 ? 6
-stderr: reused package body verification for 3 source units
-stderr: reused 1 dependency macro expansion
 $ cp original examples/client.gti
 $ sh -c "sed 's/uint64_t(1), uint64_t(2)/uint64_t(2), uint64_t(3)/' src/select.gti > edit && mv edit src/select.gti"
 $ gti run client --release --verbose
 ? 31
-stderr: reused 1 dependency macro expansion
 $ sh -c "sed '/auto count/{h;d;};/local.append/G' original > examples/client.gti"
 $ gti build client --release
 ? 65

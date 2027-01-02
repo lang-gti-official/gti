@@ -1,0 +1,10 @@
+// `g` gives text for `a`, which can end before the program does.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+void run<lifetime a>(std::function_ptr<std::string_view<a>(std::string&<static>)> g, std::string_view<a> text) {
+  std::function_ptr<std::string_view<static>(std::string&<static>)> h = g;
+}
+int main() { return 0; }

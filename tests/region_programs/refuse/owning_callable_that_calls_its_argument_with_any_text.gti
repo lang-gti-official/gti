@@ -1,0 +1,9 @@
+// The same for a callable that owns what it calls.
+//! This callable takes borrows of one lifetime only
+//! native
+import std.functional;
+import std.string_view;
+import std.utility;
+void want(mut std::function<void(std::function_ptr<void(std::string_view<static>)>)> h) {}
+void run(mut std::function<void(std::function_ptr<void(std::string_view)>)> g) { want(std::move(g)); }
+int main() { return 0; }

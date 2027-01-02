@@ -44,6 +44,7 @@ int ownerDiesAfterDirectCall() {
     int d = h.poll();
   }
   return out[0u64].get(); //~ ERROR GTI-S2017
+  //~| ERROR GTI-S2017
 }
 
 int ownerDiesAfterDispatchedCall() {
@@ -55,6 +56,7 @@ int ownerDiesAfterDispatchedCall() {
     int d = s.poll();
   }
   return out[0u64].get(); //~ ERROR GTI-S2017
+  //~| ERROR GTI-S2017
 }
 
 int ownerWrittenAfterDispatchedCall() {
@@ -65,7 +67,7 @@ int ownerWrittenAfterDispatchedCall() {
     mut Sink& s = h;
     int d = s.poll();
   }
-  x = 5;
+  x = 5; //~ ERROR GTI-S2017
   return out[0u64].get(); //~ ERROR GTI-S2017
 }
 
@@ -77,6 +79,7 @@ int ownerDiesAfterHelper() {
     int d = run(h);
   }
   return out[0u64].get(); //~ ERROR GTI-S2017
+  //~| ERROR GTI-S2017
 }
 
 int main() {

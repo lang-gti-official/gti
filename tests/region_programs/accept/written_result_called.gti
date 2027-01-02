@@ -1,0 +1,26 @@
+// The valid twin of the refused program with the same name.
+import std.functional;
+import std.optional;
+import std.string;
+import std.string_view;
+class Two<lifetime a, lifetime z> {
+public:
+  std::string_view<a> p;
+  std::string_view<z> q;
+  Two(std::string_view<a> p, std::string_view<z> q) : p(p), q(q) {}
+};
+Two<static, static> both() { return Two<static, static>("p", "q"); }
+std::optional<std::function<Two<a, z>()>> make<lifetime a, lifetime z>(std::string_view<a> x, std::string_view<z> y) {
+  return std::optional<std::function<Two<a, z>()>>(std::function<Two<a, z>()>(both));
+}
+int main() {
+  std::string longer{"a text that is long enough to live on the heap"};
+  mut std::string_view seen = "start";
+  {
+    std::string local{"another text that is long enough for the heap"};
+    auto made = make(longer.view(), local.view());
+    auto two = (*made)();
+    seen = two.p;
+  }
+  return seen.size() > 0 ? 0 : 1;
+}

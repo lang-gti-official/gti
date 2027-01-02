@@ -29,7 +29,6 @@ int refused(const std::string &name, const std::string &source,
                            .parent_path() /
                        "stdlib";
   FrontendOptions options;
-  options.borrowCheck.enforce = true;
   const auto result = Frontend(options).analyze(
       name + ".gti", source, {(library / "prelude.gti").string()}, {},
       {library.string()});
@@ -39,7 +38,7 @@ int refused(const std::string &name, const std::string &source,
     std::cerr << "FAIL: " << name << ": the program has to be valid\n";
     return 1;
   }
-  if (!gti_test::verifyMir(result.mir).valid()) {
+  if (!lang::verifyMirProgram(result.mir).valid()) {
     std::cerr << "FAIL: " << name << ": its records have to be valid\n";
     return 1;
   }
@@ -55,7 +54,7 @@ int refused(const std::string &name, const std::string &source,
     std::cerr << "FAIL: " << name << ": no loan of the wanted shape\n";
     return 1;
   }
-  const auto verified = gti_test::verifyMir(forged);
+  const auto verified = lang::verifyMirProgram(forged);
   if (std::ranges::any_of(verified.errors, [&](const auto &error) {
         return error.message.contains(reason);
       }))
@@ -348,6 +347,46 @@ int main() {
         return false;
       },
       "is not borrowed from the loan of its value");
+  // The address is the one of the borrowed place, and the judgment follows the
+  // place that the variable names. The input of a call and a returned borrow
+  // have one place only, which both read.
+  const auto otherField = [](MirBody &body) {
+    for (auto &block : body.blocks)
+      for (auto &instruction : block.instructions) {
+        if (instruction.kind != MirInstructionKind::Borrow ||
+            instruction.result || !instruction.loan ||
+            instruction.operands.size() != 1)
+          continue;
+        const MirPlace *lent =
+            body.findPlace(instruction.operands.front().place);
+        if (!lent || lent->projections.empty())
+          continue;
+        for (const auto &place : body.places)
+          if (place.id != lent->id && place.type == lent->type &&
+              place.root == lent->root && place.binding == lent->binding &&
+              place.projections.size() == lent->projections.size()) {
+            instruction.operands.front().place = place.id;
+            return true;
+          }
+      }
+    return false;
+  };
+  const std::string fields = R"(
+struct Two {
+  int first;
+  int second;
+  Two(int a, int b) : first(a), second(b) {}
+};
+)";
+  failures += refused("another-kept-field", fields + R"(
+int main() {
+  Two two{1, 2};
+  int other = two.second;
+  int& kept = two.first;
+  return kept + other - 3;
+}
+)",
+                      otherField, "does not borrow the place that its users");
   // A loop variable borrows what the iterator's reference designates.
   failures += refused(
       "another-element", R"(

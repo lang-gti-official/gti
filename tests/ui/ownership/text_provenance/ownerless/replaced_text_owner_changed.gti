@@ -1,0 +1,10 @@
+// A replacement ties the view to its new owner, which then changes.
+// replacement_dependency_verification.gti is the valid form.
+import std.string;
+int main() {
+  mut std::string owner{"a text that is long enough to live on the heap"};
+  mut std::string_view view = "literal";
+  view = owner.view();
+  owner = std::string("x");  //~ ERROR GTI-S2017
+  return int(view.size());
+}

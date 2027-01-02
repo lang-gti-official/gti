@@ -24,9 +24,9 @@ input reuse remains stage 6.
 ## Shared frontend analysis (2026-12-12)
 
 [RFC 0017 stage 3](https://github.com/lang-gti-official/rfcs/pull/18) has
-a [differential probe](../../architecture/frontend.md#checking-incremental-function-predictions)
-for ordinary integer functions. Run `gti_unit_tests --test frontend_shadow`
-in a Release build. Four leaf expressions and four caller shapes yield 16
+a differential probe for ordinary integer functions. It was removed when the
+lifetime check became the only borrow checker, because nothing reuses finished
+function bodies since then. Four leaf expressions and four caller shapes yield 16
 revisions and 256 ordered comparisons per profile. Require zero mismatches,
 including edits that change demand or stop propagating at an equal summary.
 Separate cases cover recursive calls, incompatible inputs, missing evidence

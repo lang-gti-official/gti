@@ -39,7 +39,7 @@ int main() {
     std::size_t first = reader.pending().size();
     bool filled = !reader.pending().empty();
     bool live = reader.pending().empty(); source.reads = 9; if (live) { return 3; }  //~ ERROR GTI-S2017
-    if (reader.pending().size() == std::size_t(0)) { source.reads = 9; }
+    if (reader.pending().size() == std::size_t(0)) { source.reads = 9; }  //~ ERROR GTI-S2017
     reader.drain();
     std::size_t drained = reader.pending().size();
     reader.refill(uint8_t(5), uint8_t(6));

@@ -521,7 +521,7 @@ class NewCheckerRunTest(unittest.TestCase):
         entry = next(e for e in tool.reported() if e.name == "i1438_destructor_frees")
         def at(function, line):
             return tool.region_check.Rejection("x", function, f"{entry.name}.gti", line)
-        verdict = tool.placed(entry, [at("main", 20), at("Holder::consumed", 10)])
+        verdict = tool.placed(entry, [at("main", entry.place["lines"][0]), at("Holder::consumed", 10)])
         self.assertEqual((verdict.kind, verdict.message), ("reject", "Holder::consumed:10"))
 
     def test_a_rejection_at_another_place_fails(self):

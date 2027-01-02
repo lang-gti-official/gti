@@ -1,0 +1,50 @@
+// A callable of one's own that hides what it keeps: only the interface's type
+// argument names the lifetime.
+//@ check-fail
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text it keeps.
+class Last<lifetime a> {
+  mut std::string_view<a> text;
+public:
+  Last(std::string_view<a> text) : text(text) {}
+  Last(Last<a>&& other) = default;
+  void put(std::string_view<a> text) mut { this.text = text; }
+  ~Last() { std::println(this.text); }
+};
+
+class Hold<lifetime a> {
+  std::ref_cell<Last<a>> last;
+public:
+  Hold() : last(std::ref_cell<Last<a>>(Last<a>("none"))) {}
+  void operator()(std::string_view<a> text) { this.last.borrow_mut()->put(text); }
+};
+
+interface Target<Y> { void invoke(Y y); };
+class Model<F, Y> : public Target<Y> {
+  F f;
+public:
+  Model(F f) : f(std::move(f)) {}
+  void invoke(Y y) override { this.f(y); }  //~ ERROR GTI-S2145 Cannot prove the lifetime requirements of Model::invoke
+};
+class Erased<Y> {
+  std::unique_ptr<Target<Y>> target;
+public:
+  Erased(std::unique_ptr<Target<Y>> target) : target(std::move(target)) {}
+  void go(Y y) { this.target->invoke(y); }  //~ ERROR GTI-S2145 Cannot prove the lifetime requirements of Erased::go
+};
+
+int main() {
+  Erased<std::string_view<_>> keep{
+      std::upcast_unique<Target<std::string_view<_>>, Model<Hold<_>, std::string_view<_>>>(
+          std::make_unique<Model<Hold<_>, std::string_view<_>>>(Hold<_>()))};
+  {
+    std::string owner{"a text that is long enough to need the heap"};
+    keep.go(owner.view());  //~ ERROR GTI-S2017 The borrowed value would be destroyed before its last use
+  }
+  return 0;
+}

@@ -8,6 +8,7 @@
 #include <numeric>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -26,6 +27,8 @@ struct Scope {
   // first, because a pattern can name a type, too.
   NameSet patterns;
   NameSet lifetimes;
+
+  bool operator==(const Scope &) const = default;
 
   void add(const std::vector<GenericParameter> &written) {
     for (const GenericParameter &parameter : written)
@@ -224,7 +227,7 @@ struct Entry {
   std::string name;
   // What it brings, as far as is known by now.
   std::function<Brings()> find;
-  Brings brings = Brings::Unknown;
+  Brings brings = Brings::Nothing;
   // The class that an alias belongs to.
   const ClassDecl *owner = nullptr;
   bool function = false;
@@ -250,13 +253,46 @@ void forEachMember(const StmtList &members,
 
 } // namespace
 
-WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
-                           const HirProgram &program,
-                           const TargetInfo &target) {
-  auto table = std::make_unique<Names>(target);
+WrittenTypes::Inputs::Inputs(std::vector<const Stmt *> declarations,
+                             const HirProgram &program,
+                             const TargetInfo &target)
+    : declarations(std::move(declarations)), target(target) {
+  for (const HirBinding &binding : program.module().bindings)
+    if (binding.variable)
+      variables.push_back(binding.variable->name().lexeme);
+  for (const HirThreadLocalStorage &storage : program.threadLocalStorage())
+    if (storage.source)
+      variables.push_back(storage.source->name().lexeme);
+}
+
+bool WrittenTypes::Inputs::operator==(const Inputs &other) const {
+  return declarations == other.declarations && variables == other.variables &&
+         target == other.target;
+}
+
+std::shared_ptr<const WrittenTypes>
+WrittenTypes::find(Inputs inputs, std::shared_ptr<const WrittenTypes> *kept) {
+  if (kept && *kept && (*kept)->inputs == inputs) {
+    if (compareKept >= 0) {
+      if (!(*kept)->same(WrittenTypes(std::move(inputs))))
+        throw std::logic_error("a kept table of written types is out of date");
+      ++compareKept;
+    }
+    return *kept;
+  }
+  auto made = std::make_shared<const WrittenTypes>(std::move(inputs));
+  if (kept)
+    *kept = made;
+  return made;
+}
+
+// It reads nothing but `inputs`, or `find` would mix up two programs.
+WrittenTypes::WrittenTypes(Inputs given) : inputs(std::move(given)) {
+  const std::vector<const Stmt *> &declarations = inputs.declarations;
+  auto table = std::make_unique<Names>(inputs.target);
   std::vector<Entry> entries;
-  const auto addValue = [&](const Token &name) {
-    entries.push_back({name.lexeme, [] { return Brings::Nothing; }});
+  const auto addValue = [&](const std::string &name) {
+    entries.push_back({name, [] { return Brings::Nothing; }});
   };
   // What a default type argument writes is not in the body that relies on it.
   const auto defaults = [&table](const std::vector<GenericParameter> &written,
@@ -326,7 +362,7 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
         if (const auto *field = stmtAs<VariableDecl>(&member)) {
           table->addDefault(*field, scope);
           if (field->isStatic())
-            addValue(field->name());
+            addValue(field->name().lexeme);
         }
       });
       addLifetimes(type->name(), type->lifetimeParameters());
@@ -334,7 +370,7 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
     } else if (const auto *type = stmtAs<EnumDecl>(declaration)) {
       addGeneric(type->name(), {&type->genericParameters()}, {});
       for (const EnumeratorDecl &one : type->enumerators())
-        addValue(one.name);
+        addValue(one.name.lexeme);
     } else if (const auto *function = stmtAs<FunctionDecl>(declaration)) {
       addGeneric(function->name(), {&function->genericParameters()}, {});
       entries.back().function = true;
@@ -344,7 +380,7 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
       // What a conformance supplies for it decides, too.
       if (concepts->protocolBody())
         for (const auto &one : concepts->protocolBody()->associatedTypes)
-          addValue(one.name);
+          addValue(one.name.lexeme);
     } else if (const auto *block = stmtAs<ConformanceDecl>(declaration)) {
       Scope scope;
       // Its lifetimes come from the arguments, which the body writes itself.
@@ -362,39 +398,28 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
       });
     }
   }
-  for (const HirBinding &binding : program.module().bindings)
-    if (binding.variable)
-      addValue(binding.variable->name());
-  for (const HirThreadLocalStorage &storage : program.threadLocalStorage())
-    if (storage.source)
-      addValue(storage.source->name());
+  for (const std::string &name : inputs.variables)
+    addValue(name);
 
-  // What depends on itself stays unknown, except that a name says nothing
-  // about itself: `using size = internal::size` is about the others.
-  std::map<std::string, std::vector<std::size_t>, std::less<>> sharing;
-  for (std::size_t i = 0; i < entries.size(); ++i)
-    sharing[entries[i].name].push_back(i);
-  const auto worst = [&](const std::string &name, std::size_t except) {
-    Brings result = Brings::Nothing;
-    for (const std::size_t one : sharing.find(name)->second)
-      if (one != except)
-        result = std::min(result, entries[one].brings);
-    return result;
-  };
-  for (const auto &[name, unused] : sharing)
-    table->names.emplace(name, Brings::Unknown);
-  for (bool grew = true; grew;) {
-    grew = false;
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-      Entry &entry = entries[i];
-      if (entry.brings == Brings::Nothing)
+  // Names are compared without their namespaces, so they can lead back to
+  // themselves where no alias does: `lib::c_size_t` names `inner::size_type`,
+  // and that one names the `c_size_t` of the prelude. What declares a name ends
+  // in something else, though. So each name starts as harmless, and becomes as
+  // bad as the worst that any declaration of it leads to.
+  for (const Entry &entry : entries)
+    table->names.emplace(entry.name, Brings::Nothing);
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (Entry &entry : entries) {
+      if (entry.brings == Brings::Unknown)
         continue;
+      const Brings found = std::min(entry.brings, entry.find());
+      if (found == entry.brings)
+        continue;
+      changed = true;
+      entry.brings = found;
       Brings &known = table->names.find(entry.name)->second;
-      known = worst(entry.name, i);
-      const Brings found = entry.find();
-      grew = grew || found > entry.brings;
-      entry.brings = std::max(entry.brings, found);
-      known = worst(entry.name, entries.size());
+      known = std::min(known, found);
     }
   }
   for (const Entry &entry : entries)
@@ -415,6 +440,16 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
 }
 
 WrittenTypes::~WrittenTypes() = default;
+
+bool WrittenTypes::same(const WrittenTypes &other) const {
+  return names->names == other.names->names && names->own == other.names->own &&
+         names->withLifetimes == other.names->withLifetimes &&
+         names->functions == other.names->functions &&
+         names->target == other.names->target &&
+         names->blocks == other.names->blocks &&
+         names->defaultArguments == other.names->defaultArguments &&
+         names->fieldDefaults == other.names->fieldDefaults;
+}
 
 class WrittenTypes::Search {
 public:
@@ -832,7 +867,7 @@ reliedDefaults(const HirFunctionInstance &callee, const Call &call,
   // Then the position of an argument is not that of its parameter.
   const bool shifted =
       std::ranges::any_of(parameters, [](const GenericParameter &parameter) {
-        return parameter.pack || parameter.valueType;
+        return bool(parameter.pack);
       });
   for (std::size_t i = 0; i < defaults->size(); ++i) {
     std::optional<WrittenLocal> &one = (*defaults)[i];
@@ -1015,10 +1050,7 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
         }
   // A variable of this body is no type of its name. A body around it searches
   // its text, too, and knows only its own variables.
-  std::unordered_set<SymbolId> bound;
   for (const HirBinding &binding : body.bindings) {
-    if (binding.info.symbol != 0)
-      bound.insert(binding.info.symbol);
     if (binding.variable)
       found.judged.insert(&binding.variable->name());
     if (binding.parameter)
@@ -1027,18 +1059,9 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
       found.judged.insert(&*binding.payloadPattern);
   }
   if (closure && closure->source) {
-    for (const LambdaCaptureInfo &capture : closure->captures)
-      if (capture.bindingSymbol != 0)
-        bound.insert(capture.bindingSymbol);
     for (const LambdaCapture &capture : closure->source->captures())
       found.judged.insert(&capture.name);
   }
-  for (const HirValue &value : body.values)
-    if (const auto *name = exprAs<Variable>(value.source);
-        name && bound.contains(value.symbol)) {
-      found.judged.insert(name);
-      found.judged.insert(&name->name());
-    }
   // A field that is called without `this.` is no declaration's name, either.
   // Its type is the class's to describe.
   const auto isValue = [&](const Expr *callee) {
@@ -1129,6 +1152,12 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
                    known->second->declaration != callee->declaration))
       known->second = nullptr;
   }
+  // `f.run()` can call what the field `run` has. A method is no place.
+  for (const HirValue &value : body.values)
+    if (const auto *member = exprAs<Get>(value.source);
+        member && value.kind == HirValueKind::MemberAccess &&
+        value.info.category == ValueCategory::Place && value.symbol != 0)
+      found.judged.insert(&member->name());
   // The name of a call's callee is a part of the call.
   std::unordered_set<const Expr *> callees;
   for (const HirValue &value : body.values)
@@ -1150,12 +1179,15 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
         (called && ((written.type && namesParameter(*written.type)) ||
                     std::ranges::any_of(written.arguments, namesParameter) ||
                     std::ranges::any_of(written.lifetimes, isParameter) ||
-                    !written.forwarded.empty() || !written.bounds.empty()))) {
+                    !written.forwarded.empty() || !written.open.empty() ||
+                    !written.bounds.empty()))) {
       found.unknown.insert(value.source);
       continue;
     }
     if (call && value.functionTarget && !written.forwarded.empty())
       found.forwarded.emplace(value.source, std::move(written.forwarded));
+    if (call && value.functionTarget && !written.open.empty())
+      found.open.emplace(value.source, std::move(written.open));
     // The function is asked for the default type arguments that the call relies
     // on. Its own name stays in question where that has no answer.
     const auto target = resolved.find(value.source);

@@ -1,0 +1,11 @@
+// A reference read from the payload of an enum passed by value through a method of a new object is read in a lambda.
+//@ run-pass
+struct View<lifetime b> { int&<b> second; View(int&<b> y) : second(y) {} int&<b> get() { return this.second; } };
+struct Pair<lifetime b> { int&<b> second; Pair(int&<b> y) : second(y) {} int&<b> get() { return this.second; } };
+enum Choice<lifetime b> { none, some(Pair<b> value) };
+int noise(int n) { int a = n * 3; int b = a + 11; int c = b * 5; return a + b + c - a - b - c; }
+int run<lifetime b>(Choice<b> c, int&<b> o) { switch (c) { case Choice::none: return 9; case Choice::some(auto& p): { auto f = [&p, &o]() -> int { return View<_>(p.get()).get(); }; return f() + noise(1); } } }
+int main() {
+  int y = 2; int o = 7;
+  return run(Choice<_>::some(Pair<_>(y)), o) == 2 ? 0 : 1;
+}

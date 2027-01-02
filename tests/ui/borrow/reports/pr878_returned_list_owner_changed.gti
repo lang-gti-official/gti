@@ -12,11 +12,11 @@ public:
 std::vector<std::string_view> texts(mut Note& note) {
   mut std::vector<std::string_view> result{};
   result.push_back(note.text());
-  return result;  //~ ERROR GTI-S2017
+  return result;
 }
 int main() {
   mut Note note{};
   auto list = texts(note);
-  note.change();
+  note.change();  //~ ERROR GTI-S2017
   return list[0u64] == "text" ? 0 : 1;
 }

@@ -1,3 +1,5 @@
-// Switch and break loan flow: an intervening statement must keep the immediate-break proof conservative.
+// Switch and break loan flow: the iterator is not used after the change, also
+// with a statement before the break.
+//@ run-pass
 import std.string;
-int main() { mut std::string value = std::string("gti"); mut auto iterator = value.begin(); while (true) { char current = *iterator; value.push_back('!'); int marker = 0; break; } return 0; }  //~ ERROR GTI-S2017
+int main() { mut std::string value = std::string("gti"); mut auto iterator = value.begin(); while (true) { char current = *iterator; value.push_back('!'); int marker = 0; break; } return 0; }

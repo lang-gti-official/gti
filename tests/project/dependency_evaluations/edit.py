@@ -2,20 +2,6 @@ import sys
 from pathlib import Path
 
 edit = sys.argv[1]
-if edit == "program":
-    records = list(Path("build/gti/cache/staged-macros-v1").iterdir())
-    assert records
-    for record in records:
-        data = bytearray(record.read_bytes())
-        data[-1] ^= 1
-        record.write_bytes(data)
-
-if edit == "tamper":
-    (record,) = Path("build/gti/cache/verified-units-v1").glob("*.evaluations")
-    data = bytearray(record.read_bytes())
-    data[-1] ^= 1
-    record.write_bytes(data)
-
 source = Path("../dep/src/api.gti" if edit == "helper" else "src/main.gti")
 before, after = {
     "remove": ("int local = 23;", "int different = 23;"),

@@ -1,0 +1,10 @@
+// A reference read from a field of an object passed by reference through a method is compared.
+//@ run-pass
+struct Pair<lifetime b> { int&<b> second; Pair(int&<b> y) : second(y) {} int&<b> get() { return this.second; } };
+struct Hold<lifetime b> { Pair<b> p; Hold(int&<b> y) : p(Pair<b>(y)) {} };
+int run<lifetime b>(Hold<b>& h, int&<b> o) { Pair<b>& p = h.p; if (p.get() == 2) { return 2; } return 1; }
+int main() {
+  int y = 2; int o = 7;
+ Hold<_> h{y};
+  return run(h, o) == 2 ? 0 : 1;
+}

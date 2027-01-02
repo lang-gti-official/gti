@@ -4231,12 +4231,12 @@ lifetime validity belongs to MIR ([MIR](mir.md#body-local-lifetime-validity)).
 
 ## Loan Flow
 
-MIR is the single body-local borrow checker (RFC 0004,
-[MIR](mir.md#body-local-lifetime-validity)). MIR derives every loan, its
-parent, carriers and end points from its own places, and semantic analysis
-has no loan: no loan identity, loan registry, carrier list, use, region or end
-point exists in the semantic model, and `BindingInfo` and the range plan carry
-no loan field. Semantics still owns signature checks and the borrow-origin
+Borrows are checked on MIR, not here, by the [borrow checker with
+lifetimes](borrow-checker.md). MIR derives every
+loan, its parent, carriers and end points from its own places, and semantic
+analysis has no loan: no loan identity, loan registry, carrier list, use, region
+or end point exists in the semantic model, and `BindingInfo` and the range plan
+carry no loan field. Semantics still owns signature checks and the borrow-origin
 rules below; persistent-storage borrows across calls and the raw audit's
 live-borrow finding are MIR's.
 

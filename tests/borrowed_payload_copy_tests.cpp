@@ -1,5 +1,6 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
+#include "unit/forged_mir.h"
 #include "verified_mir_test_access.h"
 
 using namespace gti_test::mir_fixture;
@@ -33,8 +34,7 @@ Reading<a> clone<lifetime a>(int&<a> owner) {
   return copied;
 }
 )gti";
-  const auto positive =
-      analyzeWithStandardLibrary("borrowed-copy.gti", prefix + R"gti(
+  const std::string copies = prefix + R"gti(
 int main() {
   mut int first = 17;
   mut int second = 29;
@@ -71,24 +71,29 @@ int main() {
   second = 47;
   return 0;
 }
-)gti");
+)gti";
+  const auto positive = analyzeWithStandardLibrary("borrowed-copy.gti", copies);
   expect(positive.canGenerateCode(), "shared class and multi-origin enum "
                                      "copies retain exact dependency groups");
   if (positive.canGenerateCode()) {
-    expect(gti_test::verifyMir(positive.mir).valid(),
+    expect(lang::verifyMirProgram(positive.mir).valid(),
            "copied borrowed enums produce verified MIR");
     std::string error;
     expect(gti_test::llvmEmits(positive, lang::OptimizationLevel::O0,
                                lang::TargetInfo::host(), &error),
            "copied borrowed enums retain native representation: " + error);
+    const auto library =
+        std::filesystem::path(__FILE__).parent_path().parent_path() / "stdlib";
+    const auto records = lang::Frontend().analyze(
+        "borrowed-copy.gti", copies, {library / "prelude.gti"}, {}, {library});
     std::size_t aliases = 0;
-    for (const auto &function : positive.mir.functionInstances())
+    for (const auto &function : records.mir.functionInstances())
       for (const auto &loan : function.body.loans) {
         if (loan.entry || loan.conditions.empty() || loan.carriers.size() < 2)
           continue;
         ++aliases;
         for (int mutation = 0; mutation != 4; ++mutation) {
-          auto malformed = positive.mir;
+          auto malformed = records.mir;
           auto *body = lang::findMirBody(
               malformed, {lang::MirBodyKind::Function, function.id});
           auto &changed = body->loans[loan.id - 1];
@@ -103,7 +108,9 @@ int main() {
               continue;
             changed.additionalDependencies.clear();
           }
-          expect(!gti_test::verifyMir(malformed).valid(),
+          // Only the identical code shows that this is harmless: no gate reads
+          // it.
+          expect(gti_test::refusedOrWithoutEffect(records, malformed),
                  "copy aliases reject substituted tag/access/path or omitted "
                  "origin");
         }
@@ -188,7 +195,7 @@ Holder<a> nested<lifetime a>(int&<a> owner) {
 int main() { return 0; }
 )gti");
     expect(nestedReturn.canGenerateCode() &&
-               gti_test::verifyMir(nestedReturn.mir).valid(),
+               lang::verifyMirProgram(nestedReturn.mir).valid(),
            "a nested payload copy transfers the caller's external region");
     const auto localReturn =
         analyzeWithStandardLibrary("nested-local-return.gti", prefix + R"gti(

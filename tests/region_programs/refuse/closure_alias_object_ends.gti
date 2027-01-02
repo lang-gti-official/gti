@@ -1,7 +1,8 @@
 // A closure that names the object it captured may not outlive that object.
 //! after its owner
 //! native
-import std;
+import std.functional;
+import std.vector;
 class Box<lifetime a> {
 public:
   int&<a> v;

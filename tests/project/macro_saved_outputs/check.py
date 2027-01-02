@@ -2,9 +2,7 @@
 
 GTI_TEST_RESIDENT selects resident libraries off (the default) or on.
 
-What is saved is the subject, and a build that enforces the lifetime check saves
-no proof. So the earlier checker makes these builds, and at the end of a case an
-enforcing build has to report and make the same."""
+A build saves no macro proof yet, so what is saved is native libraries and results."""
 import hashlib
 import os
 from pathlib import Path
@@ -23,12 +21,11 @@ work = source / "work"  # Records name absolute paths, so every mode builds here
 # A file that gets one line for each case that passed and each repeat. No build sees its name.
 REPEATS = os.environ.pop("MACRO_SAVED_REPEATS", None)
 ATTEMPTS = 3  # Three take 11 of the 20 seconds of CPU a transcript of tests/project has.
-# off: nothing is saved. warm: proofs and results are restored. libraries:
-# proofs and native libraries are restored, and every request executes.
-# no-libraries and no-proofs: the store has only the other of the two.
+# off: nothing is saved. warm: results are restored. libraries: native
+# libraries are restored, and every request executes. no-libraries: they are
+# deleted first.
 # A build without replay runs every invocation, so it keeps no expansion in the
-# project's records either, and it saves the proof of every macro, where one
-# with replay prepares only the macros it runs. The modes without replay are
+# project's records either. The modes without replay are
 # therefore compared with each other: executed-off saves nothing, executed-cold
 # saves everything. Between off and executed-off everything but the records of
 # reuse is the same (product).
@@ -36,8 +33,7 @@ MODES = {"off": {"GTI_MACRO_DISABLE_CACHE": "1"}, "cold": {}, "warm": {},
          "executed-off": {"GTI_MACRO_DISABLE_CACHE": "1", "GTI_MACRO_DISABLE_REPLAY": "1"},
          "executed-cold": {"GTI_MACRO_DISABLE_REPLAY": "1"},
          "libraries": {"GTI_MACRO_DISABLE_REPLAY": "1"},
-         "no-libraries": {"GTI_MACRO_DISABLE_REPLAY": "1"},
-         "no-proofs": {"GTI_MACRO_DISABLE_REPLAY": "1"}}
+         "no-libraries": {"GTI_MACRO_DISABLE_REPLAY": "1"}}
 # The one file that saving adds: it names the cache directory for the proofs
 # that only its own later builds may read.
 LIFETIME = "app/build/gti/cache/macro-lifetime-v1"
@@ -65,12 +61,10 @@ def edit(path, old, new):
 
 
 # The macro and the ordinary code of the application evaluate the same constants
-# of a package. In the second program only the macro asks for a native layout.
+# of a package.
 SHARED = """export constexpr int total(int n) { mut int t = 0; for (mut int i = 0; i < n; i++) { t += i; } return t; }
 export constexpr int twice<T>(T v) { return 2 * int(sizeof(T)); }
 export constexpr int inner<T>(T v) { constexpr int base = total(4); return base + int(sizeof(T)); }
-export struct Pair<T> { T first; T second; constexpr Pair(T a, T b) : first(a), second(b) {} };
-export constexpr int measured<T>(T v) { constexpr int base = total(4); return base + int(sizeof(Pair<T>)); }
 """
 MACRO = """export module local;
 import std.syntax;
@@ -86,19 +80,8 @@ AROUND = """int %s<T>(T v) { constexpr int a = total(4); constexpr int b = twice
   static_assert(total(4) == 6); return a + b + c + d + int(sizeof(T)); }
 """
 REFUSE = "return std::syntax::fail(std::syntax::location(input, 0u64, 1u64), \"wrong\");"
-PROGRAMS = {"reanalysis": """constexpr int a = total(4); constexpr int b = twice<int>(3);
-  if (a + b + total(n) + inner<int>(1) == 0) """ + REFUSE,
-            "layout": "if (measured<int>(1) + total(n) == 0) " + REFUSE}
-
-
-def application(name):
-    fresh(())
-    (work / "lib/src/lib.gti").write_text("export module main;\n" + SHARED)
-    (work / "app/src/local.gti").write_text(MACRO % PROGRAMS[name])
-    (work / "app/src/main.gti").write_text(
-        'import lib;\nimport "local.gti";\n' + AROUND % ("early", 5, 5) +
-        "int main() { int all = early<int>(1) + count!({42}) + late<int>(1) + late<int64_t>(1i64);\n"
-        "  return all - 188; }\n" + AROUND % ("late", 6, 6))
+PROGRAM = """constexpr int a = total(4); constexpr int b = twice<int>(3);
+  if (a + b + total(n) + inner<int>(1) == 0) """ + REFUSE
 
 
 def tell(line):
@@ -139,7 +122,7 @@ def build(namespace, settings, case, command=("build", "app"), compiler=sys.argv
     env = {k: v for k, v in os.environ.items() if not k.startswith("GTI_MACRO")}
     env.update(GTI_MACRO_ENGINE="aot", GTI_TRACE_MACRO_UNITS="1",
                GTI_MACRO_CACHE_NAMESPACE=namespace, GTI_MACRO_RESIDENT=RESIDENT,
-               GTI_MACRO_RESIDENT_IDLE="0", **{"GTI_NATIVE_BORROW_CHECK": "0", **settings})
+               GTI_MACRO_RESIDENT_IDLE="0", **settings)
     if case == "direct":
         subprocess.run([sys.argv[1], "src/main.gti", "--emit-mir", "-o", os.devnull],
                        cwd=work / "app", env=env, check=True, capture_output=True, timeout=60)
@@ -158,7 +141,7 @@ def build(namespace, settings, case, command=("build", "app"), compiler=sys.argv
             r"^macro-request request=(\d+) producer=([a-f0-9]{64}) name=(\S+)", log, re.M)}
         proofs = re.findall(r"^macro-proof request=(\d+) state=(\w+) staged=(\d)", log, re.M)
         prepared = [requests[key] for key, _, staged in proofs if staged == "1"]
-        assert sorted(name for name, _ in prepared) == ["local", "same"], (prepared, proofs)
+        assert {name for name, _ in prepared} == {"local", "same"}, (prepared, proofs)
         assert len(set(requests.values())) == 2 and len(requests) == len(proofs), (requests, proofs)
         assert any(state == "memory" and requests[key][0] == "same"
                    for key, state, _ in proofs), (requests, proofs)
@@ -205,229 +188,8 @@ images = set()  # What the last build found of its native libraries.
 RESIDENT = "off"
 
 
-def proofs(namespace, project=False):
-    """The proofs any build may read, or those of one project's cache."""
-    return [path for path in (STORES[0] / namespace).glob("*")
-            if path.name.startswith("project-") == project]
-
-
-def shared(namespace):
-    return {path.name: path.read_bytes() for path in proofs(namespace)}
-
-
-# What an earlier build can leave below build/gti that this one reads while it
-# analyses the program.
-RECORDS = {"parsed bodies": "parsed-bodies-v1/*",
-           "evaluations": "verified-units-v1/*.evaluations",
-           "constant programs": "staged-macros-v1/*.constexpr",
-           "macro programs": "staged-macros-v1/*",
-           "receipts and HIR": "frontend-v3/*",
-           "application records": "records-v1/*",
-           "checked libraries": "checked-v1/*"}
-RECORDS = {kind: f"cache/{pattern}" for kind, pattern in RECORDS.items()}
-RECORDS["compiled packages"] = "packages/**/*"
-
-
-def records():
-    """A clean build saves its proofs, also when it reads back what it wrote.
-    With one kind of record from an earlier build present, none is saved."""
-    namespaces = [secrets.token_hex(32)]
-    try:
-        fresh(())
-        status, report, states = build(namespaces[0], {}, "records")
-        assert status == 0 and len(proofs(namespaces[0])) >= 2, "\n".join(report)
-        cache = work / "app/build/gti"
-        kept = source / "kept"
-        shutil.rmtree(kept, ignore_errors=True)
-        shutil.copytree(cache, kept)
-        for kind, pattern in RECORDS.items():
-            found = [path for path in kept.glob(pattern) if path.is_file()]
-            assert found, (kind, [str(path.relative_to(kept)) for path in kept.rglob("*")])
-            fresh(())
-            edit(*EDIT)
-            for path in found:
-                target = cache / path.relative_to(kept)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, target)
-            namespaces.append(secrets.token_hex(32))
-            status, report, states = build(namespaces[-1], {}, "records")
-            assert status == 0 and "miss" in states, "\n".join(report)
-            assert not proofs(namespaces[-1]), kind
-            assert proofs(namespaces[-1], True) and (work / LIFETIME).is_file(), kind
-    finally:
-        for namespace in namespaces:
-            for store in STORES:
-                shutil.rmtree(store / namespace, ignore_errors=True)
-
-
-def project():
-    """A build with earlier records keeps its proofs for later builds with the
-    same cache directory. None of it reaches the proofs any build may read."""
-    global work
-    namespace = secrets.token_hex(32)
-    store = STORES[0] / namespace
-    home = work
-
-    # Every macro runs, so every proof is needed. The build that does replay
-    # what is unchanged is checked on its own below.
-    def run(expected, **options):
-        status, report, states = build(namespace, options.pop("settings", MODES["executed-cold"]), "project", **options)
-        assert status == 0 and states == expected, (states, "\n".join(report))
-
-    try:
-        fresh(())
-        edit(*EDIT)
-        run({"miss"})
-        clean = shared(namespace)
-        # One in the package, and two in the application, which calls it as well.
-        assert len(clean) == 3 and not proofs(namespace, True) and not (work / LIFETIME).exists()
-        for kind in STORES:
-            shutil.rmtree(kind / namespace)
-
-        # Replay leaves out the macro the edit does not touch, so only the
-        # edited invocation's proof is prepared and saved.
-        fresh(())
-        run({"bypass"}, settings=MODES["off"])
-        edit(*EDIT)
-        run({"miss"}, settings=MODES["cold"])
-        assert len(proofs(namespace, True)) == 1, proofs(namespace, True)
-        for kind in STORES:
-            shutil.rmtree(kind / namespace)
-
-        # Edits of the caller restore the proofs, one file for each macro.
-        fresh(())
-        run({"bypass"}, settings=MODES["off"])
-        assert not (work / LIFETIME).exists()
-        edit(*EDIT)
-        run({"miss"})
-        own = {path.name for path in proofs(namespace, True)}
-        lifetime = (work / LIFETIME).read_bytes()
-        assert len(own) == 2 and len(lifetime) == 32, own
-        edit("app/src/main.gti", "same!({3 + 2})", "same!({4 + 1})")
-        run({"hit"})
-        # A macro prepared beside a restored one is the project's as well.
-        proofs(namespace, True)[0].unlink()
-        edit("app/src/main.gti", "same!({4 + 1})", "same!({5 + 0})")
-        run({"hit", "miss"})
-        # Only the local macro changes. Keep the package's proof intact
-        # under the same name even as the local slot is replaced.
-        before = {path.name: path.read_bytes() for path in proofs(namespace, True)}
-        edit("app/src/local.gti", "limit(4) != 8", "limit(5) != 10")
-        run({"miss", "hit"})
-        after = {path.name: path.read_bytes() for path in proofs(namespace, True)}
-        assert before.keys() == after.keys() == own and not shared(namespace)
-        assert sum(before[name] != after[name] for name in own) == 1
-        assert (work / LIFETIME).read_bytes() == lifetime
-
-        # A clean build with these and their libraries, even under the names it
-        # asks for, prepares its own proofs, and they are the same as without.
-        planted = max(proofs(namespace, True), key=lambda path: path.stat().st_size).read_bytes()
-        for name in clean:
-            (store / name).write_bytes(planted)
-            (store / name).chmod(0o600)
-        fresh(())
-        edit(*EDIT)
-        run({"miss"}, settings=MODES["libraries"])
-        assert images == {"hit"}, images
-        assert shared(namespace) == clean and not (work / LIFETIME).exists()
-
-        # A proof for any build is not the project's under the project's name.
-        def again():
-            """The project as it is after its first build with earlier records."""
-            fresh(())
-            run({"bypass"}, settings=MODES["off"])
-            edit(*EDIT)
-            for name in shared(namespace):
-                (store / name).unlink()
-            run({"miss"})
-            edit("app/src/main.gti", "same!({3 + 2})", "same!({4 + 1})")
-
-        again()
-        for path in proofs(namespace, True):
-            path.write_bytes(max(clean.values(), key=len))
-        run({"miss"})
-        edit("app/src/main.gti", "same!({4 + 1})", "same!({5 + 0})")
-        run({"hit"})
-        # Nor does one outlive the cache directory, or its contents alone.
-        cache = work / "app/build/gti/cache"
-        for contents in (False, True):
-            again()
-            assert (work / LIFETIME).read_bytes() != lifetime
-            shutil.rmtree(cache)
-            if contents:
-                cache.mkdir()
-            run({"miss"})
-        # Nor does a copy of the project elsewhere have it.
-        again()
-        work = home.with_name("moved")
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.copytree(home, work)
-        run({"miss"})
-        shutil.rmtree(work)
-        work = home
-        run({"hit"})
-        # Nor another compiler.
-        edit("app/src/main.gti", "same!({4 + 1})", "same!({5 + 0})")
-        other = source / "other" / Path(sys.argv[1]).name
-        other.parent.mkdir(exist_ok=True)
-        shutil.copy2(sys.argv[1], other)
-        if sys.platform == "darwin":
-            subprocess.run(["codesign", "--force", "--sign", "-", "--identifier", "other", other],
-                           check=True, capture_output=True)
-        else:
-            with other.open("ab") as image:
-                image.write(b"other")
-        run({"miss"}, compiler=str(other))
-        assert not shared(namespace)
-    finally:
-        work = home
-        shutil.rmtree(source / "other", ignore_errors=True)
-        for kind in STORES:
-            shutil.rmtree(kind / namespace, ignore_errors=True)
-
-
-def restored():
-    """What a build writes and reports is the same with the project's proofs."""
-    repeats = 0
-    for name in PROGRAMS:
-        while found := compare_restored(name):
-            step, changed, lost, was, now = found
-            assert explained([path for path, _, _ in changed], lost, was, now), (name, *found)
-            repeats += 1
-            assert repeats < ATTEMPTS, (name, *found)
-            tell(f"repeat restored program={name} step={step} changed={changed} lost={lost} reports={sorted(set(was) ^ set(now))}")
-    return repeats
-
-
-def compare_restored(name):
-    """As compare_kept, with what the two builds reported."""
-    namespace = secrets.token_hex(32)
-    try:
-        expected = []
-        for mode in ("off", "cold"):
-            application(name)
-            for step, new in enumerate(("{42}", "{41 + 1}", "{40 + 2}")):
-                if step:
-                    edit("app/src/main.gti", old, new)
-                old = new
-                status, report, states = build(namespace, MODES[mode if step else "off"], "restored")
-                assert status == 0, "\n".join(report)
-                app, = (path for path in (work / "app/build/gti/dev").rglob("app") if path.is_file())
-                expected.append((report, files(), subprocess.run([app]).returncode, [(mode, *program[1:]) for program in LOST]))
-                if mode == "off":
-                    continue
-                # Any build may read none, so the second finds the project's.
-                assert states == [{"bypass"}, {"miss"}, {"hit"}][step], (name, step, states)
-                assert bool(proofs(namespace, True)) == bool(step) and not proofs(namespace)
-                was, now = expected[step], expected[-1]
-                assert was[2] == now[2] == 0, (name, step, was[2], now[2])
-                changed = [(path, len(was[1].get(path, "")), len(now[1].get(path, "")))
-                           for path in sorted(was[1].keys() | now[1].keys()) if was[1].get(path) != now[1].get(path)]
-                if changed or was[0] != now[0]:
-                    return step, changed, was[3] + now[3], was[0], now[0]
-    finally:
-        for store in STORES:
-            shutil.rmtree(store / namespace, ignore_errors=True)
+def proofs(namespace):
+    return list((STORES[0] / namespace).glob("*"))
 
 
 # One project, its package beside its sources, whose builds keep their build
@@ -452,7 +214,7 @@ kind = "gti-library"
 root = "src/lib.gti"
 library-profile = "package"
 """, "lib/src/lib.gti": "export module lib;\n" + SHARED,
-        "src/macro.gti": (MACRO % PROGRAMS["reanalysis"]).replace("module local;", "module app.macro;"),
+        "src/macro.gti": (MACRO % PROGRAM).replace("module local;", "module app.macro;"),
         "src/main.gti": 'import lib;\nimport "macro.gti";\nimport std.io;\n' + AROUND % ("early", 5, 5) +
         "int main() { std::println(early<int>(1) + count!({42}) + late<int>(1) + late<int64_t>(1i64)); return 0; }\n" +
         AROUND % ("late", 6, 6)}
@@ -540,7 +302,7 @@ def compare_kept(kept):
         (kept / path).write_text(text)
     env = {k: v for k, v in os.environ.items() if not k.startswith("GTI_MACRO")}
     env.update(GTI_MACRO_ENGINE="aot", GTI_MACRO_CACHE_NAMESPACE=namespace, GTI_COMPILER_VALIDATION="1",
-               GTI_MACRO_RESIDENT=RESIDENT, GTI_MACRO_RESIDENT_IDLE="0", GTI_NATIVE_BORROW_CHECK="0")
+               GTI_MACRO_RESIDENT=RESIDENT, GTI_MACRO_RESIDENT_IDLE="0")
     try:
         for step in ("first", "edited", "back"):
             if step != "first":
@@ -575,44 +337,6 @@ def compare_kept(kept):
             shutil.rmtree(store / namespace, ignore_errors=True)
 
 
-def targets():
-    """A target built second restores what the first one recorded. Its proofs
-    are those of a build of that target alone, also of a macro of its own that
-    uses another constant."""
-    namespace = secrets.token_hex(32)
-    saved = []
-    try:
-        for selected in ((), ("second",)):
-            fresh(())
-            app = work / "app"
-            for name in ("first", "second"):
-                with (app / "gti.toml").open("a") as manifest:
-                    manifest.write(f'\n[targets.{name}]\nkind = "test"\nroot = "src/{name}.gti"\n')
-                if name == "second":
-                    local = (app / "src/local.gti").read_text()
-                    for old, new in (("module local;", "module other;"), ("!= 11", "!= 13"),
-                                     ("= lib::value(4);", "= lib::value(4) + 2;")):
-                        assert old in local, old
-                        local = local.replace(old, new)
-                    (app / "src/other.gti").write_text(local)
-                (app / f"src/{name}.gti").write_text(
-                    (app / "src/main.gti").read_text().replace("int main()", "int total()")
-                    .replace("local.gti", "local.gti" if name == "first" else "other.gti")
-                    + "\n[[test]] void runs() { int sum = total(); }\n")
-            status, report, states = build(namespace, {}, "targets", ("test", *selected))
-            assert status == 0, "\n".join(report)
-            saved.append({path.name: path.read_bytes() for path in proofs(namespace)})
-            for store in STORES:
-                shutil.rmtree(store / namespace, ignore_errors=True)
-        both, alone = saved
-        assert alone and len(both) > len(alone), (len(both), len(alone))
-        assert all(both.get(name) == proof for name, proof in alone.items()), [
-            (name, len(proof), len(both.get(name, b""))) for name, proof in alone.items()]
-    finally:
-        for store in STORES:
-            shutil.rmtree(store / namespace, ignore_errors=True)
-
-
 def difference(expected, seen):
     """The first step where two modes differ, as compare_restored."""
     for step, (was, now) in enumerate(zip(expected, seen)):
@@ -626,16 +350,15 @@ def difference(expected, seen):
 
 def run(case):
     """Returns how often the case was repeated, None for never."""
-    if case in ("records", "targets", "project", "restored", "validated"):
-        return {"restored": restored, "records": records, "targets": targets, "project": project,
-                "validated": validated}[case]()
+    if case == "validated":
+        return validated()
     # clean-early and clean-late split the clean case's modes in two, each
     # in its own transcript to keep it under half its time limit. The first
     # mode a run builds with replay, and the first without, is the one the
     # others of its kind must equal; clean-late builds cold for the stores its
     # later modes read.
     modes = {"clean-early": ("off", "cold", "warm", "executed-off"),
-             "clean-late": ("executed-off", "executed-cold", "libraries", "no-libraries", "no-proofs")}.get(case, tuple(MODES))
+             "clean-late": ("executed-off", "executed-cold", "libraries", "no-libraries")}.get(case, tuple(MODES))
     named, case = case, "clean" if case.startswith("clean-") else case
     edits = CASES[case]
     namespace = secrets.token_hex(32)
@@ -645,14 +368,12 @@ def run(case):
         """What each build of one mode reports, writes, and lost."""
         settings = MODES[mode]
         if case == "seeded" and mode == "cold":
-            # A project that already holds records saves no proof: the
-            # next build, which starts with none, prepares its own.
+            # A project that already holds records.
             fresh(edits)
             assert build(namespace, MODES["off"], case)[0] == 0
             edit(*EDIT)
             status, report, states = build(namespace, settings, case)
-            assert status == 0 and "miss" in states, "\n".join(report)
-            assert not proofs(namespace)
+            assert status == 0, "\n".join(report)
         if again and mode in ("cold", "executed-cold") or not again and mode == "executed-off":
             # A package built with replay holds other records, so other
             # proofs rest on it. Start without them, as a cold build does.
@@ -660,9 +381,6 @@ def run(case):
                 shutil.rmtree(store / namespace, ignore_errors=True)
         if mode == "no-libraries":
             shutil.rmtree(STORES[1] / namespace, ignore_errors=True)
-        if mode == "no-proofs":
-            kept = shared(namespace)
-            shutil.rmtree(STORES[0] / namespace)
         fresh(edits)
         seen = []
         for step in ("fresh", "edited")[:2 if case == "clean" else 1]:
@@ -673,15 +391,12 @@ def run(case):
                 check_producers=(case == "clean" and step == "fresh" and
                                  mode in ("off", "cold", "executed-off", "executed-cold")))
             assert status == (65 if case == "rejected" else 0), "\n".join(report)
-            # Only a build that starts without records saves proofs for
-            # every build. A library is no proof: without one the macro is
-            # verified again, and its proof is the same.
-            assert mode not in ("warm", "libraries", "no-libraries") or step == "edited" or "miss" not in states, states
+            # A build saves no proof yet: it verifies every macro again.
+            assert states <= {"bypass"}, states
+            assert not proofs(namespace)
             if step == "fresh" and case != "rejected":
                 assert not (work / LIFETIME).exists(), mode
                 assert mode != "no-libraries" or "miss" in images, images
-                assert mode != "no-proofs" or images == {"hit"} and states == {"miss"}, (images, states)
-                assert mode != "no-proofs" or shared(namespace) == kept
             seen.append((report, files(), [(mode, *program[1:]) for program in LOST]))
         return seen
 
@@ -706,7 +421,7 @@ def run(case):
             seen = builds(mode)
             if expected is None:
                 # The fixture must reach what it compares.
-                needed = {"clean": ("compiled procedural macro program",),
+                needed = {"clean": (),
                           "warned": ("GTI-S2096", "GTI-S2142"),
                           "rejected": ("GTI-S2001", "GTI-S2124"),
                           "audited": (), "direct": (), "seeded": ()}[case]
@@ -731,14 +446,6 @@ def run(case):
             if case != "rejected":
                 app, = (path for path in (work / "app/build/gti/dev").rglob("app") if path.is_file())
                 assert subprocess.run([app]).returncode == 0
-        runs()
-        # The stores are full now. An enforcing build uses none of them.
-        fresh(edits)
-        saved = shared(namespace)
-        status, report, states = build(namespace, {"GTI_NATIVE_BORROW_CHECK": "1"}, case)
-        assert status == (65 if case == "rejected" else 0) and not states & {"hit", "miss"}, (states, report)
-        assert messages(report) == messages(next(iter(kept_by.values()))[0][0]), report
-        assert shared(namespace) == saved
         runs()
     finally:
         for store in STORES:

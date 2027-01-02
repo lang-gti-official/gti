@@ -61,6 +61,9 @@ struct FrontendWorkMetrics {
   std::size_t applicationBodyHits = 0;
   std::size_t applicationInstanceBodyHits = 0;
   std::size_t hirPasses = 0;
+  // With FrontendOptions::lowerEntryUnitOnly: how often the imported files were
+  // lowered too, because the entry file could not be judged without them.
+  std::size_t importedBodyPasses = 0;
   std::size_t hirMicroseconds = 0;
   // Function instances HIR lowered, including any beyond the reachable prefix.
   std::size_t hirFunctionInstances = 0;
@@ -190,6 +193,7 @@ struct FrontendWorkMetrics {
     applicationBodyHits = 0;
     applicationInstanceBodyHits = 0;
     hirPasses = 0;
+    importedBodyPasses = 0;
     hirMicroseconds = 0;
     hirFunctionInstances = 0;
     instanceWork = {};

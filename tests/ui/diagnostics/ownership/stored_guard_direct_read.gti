@@ -1,6 +1,7 @@
-// A guard published from a stored (direct) mutex reference conflicts once with a read of the ancestor while it lives; the explanation is its destruction.
+// A guard from a stored (direct) mutex reference borrows the mutex read-only, so
+// the mutex may be read beside it.
+//@ run-pass
 //@ execution-profile: concurrent
-//@ snapshot: diagnostics
 import std.mutex;
 void see(std::mutex<int32_t>& value) {}
 class User {
@@ -9,7 +10,7 @@ public:
   User(std::mutex<int32_t>& owner) : owner(owner) {}
   void use() {
     auto guard = this.owner.lock();
-    see(this.owner);  //~ ERROR GTI-S2017
+    see(this.owner);
   }
 };
 int main() { return 0; }

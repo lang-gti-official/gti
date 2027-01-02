@@ -2,15 +2,10 @@
 #include "../../src/driver/procedural_identity.h"
 #include "../../src/compiler/mir_staged_program_codec.h"
 #include "gti/frontend.h"
-#include "gti/mir_verification_cache.h"
 #include "unit_test.h"
 #include <unistd.h>
-#include <utility>
 
 GTI_UNIT_TEST_OWN_ENGINE(procedural_identity) {
-  gti_unit::useEarlierBorrowCheck(
-      "the inputs of a stored macro program, which a native analysis has not");
-
   using namespace lang;
   using namespace lang::driver::worker;
   auto root =
@@ -24,9 +19,6 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_identity) {
       root / "tests/project/verified_macro_unit/main.gti", std::nullopt,
       {stdlib / "prelude.gti"}, {}, {stdlib});
   require(result.semanticValid && unit);
-  // Isolate pre-staging inputs from the native library key. The ordinary
-  // interpreter never fingerprints these source units for the AOT driver.
-  SourceGraph graph;
   using Codec = mir_detail::StagedProgramCodec;
   const auto inputs = [&](const TargetInfo &target) {
     return Codec::producerTarget(target);
@@ -43,59 +35,6 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_identity) {
   changedTarget = target;
   ++changedTarget.build.optimization;
   require(inputs(changedTarget) != baseline);
-  graph = result.sourceGraph;
-  const auto evidence = [&] {
-    std::vector<MacroObservation> prior;
-    return Codec::producerInputs(graph, result.sources, graph.entryUnit(),
-                                 nullptr, {}, {}, prior);
-  };
-  require(evidence().empty());
-  // Request parser fingerprints without installing a global native driver.
-  struct EmptyStore final : StagedMacroStore {
-    std::optional<std::string> read(std::string_view) const override {
-      return std::nullopt;
-    }
-    void write(std::string_view, std::string_view) const override {}
-  };
-  options.mirVerificationCache = std::make_shared<MirVerificationCache>();
-  options.mirVerificationCache->setStagedMacroStore(
-      std::make_shared<EmptyStore>());
-  auto parsed = Frontend(options).analyze(
-      root / "tests/project/verified_macro_unit/main.gti", std::nullopt,
-      {stdlib / "prelude.gti"}, {}, {stdlib});
-  require(parsed.semanticValid);
-  graph = parsed.sourceGraph;
-  const auto fresh = evidence();
-  require(!fresh.empty());
-  const auto dependency = graph.sourceUnitForPath(
-      (root / "tests/project/verified_macro_unit/library.gti").string());
-  require(dependency != 0);
-  // Edited application rows schedule runtime bodies. Package-supplied
-  // facts and the profile of the verification store are separate inputs.
-  auto recorded = std::make_shared<CheckedPackageEntries>();
-  recorded->application = true;
-  recorded->scope = "previous-build";
-  auto checked = std::make_shared<CheckedPackageFunctions>();
-  checked->emplace(17, CheckedPackageFunction{.nativeEntry = true});
-  recorded->checked.emplace(
-      std::as_const(graph).findUnit(dependency)->path.string(), checked);
-  graph.attachApplicationEntries(recorded);
-  require(std::as_const(graph).findUnit(dependency)->recordedBodies);
-  require(evidence() == fresh);
-  std::vector<MacroObservation> prior;
-  std::string fromSource;
-  const auto configured = [&](std::string_view profile,
-                              std::string_view packages) {
-    return Codec::producerInputs(graph, result.sources, graph.entryUnit(),
-                                 nullptr, profile, packages, prior, &fromSource,
-                                 "k1111");
-  };
-  const auto source = configured("k1111", {});
-  require(!source.empty() && source == fromSource);
-  const auto consumer = configured("k1110", "package-a");
-  require(!consumer.empty() && consumer != source && fromSource == source);
-  require(configured("k1110", "package-b") != consumer && fromSource == source);
-  require(configured("k1010", "package-a") != consumer && fromSource == source);
   const auto plan = ProceduralLowering::macro(unit);
   const auto env = currentLibraryEnvironment();
   require(env.has_value());

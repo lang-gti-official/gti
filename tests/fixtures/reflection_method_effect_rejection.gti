@@ -1,7 +1,6 @@
 import std.meta;
 
 mut int32_t storage = 0;
-mut int32_t& storage_slot() { return storage; }
 
 class Reader {
 public:
@@ -11,7 +10,7 @@ public:
 
 int main() {
   Reader reader{};
-  mut int32_t& retained = storage_slot();
+  mut int32_t& retained = storage;
   int32_t conflict = std::meta::method<Reader, 0>().invoke(reader);
   retained = conflict;
   return 0;

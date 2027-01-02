@@ -1,0 +1,61 @@
+// A `&&` method gives away the text of its object. The object is gone when the text is
+// read, and the text still needs the frame storage of its owner.
+//@ run-pass
+import std.async;
+import std.memory;
+import std.string_view;
+import std.vector;
+
+// It has no destructor, so nothing names it after its last use.
+class Word {
+  mut char bytes[8] = {' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
+public:
+  Word(char c) {
+    for (mut int i = 0; i < 8; i += 1) { this.bytes[i] = c; }
+  }
+  std::string_view view() {
+    unsafe { return std::assume_string_view(&this.bytes[0], uint64_t(8), this); }
+  }
+};
+class Token<lifetime l> {
+  std::string_view<l> text;
+public:
+  Token(std::string_view<l> text) : text(text) {}
+  std::string_view<l> take() && { return this.text; }
+};
+Token<l> token<lifetime l>(std::string_view<l> text) { return Token<l>(text); }
+int32_t wrong(std::string_view text) { return text == "xxxxxxxx" ? 0 : 1; }
+async int32_t a_temporary() {
+  Word word{'x'};
+  std::string_view kept = token(word.view()).take();
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(kept) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+async int32_t a_moved_local() {
+  Word word{'x'};
+  Token<_> made{word.view()};
+  std::string_view kept = std::move(made).take();
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(kept) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+async int32_t into_a_list() {
+  Word word{'x'};
+  mut std::vector<std::string_view> list{};
+  list.push_back(token(word.view()).take());
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(list[0u64]) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+int main() {
+  return std::async::run(a_temporary()) +
+         std::async::run(a_moved_local()) +
+         std::async::run(into_a_list());
+}

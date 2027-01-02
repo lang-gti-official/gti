@@ -1,0 +1,32 @@
+// The task of the closure passes the text on later, and who calls `job` sees only a
+// task for any text.
+//! This callable takes borrows of one lifetime only
+//! native
+import std.async;
+import std.functional;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+mut std::string_view<static>* where = nullptr;
+void keep(std::string_view<static> text) {
+  unsafe {
+    if (where != nullptr) { *where = text; }
+  }
+}
+using Job = std::move_only_function<std::task<int>(std::string_view)>;
+void run(mut Job job) {
+  std::string local{"a text that is long enough to live on the heap"};
+  int done = std::async::run(job(local.view()));
+}
+void go<lifetime a>(std::function_ptr<void(std::string_view<a>)> g, std::string_view<a> text) {
+  run(Job(async [g](std::string_view<a> x) -> int {
+    await std::async::yield_now();
+    g(x);
+    return 0;
+  }));
+}
+int main() {
+  unsafe { where = &slot; }
+  go(std::function_ptr<void(std::string_view<static>)>(keep), "t");
+  return 0;
+}

@@ -2787,7 +2787,9 @@ public:
   }
   // `[[destroys_only(T)]]`: what this function runs through a function pointer
   // only destroys an object of the type parameter `T` or of a class derived
-  // from it (std-only). The index of the type parameter.
+  // from it (std-only). It gets that object without its type, so its callers
+  // are not asked what the class of `T` says of its lifetimes: the creation of
+  // the object has proven it. The index of the type parameter.
   [[nodiscard]] std::optional<std::size_t> destroysOnlyParameter() const {
     const FunctionAttribute *attribute = findFunctionAttribute("destroys_only");
     if (attribute == nullptr || !attribute->argument)

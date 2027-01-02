@@ -1,0 +1,36 @@
+// A constructor fails after it took over the closure: what the closure holds is destroyed once.
+//@ run-fail
+//@ stdout: drop 2
+//@ stdout: drop 1
+//@ exit-code: 70
+//@ stderr-contains: division_by_zero
+import std.format;
+import std.io;
+import std.optional;
+import std.utility;
+class Noisy {
+  int id;
+public:
+  Noisy(int id) : id(id) {}
+  Noisy(Noisy& other) = delete;
+  Noisy(Noisy&& other) = default;
+  ~Noisy() { std::println("drop {}", this.id); }
+};
+int divide(int by) { return 1 / by; }
+class Keep<F> {
+  F f;
+  int number;
+public:
+  Keep(F f, int by) : f(std::move(f)), number(divide(by)) {}
+  int run() { return this.f(this.number); }
+};
+int keep<F>(F f) {
+  Keep<F> kept{std::move(f), 0};
+  return kept.run();
+}
+int main() {
+  std::optional<int> a{4};
+  Noisy b{1};
+  Noisy c{2};
+  return keep([a = std::move(a), b = std::move(b), c = std::move(c)](int n) -> int { return n + a.value(); });
+}

@@ -1,7 +1,8 @@
-// A record returned from a thread-local borrows that thread's storage through
-// the storage's own typed place; it is usable on the same thread.
-//@ run-pass
+// Refused: a function returns a record that borrows a thread-local variable.
+// A thread-local variable ends with its thread, so a borrow of it cannot leave
+// the function. Rust's `LocalKey::with` lends it to a closure only.
+// The `_ok` twin uses the record inside the function.
 struct View { int& item; View(int& source) : item(source) {} };
 thread_local mut int state = 1;
-View worker() { return View(state); }
+View worker() { return View(state); }  //~ ERROR GTI-S2017 A borrow of a 'thread_local' variable cannot leave this function
 int main() { View v = worker(); int read = v.item; state = 4; return read - 1; }

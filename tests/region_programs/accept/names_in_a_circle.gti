@@ -1,0 +1,11 @@
+// Without their namespaces the names lead back to themselves. None of them has a
+// lifetime.
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+namespace inner { using Item = int; }
+namespace deep { using Kept = inner::Item; }
+namespace lib { using Item = deep::Kept; }
+class Counter { public: constexpr Counter() {} constexpr int count<T = lib::Item>() { return 1; } };
+int main() { constexpr Counter counter = Counter(); static_assert(counter.count() == 1); return 0; }

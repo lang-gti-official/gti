@@ -44,16 +44,17 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
             source.substr(start + 4, source.find('\n', start) - start - 4);
     }
     FrontendOptions options;
-    // The compiler still refuses some of them for the same reason.
-    options.overlook = [](const Diagnostic &error) {
-      return error.code == "GTI-S2127" || error.code == "GTI-S2017" ||
-             error.code == "GTI-S2045";
-    };
     std::vector<std::string> reasons;
     bool judged = false;
     std::string internal;
     const bool native = source.contains("\n//! native\n");
-    options.borrowCheck.enforce |= native;
+    // An earlier rule refuses some of them for the same reason. A native one is
+    // judged as a build does it, with every error.
+    if (!native)
+      options.overlook = [](const Diagnostic &error) {
+        return error.code == "GTI-S2127" || error.code == "GTI-S2017" ||
+               error.code == "GTI-S2045";
+      };
     // As a build does, it lowers only what runs, and judges that as well.
     options.lowerReachableOnly = native;
     if (source.contains("\n//! concurrent\n")) {

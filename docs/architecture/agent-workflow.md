@@ -381,7 +381,7 @@ python3 scripts/remote_runner.py --runner ubuntu-6 configure
 python3 scripts/remote_runner.py --runner ubuntu-8 configure
 python3 scripts/remote_runner.py hosts
 python3 scripts/remote_runner.py status --all
-python3 scripts/remote_runner.py run --target gti_unit_tests --ctest-regex '^gti_unit_tests$'
+python3 scripts/remote_runner.py run --target gti_unit_tests --ctest-regex '^gti_unit_tests_[0-9]+$'
 ```
 
 For a compiler feature, build the compiler and applicable test targets in the
@@ -746,7 +746,7 @@ not in full validation (see "Primary Targets" in `verification.md`). The
 sanitizer jobs retain per-case outcomes and durations. Missing, stale, failed
 or timed-out case evidence fails the gate.
 The compiler sanitizer job builds only the targets of its library subset
-(which includes `gti_unit_tests`, the compiler-API checks) and
+(which includes the `gti_unit_tests_<i>` shards, the compiler-API checks) and
 `gti_test_ui`, whose instrumented `gti-test` run analyses the `tests/ui`
 and `tests/project` cases; this avoids filling runner disks with unexecuted sanitizer binaries.
 The LLVM backend sanitizer job runs the backend's test binaries and its cheap
@@ -813,7 +813,7 @@ source file has an area or a stated reason, and the `test_ownership_map`
 CTest requires every named test to be registered. A new test under `tests/ui/`,
 `tests/lsp/`, `tests/project/` or `tests/unit/` needs no map entry: the
 directory-walking `gti_test_ui` entries (`gti_test_ui` and its `tests/ui`
-shards `gti_test_ui_<i>`) and `gti_unit_tests` own them.
+shards `gti_test_ui_<i>`) and the `gti_unit_tests_<i>` shards own them.
 
 The compiler-smoke execution covers scalar control flow and owning strings in
 a vector at O0/O3. The GTI executable itself is always optimized. Each plan
@@ -1187,8 +1187,9 @@ quarantined test removes its entry in the same change.
 A ready, full-mode pull request declares its evidence in a `Validation:` block
 in its body. The `T0` (reproducer or new regression) and `T1` (owning tests)
 items list CTest names only; other items are prose for reviewers. A new
-`gti-test` case is declared as `gti_test_ui` (a `tests/unit/` case as
-`gti_unit_tests`), never by a per-test name; verify with `-R '^gti_test_ui'`,
+`gti-test` case is declared as `gti_test_ui` (a `tests/unit/` case as the shard
+`gti_unit_tests_<i>` whose `gti_unit_tests --shard <i>/<N> --list` names it),
+never by a per-test name; verify with `-R '^gti_test_ui'`,
 which also selects the `tests/ui` shards the CI gate runs beside it.
 The plan job uses `validation_checks.py declared` to parse the block and
 rejects missing or malformed declarations. The `fast` job selects declared

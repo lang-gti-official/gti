@@ -1,0 +1,9 @@
+// A reference read from an object that a branch replaces through a method is read in a lambda.
+//@ run-pass
+struct Pair<lifetime b> { int&<b> second; Pair(int&<b> y) : second(y) {} int&<b> get() { return this.second; } };
+int noise(int n) { int a = n * 3; int b = a + 11; int c = b * 5; return a + b + c - a - b - c; }
+int run<lifetime b>(Pair<b> q, Pair<b> q9, int&<b> o) { mut Pair<b> p = q9; if (o == 7) { p = q; } auto f = [&p, &o]() -> int { return p.get(); }; return f() + noise(1); }
+int main() {
+  int y = 2; int z = 5; int o = 7;
+  return run(Pair<_>(y), Pair<_>(z), o) == 2 ? 0 : 1;
+}

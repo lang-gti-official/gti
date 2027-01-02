@@ -1,13 +1,8 @@
-// GTI_REGION_CHECK and GTI_NATIVE_BORROW_CHECK choose the lifetime check only with a value that is known.
+// GTI_REGION_CHECK asks for a report only with a value that is known.
 env GTI_REGION_CHECK=1
 $ gti main.gti --emit-mir -o out.mir
 stderr: region-check total:
 !stderr: region-check body main
-!stderr: region-check callback comparison:
-env GTI_REGION_CHECK=callbacks
-$ gti main.gti --emit-mir -o out.mir
-stderr: region-check callback comparison: rows=
-stderr: obligations=0
 env GTI_REGION_CHECK=all
 $ gti main.gti --emit-mir -o out.mir
 stderr: region-check body main
@@ -36,18 +31,3 @@ $ gti main.gti --emit-mir -o out.mir
 ? 64
 stderr: gti: unknown value 'all,' of GTI_REGION_CHECK
 !stderr: region-check
-env GTI_REGION_CHECK=0
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti main.gti --emit-mir -o out.mir
-env GTI_NATIVE_BORROW_CHECK=0
-$ gti main.gti --emit-mir -o out.mir
-env GTI_NATIVE_BORROW_CHECK=on
-$ gti main.gti --emit-mir -o out.mir
-? 64
-stderr: gti: unknown value 'on' of GTI_NATIVE_BORROW_CHECK; use 1 for the lifetime check of RFC 0021 or 0 for the earlier borrow checker
-env GTI_NATIVE_BORROW_CHECK=
-$ gti main.gti --emit-mir -o out.mir
-? 64
-stderr: gti: unknown value '' of GTI_NATIVE_BORROW_CHECK
-unset GTI_NATIVE_BORROW_CHECK
-$ gti main.gti --emit-mir -o out.mir

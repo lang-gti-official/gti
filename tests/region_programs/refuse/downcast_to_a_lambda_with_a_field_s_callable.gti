@@ -1,0 +1,43 @@
+// The captured callable comes from a field of a class with a lifetime.
+//! This call can keep the borrow for the whole program
+//! native
+import std.functional;
+import std.io;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+mut std::string_view<static> slot = "first";
+class Base { mut int* tag = nullptr; public: Base() {} virtual int id() { return 0; } };
+void keep(std::string_view<static> text) { slot = text; }
+void look(std::string_view text) {}
+class Held<F> : public Base {
+  F f;
+public:
+  Held(F f) : Base(), f(std::move(f)) {}
+  int id() override { return 1; }
+  void call(std::string_view text) { this.f(text); }
+};
+void again<F>(mut std::shared_ptr<Base>& stored, F f, std::string_view text) requires outlives<F, static> {
+  if (stored == nullptr) { stored = std::upcast_shared<Base, Held<F>>(std::make_shared<Held<F>>(std::move(f))); }
+  auto hit = stored.downcast<Held<F>>();
+  if (hit) { hit->call(text); }
+}
+class Taker<lifetime a> {
+  std::function_ptr<void(std::string_view<a>)> f;
+public:
+  Taker(std::function_ptr<void(std::string_view<a>)> f) : f(f) {}
+  std::function_ptr<void(std::string_view<a>)> get() { return this.f; }
+};
+void go<lifetime a>(mut std::shared_ptr<Base>& stored, Taker<a>& taker, std::string_view text) {
+  again(stored, [g = taker.get()](std::string_view x) -> void { g(x); }, text);
+}
+int main() {
+  mut std::shared_ptr<Base> stored{};
+  std::function_ptr<void(std::string_view<static>)> only{keep};
+  std::string local{"a text that is long enough to live on the heap"};
+  Taker<static> taker{only};
+  go(stored, taker, local.view());
+  std::println(slot);
+  return 0;
+}

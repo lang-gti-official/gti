@@ -399,17 +399,9 @@ diagnostics only when it reproduces the complete published set, including the
 source ranges and related information, and can check the new body. An error
 from another declaration remains the responsibility of the full check.
 
-For an eligible body edit with valid types, the worker lowers that function
-and its concrete callees against the retained semantic facts. It runs the
-compiler’s MIR borrow and cleanup checks. A rejection owned by the edited
-function can publish immediately, together with its local loan locations.
-A subsequent repair can withdraw that rejection after the same checks pass.
-Clients that enable staged diagnostics see `borrowChecking` on these updates.
-These are the rules of the earlier borrow checker. With
-`GTI_NATIVE_BORROW_CHECK=1` there is no early answer about borrows, neither an
-error nor its withdrawal, and the complete frontend reports both.
-Incomplete lowering, nonlocal findings or a changed dependency defer the
-answer to project verification.
+There is no early answer about borrows, neither an error nor its withdrawal.
+Which values a borrow needs is a question for the whole program, so the complete
+frontend reports it.
 
 The complete frontend still checks callers, lifetimes, cleanup and MIR for
 every settled edit. Its diagnostics replace the partial result and its snapshot
@@ -933,10 +925,9 @@ recognize `value()`, infer an active alternative, or extend the receiver
 lifetime independently.
 
 Stored-carrier return diagnostics remain compiler authority as well. A
-by-value carrier return that selects a shell projection, a non-exact referent,
-or an incompatible dependency type publishes `GTI-S2085` with its exact return
-range and related carrier parameter; replacing it with the exact stored
-referent clears the diagnostic on the next document version. Hover continues
+by-value carrier return that selects a field of the carrier itself publishes
+`GTI-S2017` with its exact return range; replacing it with the stored referent
+clears the diagnostic on the next document version. Hover continues
 to render `std::copyable` and `std::copy_constructible` as distinct declared
 concepts. The protocol layer does not infer owner provenance from member names
 or lifecycle capability from spelling.

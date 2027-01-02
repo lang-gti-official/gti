@@ -32,15 +32,6 @@ public:
     return pick(fallbacks...);
   }
 };
-class Slots<lifetime a> {
-  mut Table&<a> table;
-public:
-  Slots(mut Table&<a> table) : table(table) {}
-  mut int&<a> slot_or(uint64_t key, mut int&<a> fallback) mut {
-    if (this.table.has(key)) { return this.table.at_mut(key); }
-    return fallback;
-  }
-};
 class Either<T, lifetime a> {
   T&<a> source;
 public:
@@ -51,6 +42,12 @@ public:
   }
 };
 
+// The same for exclusive references. A `mut` method cannot return one in `a`:
+// two calls would hand out the same table twice (see get_or_exclusive.gti).
+mut int&<a> slot_or<lifetime a>(mut Table&<a> table, uint64_t key, mut int&<a> fallback) {
+  if (table.has(key)) { return table.at_mut(key); }
+  return fallback;
+}
 int&<a> consumed<lifetime a>(Table&<a> table, int&<a> fallback) {
   return View(table).take_or(uint64_t(9), fallback);
 }
@@ -73,10 +70,9 @@ int main() {
   }
   mut int spare = 3;
   {
-    mut Slots slots = Slots(table);
-    mut int& missing = slots.slot_or(uint64_t(9), spare);
+    mut int& missing = slot_or(table, uint64_t(9), spare);
     missing = 5;
-    mut int& found = slots.slot_or(uint64_t(0), spare);
+    mut int& found = slot_or(table, uint64_t(0), spare);
     found = 11;
   }
   if (spare != 5 || table.at(uint64_t(0)) != 11) {

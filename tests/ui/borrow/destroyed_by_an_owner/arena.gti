@@ -1,0 +1,29 @@
+// An arena destroys an object that reads a text. The text changes before the owner ends.
+//@ check-fail
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+std::arena<Note> filled(Note note) {
+  mut auto made = std::try_make_arena<Note>(uint64_t(1));
+  mut auto values = std::move(made).value();
+  auto index = values.try_insert(std::move(note));
+  return std::move(values);
+}
+
+int main() {
+  mut std::string text{"a text that is long enough for the heap"};
+  std::arena<Note> owner = filled(Note(text.view()));
+  text = std::string("another text that is long enough for the heap");  //~ ERROR GTI-S2017
+  return 0;
+}

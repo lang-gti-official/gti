@@ -745,18 +745,21 @@ int&<b> select<lifetime a, lifetime b>(int&<a> ignored, int&<b> selected) {
 int&<b> select<lifetime a, lifetime b, lifetime shell>(int&<a> ignored, View<b>&<shell> selected) {
   return selected.value;
 }
-class Relay<R(Args...)> {
+class Relay {
 public:
   Relay() = default;
-  R invoke(Args... values) { return select(values...); }
+  int&<b> invoke<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+    return select(x, y);
+  }
+  int&<b> invoke<lifetime a, lifetime b, lifetime shell>(int&<a> x, View<b>&<shell> y) {
+    return select(x, y);
+  }
 };
-using ScalarChoice = for<lifetime a, lifetime b> int&<b>(int&<a>, int&<b>);
-using CarrierChoice = for<lifetime a, lifetime b, lifetime shell> int&<b>(int&<a>, View<b>&<shell>);
 int main() {
-  Relay<ScalarChoice> scalar{}; Relay<CarrierChoice> carrier{};
+  Relay relay{};
   int first = 3; int second = 8; View view{second};
-  if (scalar.invoke(first, second) != 8) { return 1; }
-  return carrier.invoke(first, view) - 8;
+  if (relay.invoke(first, second) != 8) { return 1; }
+  return relay.invoke(first, view) - 8;
 }
 """,
     "grouped_reference_function_contracts": """
@@ -1600,13 +1603,13 @@ int main() { int value = 7; return read(value) - 7; }
 """,
     'callable_pattern_scalar_lanes': r"""
 int&<b> select<lifetime a, lifetime b>(int&<a> ignored, int&<b> selected) { return selected; }
-class Relay<R(Args...)> {
+class Relay {
 public:
   Relay() = default;
-  R invoke(Args... values) { return select(values...); }
+  int&<b> invoke<lifetime a, lifetime b>(int&<a> x, int&<b> y) { return select(x, y); }
 };
 using ScalarChoice = for<lifetime a, lifetime b> int&<b>(int&<a>, int&<b>);
-int main() { Relay<ScalarChoice> scalar{}; int first = 3; int second = 8; return scalar.invoke(first, second) - 8; }
+int main() { Relay scalar{}; int first = 3; int second = 8; return scalar.invoke(first, second) - 8; }
 """,
     'pack_forwarding_class_result': r"""
 import std.string;
@@ -1617,6 +1620,44 @@ int main() { int x = 1; auto s = relay(x); return int(s.size()) - 1; }
 }
 
 REJECTIONS = {
+    # `R` and `Args...` have no place for the relation between the second
+    # argument and the result, so the call through them cannot be judged. The
+    # cases of the same names without `_unwritten` write it in the method.
+    "callable_pattern_scalar_lanes_unwritten": """
+int&<b> select<lifetime a, lifetime b>(int&<a> ignored, int&<b> selected) { return selected; }
+class Relay<R(Args...)> {
+public:
+  Relay() = default;
+  R invoke(Args... values) { return select(values...); }
+};
+using ScalarChoice = for<lifetime a, lifetime b> int&<b>(int&<a>, int&<b>);
+int main() { Relay<ScalarChoice> scalar{}; int first = 3; int second = 8; return scalar.invoke(first, second) - 8; }
+""",
+    "forwarded_pack_borrow_paths_unwritten": """
+struct View<lifetime owner> {
+  int&<owner> value;
+  View(int&<owner> source) : value(source) {}
+};
+int&<b> select<lifetime a, lifetime b>(int&<a> ignored, int&<b> selected) {
+  return selected;
+}
+int&<b> select<lifetime a, lifetime b, lifetime shell>(int&<a> ignored, View<b>&<shell> selected) {
+  return selected.value;
+}
+class Relay<R(Args...)> {
+public:
+  Relay() = default;
+  R invoke(Args... values) { return select(values...); }
+};
+using ScalarChoice = for<lifetime a, lifetime b> int&<b>(int&<a>, int&<b>);
+using CarrierChoice = for<lifetime a, lifetime b, lifetime shell> int&<b>(int&<a>, View<b>&<shell>);
+int main() {
+  Relay<ScalarChoice> scalar{}; Relay<CarrierChoice> carrier{};
+  int first = 3; int second = 8; View view{second};
+  if (scalar.invoke(first, second) != 8) { return 1; }
+  return carrier.invoke(first, view) - 8;
+}
+""",
     # A consuming method's by-value result would borrow only through a type
     # argument's region (Rust's `U` in `Result::map(self, f)`); signatures
     # cannot yet carry a region through a type argument, so a borrowing
@@ -1921,6 +1962,8 @@ def main():
             print(f"lifetime native {label}: LLVM O0/O3 passed", flush=True)
 
     rejection_codes = {
+        "callable_pattern_scalar_lanes_unwritten": {"GTI-S2145"},
+        "forwarded_pack_borrow_paths_unwritten": {"GTI-S2145"},
         "ambiguous_lambda_suppliers": {"GTI-S2017"},
         "consuming_static_mapper_results": {"GTI-S2022"},
         "consuming_owned_field_carrier": {"GTI-S2127"},
@@ -1950,7 +1993,7 @@ def main():
             expected = "|".join(sorted(rejection_codes[label]))
             owning_error = re.search(
                 rf"(?m)^[^\n]*{re.escape(path.name)}:\d+:\d+: error\[({expected})\]:", text)
-            if label == "local_record_escape" and "Local 'local' supplies storage retained by this result" not in text:
+            if label == "local_record_escape" and "'local' is destroyed when the function returns" not in text:
                 raise RuntimeError(f"{label}: missing the destroyed local supplying the returned borrow")
             if rejected.returncode == 0 or not owning_error or "GTI-B" in text:
                 raise RuntimeError(f"{label}: expected its owning lifetime diagnostic in the fixture; {output / (label + '-reject.log')}")

@@ -233,7 +233,8 @@ int main() {
       if (proof != forged.end()) {
         proof->relatedPlaces.push_back(
             std::numeric_limits<lang::MirPlaceId>::max());
-        expect(!gti_test::verifyMirRewrites(frontend.mir, optimized.mir, forged)
+        expect(!lang::verifyMirOptimizationCoherence(frontend.mir,
+                                                     optimized.mir, forged)
                     .valid(),
                "forged object-field evidence must not replay");
       }

@@ -1,0 +1,69 @@
+// A call without a result puts a reference into a list. The list is read later, and the
+// object still needs its frame storage.
+//@ run-pass
+//@ slow
+import std.async;
+import std.memory;
+import std.string_view;
+import std.vector;
+
+// It has no destructor, so nothing names it after its last use.
+class Word {
+  mut char bytes[8] = {' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
+public:
+  Word(char c) {
+    for (mut int i = 0; i < 8; i += 1) { this.bytes[i] = c; }
+  }
+  std::string_view view() {
+    unsafe { return std::assume_string_view(&this.bytes[0], uint64_t(8), this); }
+  }
+};
+class Ref<lifetime l> {
+public:
+  Word&<l> word;
+  Ref(Word&<l> word) : word(word) {}
+};
+void store<lifetime l>(mut std::vector<Ref<l>>& list, Word&<l> word) { list.push_back(Ref<l>(word)); }
+async void store_later<lifetime l>(mut std::vector<Ref<l>>& list, Word&<l> word) {
+  await std::async::yield_now();
+  store(list, word);
+}
+int32_t wrong(std::string_view text) { return text == "xxxxxxxx" ? 0 : 1; }
+async int32_t by_a_call() {
+  Word word{'x'};
+  mut std::vector<Ref> list{};
+  store(list, word);
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(list[0u64].word.view()) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+async int32_t by_a_task() {
+  Word word{'x'};
+  mut std::vector<Ref> list{};
+  await store_later(list, word);
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(list[0u64].word.view()) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+async int32_t by_a_loop() {
+  Word word{'x'};
+  mut std::vector<Ref> list{};
+  for (mut int i = 0; i < 2; i += 1) {
+    store(list, word);
+    await std::async::yield_now();
+  }
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(list[1u64].word.view()) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+int main() {
+  return std::async::run(by_a_call()) +
+         std::async::run(by_a_task()) +
+         std::async::run(by_a_loop());
+}

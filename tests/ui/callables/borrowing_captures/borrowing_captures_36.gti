@@ -2,6 +2,6 @@
 import std.functional;
 std::function_ref<int()> bad() {
   auto callback = []() -> int { return 1; };
-  return std::function_ref<int()>(callback);  //~ ERROR GTI-S2127
+  return std::function_ref<int()>(callback);  //~ ERROR GTI-S2017
 }
 int main() { return 0; }

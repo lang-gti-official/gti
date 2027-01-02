@@ -6,7 +6,7 @@ mut std::string_view kept = "";
 
 int main() {
   std::string owner{"a heap text that is long enough to allocate"};
-  mut std::string_view& alias = kept;
-  alias = owner.view();  //~ ERROR GTI-S2045
+  mut std::string_view& alias = kept;  //~ ERROR GTI-S2045
+  alias = owner.view();
   return 0;
 }

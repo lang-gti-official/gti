@@ -1,8 +1,0 @@
-int&<a> pass<lifetime a>(int&<a> x) { return x; }
-
-int f<lifetime a, lifetime b>(int&<a> other, int&<b> x) {
-  int&<a> kept = pass(x);
-  return kept;
-}
-
-int main() { return 0; }

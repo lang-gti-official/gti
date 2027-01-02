@@ -661,10 +661,6 @@ int main() {
 '''
 
 
-def lifetime_checker() -> bool:
-    return os.environ.get('GTI_NATIVE_BORROW_CHECK') == '1'
-
-
 def successes(root: Path) -> dict[str, str]:
     cases = {'passive-arrays': PASSIVE_ARRAYS, 'global-arrays': GLOBAL_ARRAYS,
              'arrays': ARRAYS, 'basic-references': BASIC_REFERENCES,
@@ -693,15 +689,14 @@ def successes(root: Path) -> dict[str, str]:
         root / 'tests/fixtures/llvm_enum_payload_borrow.gti').read_text()
     cases['enum-raw-borrow'] = (
         root / 'tests/fixtures/llvm_enum_raw_borrow.gti').read_text()
-    if lifetime_checker():
-        # A borrow of a mutable global stays in its function there, so these
-        # programs use the global by name. rejection_cases has the borrow.
-        for name in ('basic-references', 'references'):
-            text = cases[name]
-            kept = [line for line in text.splitlines()
-                    if '& root() { return global; }' not in line]
-            cases[name] = '\n'.join(kept).replace('root() ', 'global ')
-            assert cases[name] != text and 'root' not in cases[name], name
+    # A borrow of a mutable global stays in its function there, so these
+    # programs use the global by name. rejection_cases has the borrow.
+    for name in ('basic-references', 'references'):
+        text = cases[name]
+        kept = [line for line in text.splitlines()
+                if '& root() { return global; }' not in line]
+        cases[name] = '\n'.join(kept).replace('root() ', 'global ')
+        assert cases[name] != text and 'root' not in cases[name], name
     return cases
 
 
@@ -771,8 +766,7 @@ def rejection_cases() -> dict[str, str]:
         'enum-reference-escape': 'enum class E { first }; E& expired() { E value = E::first; return value; } int main() { return 0; }',
         'enum-reference-mutation': 'enum class E { first, second }; void change(E& value) { value = E::second; } int main() { return 0; }',
     }
-    if lifetime_checker():
-        cases['global-borrow-return'] = 'mut int global = 9; mut int& root() { return global; } int main() { root() += 1; return 0; }'
+    cases['global-borrow-return'] = 'mut int global = 9; mut int& root() { return global; } int main() { root() += 1; return 0; }'
     return cases
 
 

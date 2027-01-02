@@ -1,0 +1,27 @@
+// What a stored callable captured is read when the callable ends, after the
+// text's owner.
+//@ check-fail
+import std.functional;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+// Its destructor reads the text it keeps.
+class Last<lifetime a> {
+  mut std::string_view<a> text;
+public:
+  Last(std::string_view<a> text) : text(text) {}
+  Last(Last<a>&& other) = default;
+  void put(std::string_view<a> text) mut { this.text = text; }
+  ~Last() { std::println(this.text); }
+};
+
+int main() {
+  mut std::vector<std::move_only_function<int()>> kept{};
+  {
+    std::string owner{"a text that is long enough to need the heap"};
+    kept.push_back(std::move_only_function<int()>([last = Last<_>(owner.view())]() -> int { return 1; }));  //~ ERROR GTI-S2045 This call can keep the borrow for the whole program, but the borrowed value does not live that long
+  }
+  return 0;
+}

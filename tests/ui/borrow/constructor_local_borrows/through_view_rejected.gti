@@ -13,9 +13,9 @@ public:
   mut View<a> item;
   ThroughView(int&<a> x) : item(View<a>(x)) {
     int t = 3;
-    View<a> v = View<a>(t);
+    View<a> v = View<a>(t);  //~ ERROR GTI-S2045 The lifetime named here outlives this function, but the borrowed value does not live that long.
     View<a> w = v;
-    this.item = View<a>(w.value);  //~ ERROR GTI-S2045 This stores a reference in something that outlives this function
+    this.item = View<a>(w.value);
   }
 };
 

@@ -657,9 +657,6 @@ GTI_UNIT_TEST(region_intrinsic_procedural_text) {
 
 // A copied result does not excuse reading an invalidated borrowed input.
 GTI_UNIT_TEST(region_intrinsic_procedural_input_read) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   int failures = 0;
   for (const bool invalid : {false, true}) {
     const std::string write = "  text = \"changed\";\n";
@@ -701,7 +698,7 @@ GTI_UNIT_TEST(region_intrinsic_procedural_input_read) {
     };
     const auto result = Frontend(options).analyze(
         "procedural_read.gti", source, {root / "prelude.gti"}, {}, {root});
-    if (!gti_test::accepted(result) || !checked) {
+    if (gti_test::accepted(result) == invalid || !checked) {
       std::cerr << "procedural input read " << invalid << " was not proved\n";
       ++failures;
     }

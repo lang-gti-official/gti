@@ -1,5 +1,5 @@
-// Two alternatives that both store a reference of the class's lifetime are not told apart yet.
-//@ check-fail
+// A method returns the reference that either of two alternatives stores, with the lifetime of its class.
+//@ run-pass
 enum Slot<T> { filled(T item), spare(T item) };
 class Box<lifetime data> {
   mut Slot<int&<data>> slot;
@@ -7,8 +7,8 @@ public:
   Box(int&<data> v) : slot(Slot<int&>::filled(v)) {}
   int&<data> get() {
     switch (this.slot) {
-    case Slot<int&>::filled(auto& value): return value;  //~ ERROR GTI-S2127
-    case Slot<int&>::spare(auto& value): return value;  //~ ERROR GTI-S2127
+    case Slot<int&>::filled(auto& value): return value;
+    case Slot<int&>::spare(auto& value): return value;
     }
   }
 };

@@ -1334,14 +1334,14 @@ public:
   mut int n = 0;
   Reader(mut std::string& x, std::string& y) {
     std::string_view[2] a = {x.view(), y.view()};
-    std::string_view r = a[0].substr(0, 3);  //~ ERROR GTI-S2017
-    x = std::string("q");
+    std::string_view r = a[0].substr(0, 3);
+    x = std::string("q");  //~ ERROR GTI-S2017
     this.n = int(r.size());
   }
   int method(std::string& x, mut std::string& y) {
     std::string_view[2] a = {x.view(), y.view()};
-    std::string_view r = a[1].substr(0, 3);  //~ ERROR GTI-S2017
-    y.append("qq");
+    std::string_view r = a[1].substr(0, 3);
+    y.append("qq");  //~ ERROR GTI-S2017
     return int(r.size());
   }
 };

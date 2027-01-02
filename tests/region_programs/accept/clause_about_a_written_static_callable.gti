@@ -1,0 +1,29 @@
+// The type of `two` writes `static` beside `F`, which is for `static` text as well.
+//! native
+import std.functional;
+import std.string_view;
+import std.utility;
+void look(std::string_view text) {}
+class Base {
+  mut int* tag = nullptr;
+public:
+  Base() {}
+  virtual void use() {}
+};
+class Two<F, lifetime z> : public Base {
+  F f;
+  std::function_ptr<void(std::string_view<z>)> t;
+public:
+  Two(F f, std::function_ptr<void(std::string_view<z>)> t) : Base(), f(std::move(f)), t(t) {}
+  void use() override { this.f("text"); }
+};
+void run<F>(F f) {
+  std::function_ptr<void(std::string_view<static>)> t{look};
+  Two<F, static> two = Two<F, static>(std::move(f), t);
+  two.use();
+}
+int main() {
+  std::function_ptr<void(std::string_view<static>)> g{look};
+  run(g);
+  return 0;
+}

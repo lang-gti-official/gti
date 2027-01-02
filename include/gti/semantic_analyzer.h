@@ -153,11 +153,6 @@ public:
   // an earlier build saved is then used in place of an evaluation. Set before
   // check().
   void setConstantInstanceRecording(bool record);
-  // BorrowCheckOptions::enforce: the lifetime check judges what a
-  // constant or a macro runs, before it runs. Set before check() and before a
-  // preamble is built or adopted.
-  void setNativeBorrowCheck(bool native);
-  [[nodiscard]] bool nativeBorrowCheck() const;
   [[nodiscard]] const HirConstantInstances *constantInstances() const override;
   [[nodiscard]] std::vector<GenericBody> genericBodies() const override;
   using MacroUnitObserver =

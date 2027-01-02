@@ -12,7 +12,7 @@ struct Holder {
 int main() {
   std::function_ptr<void(mut Holder&, std::string_view)> store{
     [](mut Holder& target, std::string_view input) -> void {
-      unsafe { free(nullptr); }  //~ ERROR GTI-S2017
+      unsafe { free(nullptr); }
       target.put(input);
     }
   };
@@ -21,5 +21,5 @@ int main() {
     std::string owner{"text"};
     store(holder, owner.view());
   }
-  return holder.value == "text" ? 0 : 1;
+  return holder.value == "text" ? 0 : 1;  //~ ERROR GTI-S2017
 }

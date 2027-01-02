@@ -123,11 +123,10 @@ VerifiedMacroUnit::extract(const StagedMirInput &input,
   if (!hir.valid() || !query || !hir.analysisSeal().activeStatements.empty() ||
       entry != 1)
     return nullptr;
-  auto verified = StagedMirProgram::prepare(input, &programReference);
+  auto verified = StagedMirProgram::prepare(input);
   if (!verified)
     return nullptr;
   const PhaseTimeScope extractionScope("procedural-host-extract");
-  restored = verified->restored_;
   const auto &program = verified->program();
   const auto *fn = program.findFunctionInstance(entry);
   const auto *source = hir.findFunctionInstance(entry);

@@ -1,4 +1,5 @@
-// An operator= can make a value from its parameter. Assigning through it does not keep the parameter.
+// An operator= can make a value from its parameter. A method cannot assign its own
+// parameter through it, because the object could keep the parameter.
 //@ check-fail
 import std.meta;
 
@@ -12,7 +13,7 @@ public:
   mut int number = 5;
   Inner(T item) : item(item) {}
   Inner<T>& operator=(Inner<T>& other) mut {
-    if constexpr (std::meta::type_of<T>().is_struct()) { this.item = T(other.number); }  //~ ERROR GTI-S2045
+    if constexpr (std::meta::type_of<T>().is_struct()) { this.item = T(other.number); }
     return this;
   }
 };
@@ -21,7 +22,7 @@ class Cell<T> {
 
 public:
   Cell(T item) : in(Inner<T>(item)) {}
-  void set(Inner<T> next) mut { this.in = next; }
+  void set(Inner<T> next) mut { this.in = next; }  //~ ERROR GTI-S2045
   T& peek() { return this.in.item; }
 };
 int main() {

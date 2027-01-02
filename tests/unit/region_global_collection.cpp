@@ -279,7 +279,10 @@ GTI_UNIT_TEST(region_global_left_to_the_program) {
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     for (const bool follows : {false, true})
-      for (auto &body : checkRegions(hir, mir, schemes, false, follows).bodies)
+      for (auto &body :
+           checkRegions(hir, mir, schemes, false,
+                        follows ? RegionProgram::Library : RegionProgram::Whole)
+               .bodies)
         (follows ? followed : alone).emplace(body.name, body);
   };
   // The older rules refuse some of these before there is MIR.

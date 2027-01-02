@@ -1,0 +1,22 @@
+// As static_function_type_twice_in_a_callable.gti. `move_only_function` asks for a
+// constant about the callable, in a body that does not know which lifetime the
+// function type names inside of it.
+//! a callable's signature that names a lifetime from outside
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+mut std::vector<std::string_view<static>> kept{};
+void keep(std::string_view<static> text) { kept.push_back(text); }
+using All = std::function_ptr<void(std::string_view<static>)>;
+struct Bound<F> { F f; Bound(F f) : f(f) {} void run(std::string_view text) { F f = this.f; f(text); } };
+void step(mut Bound<All>& one, mut Bound<All>& two) { std::string text{"a text that is long enough to live on the heap"}; two.run(text.view()); }
+int main() {
+  All all{keep};
+  mut Bound<All> one{all};
+  mut Bound<All> two{all};
+  mut std::move_only_function<void(mut Bound<All>&, mut Bound<All>&)> run{step};
+  run(one, two);
+  return kept.size() == 1u64 ? 0 : 1;
+}

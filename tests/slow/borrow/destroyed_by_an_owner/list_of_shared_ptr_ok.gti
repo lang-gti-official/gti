@@ -1,0 +1,34 @@
+// A linked list of shared owners destroys an object that reads a text. It ends before the text
+// changes.
+//@ run-pass
+//@ slow
+//@ stdout: a text that is long enough for the heap
+import std.list;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+std::list<std::shared_ptr<Note>> filled(Note note) {
+  mut std::list<std::shared_ptr<Note>> values{};
+  values.push_back(std::make_shared<Note>(std::move(note)));
+  return std::move(values);
+}
+
+int main() {
+  mut std::string text{"a text that is long enough for the heap"};
+  {
+    std::list<std::shared_ptr<Note>> owner = filled(Note(text.view()));
+  }
+  text = std::string("another text that is long enough for the heap");
+  return 0;
+}

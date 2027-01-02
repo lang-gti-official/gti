@@ -408,7 +408,7 @@ void testFailureGraph(const std::filesystem::path &fixture) {
                       .level = level,
                       .compatibility = &compatibility,
                       .nativeProof = frontend.nativeRegionProof()});
-    expect(optimized.valid() && gti_test::verifyMir(optimized.mir).valid(),
+    expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
            "O0/O1/O3 failure-callgraph MIR should remain verified");
     if (optimized.valid()) {
       const lang::MirFunctionInstance *optimizedLeaf =
@@ -698,7 +698,7 @@ void testAtomicNearMiss(const std::filesystem::path &fixture) {
                       .level = level,
                       .compatibility = &compatibility,
                       .nativeProof = frontend.nativeRegionProof()});
-    expect(optimized.valid() && gti_test::verifyMir(optimized.mir).valid(),
+    expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
            "O0/O1/O3 near-miss MIR should remain verified");
     if (optimized.valid()) {
       const lang::BackendArtifact artifact =
@@ -755,7 +755,7 @@ void testNonOwningClassMention(const std::filesystem::path &fixture) {
                       .level = level,
                       .compatibility = &compatibility,
                       .nativeProof = frontend.nativeRegionProof()});
-    expect(optimized.valid() && gti_test::verifyMir(optimized.mir).valid(),
+    expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
            "O0/O1/O3 nonowning fixture MIR should remain verified");
     if (optimized.valid()) {
       const lang::BackendArtifact artifact =
@@ -793,7 +793,7 @@ void testMutations(const std::filesystem::path &fixture) {
           lang::MirInstructionKind::Compute)) {
     detector->localFailureSites.clear();
   }
-  expect(!gti_test::verifyMir(missingSite).valid(),
+  expect(!lang::verifyMirProgram(missingSite).valid(),
          "a detector cannot lose its canonical artifact site");
 
   lang::MirProgram staleRecord = frontend.mir;
@@ -802,7 +802,7 @@ void testMutations(const std::filesystem::path &fixture) {
       leaf != nullptr && !leaf->body.failureRecords.empty()) {
     ++leaf->body.failureRecords.front().producerInstruction;
   }
-  expect(!gti_test::verifyMir(staleRecord).valid(),
+  expect(!lang::verifyMirProgram(staleRecord).valid(),
          "a failure record cannot drift from its producer instruction");
 
   lang::MirProgram missingDrop = frontend.mir;
@@ -834,7 +834,7 @@ void testMutations(const std::filesystem::path &fixture) {
       (void)lang::rebuildMirValueUses(caller->body);
     }
   }
-  expect(erasedDrop && (!gti_test::verifyMir(missingDrop).valid() ||
+  expect(erasedDrop && (!lang::verifyMirProgram(missingDrop).valid() ||
                         emissionRejected(frontend, missingDrop, compatibility)),
          "missing failure cleanup must fail closed before production");
 
@@ -849,7 +849,7 @@ void testMutations(const std::filesystem::path &fixture) {
       call != nullptr && callerSource != nullptr) {
     call->functionTarget = callerSource->id;
   }
-  expect(!gti_test::verifyMir(retargeted).valid(),
+  expect(!lang::verifyMirProgram(retargeted).valid(),
          "a recursive retarget must invalidate the original exact effect "
          "summary rather than retain an under-approximation");
 
@@ -858,7 +858,7 @@ void testMutations(const std::filesystem::path &fixture) {
           findFunction(frontend.hir, headerDrift, "overflowing_leaf")) {
     leaf->staticMember = true;
   }
-  expect(!gti_test::verifyMir(headerDrift).valid(),
+  expect(!lang::verifyMirProgram(headerDrift).valid(),
          "a free function cannot become a static member without an owner");
   expect(emissionRejected(frontend, headerDrift, compatibility),
          "the hosted selector must reject exact source/MIR header drift");
@@ -868,9 +868,9 @@ void testMutations(const std::filesystem::path &fixture) {
           findFunction(frontend.hir, headerDrift, "overflowing_leaf")) {
     leaf->constexprFunction = !leaf->constexprFunction;
   }
-  expect(gti_test::verifyMir(headerDrift).valid(),
+  expect(lang::verifyMirProgram(headerDrift).valid(),
          "a conservative function-header mutation should remain generic MIR");
-  if (gti_test::verifyMir(headerDrift).valid()) {
+  if (lang::verifyMirProgram(headerDrift).valid()) {
     expect(emissionRejected(frontend, headerDrift, compatibility),
            "the hosted selector must reject exact source/MIR header drift");
   }

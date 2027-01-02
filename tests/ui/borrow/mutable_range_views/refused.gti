@@ -148,8 +148,8 @@ public:
 int32_t unasserted_cursor() {
   mut Same same = Same();
   mut std::string_view last = "";
-  for (mut Box& box : same) {  //~ ERROR GTI-S2017
-    box.add();
+  for (mut Box& box : same) {
+    box.add();  //~ ERROR GTI-S2017
     last = box.view();
   }
   return int32_t(last.size());

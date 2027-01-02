@@ -1,4 +1,4 @@
-// A function cannot leave text of one argument, or of its own storage, in another argument.
+// A function cannot leave text of its own storage in an argument. It may leave text of another argument there: its caller answers for that.
 import std.string;
 import std.vector;
 class Note {
@@ -8,22 +8,22 @@ public:
   std::string_view text() { return this.body.view(); }
   std::string_view edited() mut { this.body = std::string("another text that is on the heap"); return this.body.view(); }
 };
-void parameter(mut std::vector<std::string_view>& out, Note& note) { out.push_back(note.text()); } //~ ERROR GTI-S2017
-void changed(mut std::vector<std::string_view>& out, mut Note& note) { out.push_back(note.edited()); } //~ ERROR GTI-S2017
+void parameter(mut std::vector<std::string_view>& out, Note& note) { out.push_back(note.text()); }
+void changed(mut std::vector<std::string_view>& out, mut Note& note) { out.push_back(note.edited()); }
 void local(mut std::vector<std::string_view>& out) {
   Note note{};
-  out.push_back(note.text()); //~ ERROR GTI-S2017
+  out.push_back(note.text()); //~ ERROR GTI-S2045
 }
 void swapped(mut std::vector<std::string_view>& out, Note& note) {
   std::string_view kept = note.text();
-  out.push_back(kept.substr(1)); //~ ERROR GTI-S2017
+  out.push_back(kept.substr(1));
 }
 int main() {
   mut Note note{};
   mut std::vector<std::string_view> out{};
   parameter(out, note);
-  changed(out, note);
+  changed(out, note);  //~ ERROR GTI-S2017
   local(out);
-  swapped(out, note);
+  swapped(out, note);  //~ ERROR GTI-S2017
   return 0;
 }

@@ -206,7 +206,7 @@ void testLanguagePipeline() {
   const bool validMir =
       mir.find("f64:0x3fb999999999999a") != std::string::npos &&
       mir.find("operation=convert") != std::string::npos &&
-      gti_test::verifyMir(result.mir).valid();
+      lang::verifyMirProgram(result.mir).valid();
   expect(validMir, "MIR should retain width-tagged exact floating constants");
 
   const lang::OptimizationResult compatibility =
@@ -265,7 +265,7 @@ void testLanguagePipeline() {
   const lang::MirEditResult malformedEdit = editor.apply();
   expect(queuedMalformedFloat && !malformedEdit.changed &&
              !malformedEdit.verification.valid() &&
-             gti_test::verifyMir(malformed).valid(),
+             lang::verifyMirProgram(malformed).valid(),
          "MIR editing should atomically reject binary32 constants with high "
          "bits outside their declared representation");
 

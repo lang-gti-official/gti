@@ -644,10 +644,6 @@ void relationTests(const std::filesystem::path &root,
   const auto consumer = root / "consumer/main.gti";
   const auto facade = root / "consumer/api.gti";
   const CompiledLibraryTarget target{"example/numbers", "numbers", {}};
-  const auto enforcing = [&](const std::filesystem::path &source,
-                             OptimizationLevel level) {
-    return request(root, source, level).withBorrowCheck({.enforce = true});
-  };
   const std::string start = "import \"api.gti\"; int main() { ";
   const std::string plain = start + "return choose(7) - 7; }";
   const std::string borrows =
@@ -657,17 +653,14 @@ void relationTests(const std::filesystem::path &root,
                    "export int choose(int x) { state = x; return state; }\n"
                    "export int& same(int& x) { return x; }\n");
     const auto built = buildCompiledScalarLibraryTarget(
-        enforcing(library, level), target, runtime);
+        request(root, library, level), target, runtime);
     compiled(built.compilation);
-    const auto unchecked = buildCompiledScalarLibraryTarget(
-        enforcing(library, level).withBorrowCheck({}), target, runtime);
-    compiled(unchecked.compilation);
     std::filesystem::remove_all(library.parent_path());
     const auto consume = [&](const std::string &source,
                              const std::string &bundle) {
       write(consumer, source);
-      return compileCompiledScalarConsumer(enforcing(consumer, level), bundle,
-                                           facade, runtime);
+      return compileCompiledScalarConsumer(request(root, consumer, level),
+                                           bundle, facade, runtime);
     };
     const auto refused = [&](const std::string &source,
                              const std::string &bundle, std::string_view code,
@@ -684,12 +677,10 @@ void relationTests(const std::filesystem::path &root,
     linkAndRun(root, runtime, consume(borrows, built.bundle));
     refused(start + "mut int x = 7; int& r = same(x); x = 8; return r; }",
             built.bundle, "GTI-S2017", "a write under a library's borrow");
-    rejects([&] { (void)consume(plain, unchecked.bundle); },
-            "a library that was built without the check");
     // The interface is in no file, so a second analysis that explains the
     // refusal must not look for one.
     write(consumer, plain);
-    const auto client = enforcing(consumer, level);
+    const auto client = request(root, consumer, level);
     auto inputs = loadCompilationInputs(
         client, nullptr,
         {{facade.string(),

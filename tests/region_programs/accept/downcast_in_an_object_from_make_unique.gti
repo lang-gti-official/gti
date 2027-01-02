@@ -1,0 +1,47 @@
+// The closure holds a callable for any lifetime. `make_unique` has a pack, and its
+// object's virtual method compares the type of the closure.
+//! native
+import std.functional;
+import std.memory;
+import std.string_view;
+import std.utility;
+class Base {
+  mut int* tag = nullptr;
+
+public:
+  Base() {}
+  virtual int id() { return 0; }
+};
+class Mark<F> : public Base {
+public:
+  Mark() : Base() {}
+  int id() override { return 1; }
+};
+class Plan {
+  mut int* tag = nullptr;
+
+public:
+  Plan() {}
+  virtual int run() { return 0; }
+};
+class Leaf<F> : public Plan {
+  F render;
+
+public:
+  Leaf(F render) : Plan(), render(std::move(render)) {}
+  int run() override {
+    auto made = std::upcast_shared<Base, Mark<F>>(std::make_shared<Mark<F>>());
+    auto hit = made.downcast<Mark<F>>();
+    return hit ? this.render(4) : 0;
+  }
+};
+int run<F>(F render) {
+  auto plan = std::make_unique<Leaf<F>>(std::move(render));
+  auto base = std::upcast_unique<Plan, Leaf<F>>(std::move(plan));
+  return base->run();
+}
+int size(std::string_view text) { return int(text.size()); }
+int main() {
+  std::function_ptr<int(std::string_view)> callable{size};
+  return run([callable](int n) -> int { return callable("four") - n; });
+}

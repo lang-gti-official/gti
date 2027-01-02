@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <ranges>
 
 #include <stdexcept>
 
@@ -232,15 +233,16 @@ auto SemanticVisitor::Impl::semanticTypeComplexity(const SemanticType &type)
   return result;
 }
 
-auto SemanticVisitor::Impl::nonDecreasingNominalRecurrence(
+auto SemanticVisitor::Impl::nominalRecurrence(
     const SemanticType &type, std::span<const SemanticType> active) const
-    -> bool {
+    -> std::optional<std::size_t> {
   // Exact cycles remain cycles even across a closed declaration. The growth
   // guard is different: a closed non-generic declaration breaks dependence
   // on the incoming substitution. Wrapper<Envelope> -> Envelope ->
   // Wrapper<Leaf> is finite composition, not a growing Wrapper recurrence.
-  if (std::find(active.begin(), active.end(), type) != active.end())
-    return true;
+  if (const auto exact = std::find(active.begin(), active.end(), type);
+      exact != active.end())
+    return static_cast<std::size_t>(exact - active.begin());
   for (auto cursor = active.rbegin(); cursor != active.rend(); ++cursor) {
     if (cursor->kind != SemanticType::Class &&
         cursor->kind != SemanticType::Enum)
@@ -262,18 +264,26 @@ auto SemanticVisitor::Impl::nonDecreasingNominalRecurrence(
                       });
       if (concreteValues && active.size() < 64 &&
           semanticTypeComplexity(type) <= semanticTypeComplexity(*cursor))
-        return false;
-      return semanticTypeComplexity(type) >= semanticTypeComplexity(*cursor);
+        return std::nullopt;
+      if (semanticTypeComplexity(type) < semanticTypeComplexity(*cursor))
+        return std::nullopt;
+      return static_cast<std::size_t>(active.rend() - cursor) - 1;
     }
     if (const ClassInfo *owner = classInfo(*cursor);
         owner != nullptr && owner->genericParameters.empty())
-      return false;
+      return std::nullopt;
     if (cursor->kind == SemanticType::Enum && cursor->enumId != 0 &&
         cursor->enumId <= enums.size() &&
         enums[cursor->enumId - 1].genericParameters.empty())
-      return false;
+      return std::nullopt;
   }
-  return false;
+  return std::nullopt;
+}
+
+auto SemanticVisitor::Impl::nonDecreasingNominalRecurrence(
+    const SemanticType &type, std::span<const SemanticType> active) const
+    -> bool {
+  return nominalRecurrence(type, active).has_value();
 }
 
 // Whether expanding a type may never end: its primary grew several times in
@@ -285,7 +295,8 @@ auto SemanticVisitor::Impl::growingNominalRecurrence(
     -> bool {
   if (!nonDecreasingNominalRecurrence(type, active))
     return false;
-  if (active.size() >= 64)
+  if (active.size() >= GenericInstantiationLimits::maximumDepth ||
+      exceedsTypeSize(type))
     return true;
   const std::size_t complexity = semanticTypeComplexity(type);
   constexpr std::ptrdiff_t growthLimit = 4;
@@ -296,6 +307,58 @@ auto SemanticVisitor::Impl::growingNominalRecurrence(
                        : outer.enumId == type.enumId) &&
                   semanticTypeComplexity(outer) < complexity;
          }) >= growthLimit;
+}
+
+auto SemanticVisitor::Impl::instantiationLimitError(
+    std::string_view depthLimit, const SourceSpan &site,
+    const SemanticType &type, std::span<const SemanticType> active) const
+    -> Diagnostic {
+  const bool size = exceedsTypeSize(type);
+  Diagnostic diagnostic = makeDiagnostic(
+      DiagnosticId::GenericInstantiationLimit, site,
+      {size ? std::string("type-size") : std::string(depthLimit),
+       std::to_string(size ? GenericInstantiationLimits::maximumTypeSize
+                           : GenericInstantiationLimits::maximumDepth)});
+  // What grows is the outermost declaration that the walk met again, not the
+  // part of its argument at which the walk stopped.
+  const SemanticType *growing = &type;
+  for (std::size_t first = 0; first < active.size(); ++first) {
+    const SemanticType &outer = active[first];
+    if (outer.kind != SemanticType::Class && outer.kind != SemanticType::Enum)
+      continue;
+    const auto again = std::ranges::find_if(
+        active.subspan(first + 1) | std::views::reverse,
+        [&](const SemanticType &inner) {
+          return inner.kind == outer.kind && inner.classId == outer.classId &&
+                 inner.enumId == outer.enumId &&
+                 semanticTypeComplexity(inner) > semanticTypeComplexity(outer);
+        });
+    if (again != (active.subspan(first + 1) | std::views::reverse).end()) {
+      growing = &*again;
+      break;
+    }
+  }
+  const Token *name = nullptr;
+  if (const ClassInfo *owner = classInfo(*growing))
+    name = &owner->name;
+  else if (growing->kind == SemanticType::Enum && growing->enumId != 0 &&
+           growing->enumId <= enums.size())
+    name = &enums[growing->enumId - 1].name;
+  if (name == nullptr)
+    return diagnostic;
+  const std::string instance = semantic_spelling::growingInstance(
+      semanticModel, name->lexeme, growing->arguments.items());
+  if (instance.empty())
+    return diagnostic;
+  diagnostic.related.push_back(
+      {tokenSpan(*name), "'" + name->lexeme +
+                             "' needs itself with ever larger type arguments, "
+                             "here as '" +
+                             instance + "'."});
+  diagnostic.hints.emplace_back(
+      "Use the same type argument at each step, or end the growth with an "
+      "exact specialization.");
+  return diagnostic;
 }
 
 auto SemanticVisitor::Impl::lambdaTraitsForCaptures(
@@ -551,8 +614,10 @@ auto SemanticVisitor::Impl::activeCleanupCause(const SemanticType &type) const
   return std::nullopt;
 }
 
-thread_local std::vector<SemanticVisitor::Impl::CapabilityAssumption>
-    *SemanticVisitor::Impl::capabilityAssumptions = nullptr;
+thread_local SemanticVisitor::Impl::TypeWalk<SemanticTypeTraits>
+    *SemanticVisitor::Impl::traitsWalk = nullptr;
+thread_local SemanticVisitor::Impl::CapabilityQuery
+    *SemanticVisitor::Impl::capabilityQuery = nullptr;
 
 auto SemanticVisitor::Impl::typeCapabilities(
     const SemanticType &type, std::vector<SemanticType> &visiting,
@@ -563,8 +628,9 @@ auto SemanticVisitor::Impl::typeCapabilities(
   // assumed capable, and an assumption that its own type then contradicts is
   // withdrawn until the assumptions agree with what they imply. Transfer can
   // depend on sharing, so the enclosing path alone does not check them.
-  std::vector<CapabilityAssumption> assumptions;
-  auto *outer = std::exchange(capabilityAssumptions, &assumptions);
+  CapabilityQuery query;
+  std::vector<CapabilityAssumption> &assumptions = query.assumptions;
+  auto *outer = std::exchange(capabilityQuery, &query);
   ConcurrencyCapabilities result;
   bool changed = true;
   while (changed) {
@@ -572,6 +638,12 @@ auto SemanticVisitor::Impl::typeCapabilities(
     result = assumedTypeCapabilities(type, visiting, boundary);
     for (std::size_t index = 0; index < assumptions.size(); ++index) {
       const CapabilityAssumption assumed = assumptions[index];
+      // An unbounded generic recurrence has no proof.
+      if (assumptions.size() > GenericInstantiationLimits::maximumDepth ||
+          exceedsTypeSize(assumed.type)) {
+        capabilityQuery = outer;
+        return {};
+      }
       std::vector<SemanticType> assumedVisiting;
       const ConcurrencyCapabilities actual = assumedTypeCapabilities(
           assumed.type, assumedVisiting, assumed.boundary);
@@ -583,20 +655,29 @@ auto SemanticVisitor::Impl::typeCapabilities(
       if (kept.transferCapable != assumed.capabilities.transferCapable ||
           kept.shareCapable != assumed.capabilities.shareCapable) {
         assumptions[index].capabilities = kept;
+        // What was known may rest on the withdrawn assumption.
+        query.walk.answers.clear();
         changed = true;
-      }
-      // An unbounded generic recurrence has no proof.
-      if (assumptions.size() > 64) {
-        capabilityAssumptions = outer;
-        return {};
       }
     }
   }
-  capabilityAssumptions = outer;
+  capabilityQuery = outer;
   return result;
 }
 
 auto SemanticVisitor::Impl::assumedTypeCapabilities(
+    const SemanticType &type, std::vector<SemanticType> &visiting,
+    ThreadTransferBoundary boundary) const -> ConcurrencyCapabilities {
+  const auto compute = [&] {
+    return structuralTypeCapabilities(type, visiting, boundary);
+  };
+  if (type.kind != SemanticType::Class && type.kind != SemanticType::Enum)
+    return compute();
+  return capabilityQuery->walk.answer({type, boundary}, visiting.size(),
+                                      compute);
+}
+
+auto SemanticVisitor::Impl::structuralTypeCapabilities(
     const SemanticType &type, std::vector<SemanticType> &visiting,
     ThreadTransferBoundary boundary) const -> ConcurrencyCapabilities {
   switch (type.kind) {
@@ -621,8 +702,10 @@ auto SemanticVisitor::Impl::assumedTypeCapabilities(
     }
     ConcurrencyCapabilities result{.transferCapable = true,
                                    .shareCapable = true};
-    if (nonDecreasingNominalRecurrence(type, visiting))
+    if (const auto active = nominalRecurrence(type, visiting)) {
+      capabilityQuery->walk.leansOn(*active);
       return {};
+    }
     const auto concrete = enumTypeFor(type);
     if (!concrete)
       return {};
@@ -711,17 +794,18 @@ auto SemanticVisitor::Impl::assumedTypeCapabilities(
   if (type.classId == 0 || type.classId > classes.size()) {
     return {};
   }
-  if (nonDecreasingNominalRecurrence(type, visiting)) {
+  if (const auto active = nominalRecurrence(type, visiting)) {
+    capabilityQuery->walk.leansOn(*active);
     // A back-edge contributes what the query currently assumes about it;
     // typeCapabilities checks that assumption. Concrete generic nests that
     // become structurally smaller are not back-edges and must inspect the
     // nested instance's fields.
-    for (const CapabilityAssumption &assumed : *capabilityAssumptions)
+    for (const CapabilityAssumption &assumed : capabilityQuery->assumptions)
       if (assumed.type == type && assumed.boundary == boundary)
         return assumed.capabilities;
     const ConcurrencyCapabilities capable{.transferCapable = true,
                                           .shareCapable = true};
-    capabilityAssumptions->push_back({type, boundary, capable});
+    capabilityQuery->assumptions.push_back({type, boundary, capable});
     return capable;
   }
   visiting.push_back(type);
@@ -861,6 +945,22 @@ auto SemanticVisitor::Impl::assumedTypeCapabilities(
 auto SemanticVisitor::Impl::typeTraits(
     const SemanticType &type, std::vector<SemanticType> &visiting) const
     -> SemanticTypeTraits {
+  if (type.kind != SemanticType::Class && type.kind != SemanticType::Enum)
+    return structuralTypeTraits(type, visiting);
+  TypeWalk<SemanticTypeTraits> walk;
+  auto *enclosing = traitsWalk;
+  if (visiting.empty())
+    traitsWalk = &walk;
+  SemanticTypeTraits result = traitsWalk->answer(type, visiting.size(), [&] {
+    return structuralTypeTraits(type, visiting);
+  });
+  traitsWalk = enclosing;
+  return result;
+}
+
+auto SemanticVisitor::Impl::structuralTypeTraits(
+    const SemanticType &type, std::vector<SemanticType> &visiting) const
+    -> SemanticTypeTraits {
   if (type.kind == SemanticType::TypeParameter) {
     SemanticTypeTraits traits = semanticTraits(type);
     // A dependent field keeps the guarantees of its declaration and active
@@ -912,7 +1012,8 @@ auto SemanticVisitor::Impl::typeTraits(
       type.enumId <= enums.size() && enums[type.enumId - 1].payload) {
     SemanticTypeTraits traits = semanticTraits(type);
     traits.relocation = RelocationKind::Structural;
-    if (nonDecreasingNominalRecurrence(type, visiting)) {
+    if (const auto active = nominalRecurrence(type, visiting)) {
+      traitsWalk->leansOn(*active);
       traits.copyable = traits.movable = false;
       traits.copyAssignable = traits.moveAssignable = false;
       traits.relocation = RelocationKind::Unavailable;
@@ -969,7 +1070,8 @@ auto SemanticVisitor::Impl::typeTraits(
 
   SemanticTypeTraits traits;
   traits.drop = DropKind::Lexical;
-  if (nonDecreasingNominalRecurrence(type, visiting)) {
+  if (const auto active = nominalRecurrence(type, visiting)) {
+    traitsWalk->leansOn(*active);
     traits.copyable = false;
     traits.movable = false;
     traits.copyAssignable = false;
@@ -3865,6 +3967,77 @@ auto SemanticVisitor::Impl::ownerlessTextOrigin(const Expr *expression) const
          symbol->ownerlessText;
 }
 
+auto SemanticVisitor::Impl::textWithoutOwner(const Expr *expression) const
+    -> bool {
+  while (const auto *group = exprAs<Grouping>(expression))
+    expression = group->expression().get();
+  // A closure can store the text of its caller in a thread-local variable, and
+  // nothing in this body shows it. The text of a parameter is the caller's,
+  // also if it is written `static`.
+  const Symbol *symbol = nullptr;
+  if (const auto *variable = exprAs<Variable>(expression))
+    symbol = resolve(variable->name());
+  else if (const auto *qualified = exprAs<QualifiedName>(expression))
+    symbol = resolveQualified(qualified->name());
+  if (symbol != nullptr &&
+      (symbol->parameterDeclaration != nullptr ||
+       (symbol->variableDeclaration != nullptr &&
+        symbol->variableDeclaration->isThreadLocal()) ||
+       ((symbol->bindingKind == SemanticBindingKind::LocalVariable ||
+         symbol->bindingKind == SemanticBindingKind::LambdaCapture) &&
+        !symbol->textWithoutOwner)))
+    return false;
+  if (const auto *move = exprAs<Call>(expression);
+      move != nullptr && move->arguments().size() == 1 &&
+      resolvedIntrinsicKind(*move) == IntrinsicKind::Move)
+    return textWithoutOwner(move->arguments().front().get());
+  if (const auto *conditional = exprAs<ConditionalExpr>(expression))
+    return textWithoutOwner(conditional->thenExpression().get()) &&
+           textWithoutOwner(conditional->elseExpression().get());
+  if (const auto *binary = exprAs<Binary>(expression);
+      binary != nullptr && binary->oper().kind == TokenKind::COMMA)
+    return textWithoutOwner(binary->right().get());
+  if (ownerlessTextOrigin(expression))
+    return true;
+  const auto *call = exprAs<Call>(expression);
+  const auto *info =
+      call == nullptr ? nullptr : semanticModel.findExpression(*expression);
+  const auto *resolved =
+      call == nullptr ? nullptr : semanticModel.findCall(*call);
+  if (info == nullptr || resolved == nullptr ||
+      info->traits.containsBorrowedState ||
+      (info->type.kind != SemanticType::StringView &&
+       info->type.kind != SemanticType::CString) ||
+      !resolved->borrowFields.empty())
+    return false;
+  // A function returns text without an owner if it says so, or if no input can
+  // hold any. That no input is recorded as the origin does not show it: a
+  // written lifetime or a consuming method names none. The text can still be
+  // that of a thread-local variable. Only the lifetime check tells them apart.
+  if (resolved->borrowOrigin == BorrowOriginKind::None)
+    return resolved->declaration != nullptr &&
+           !resolved->declaration->hasCLinkage() &&
+           (staticTextDeclaration(resolved->declaration->returnType(),
+                                  info->type) ||
+            (resolved->receiverMode == CallReceiverMode::None &&
+             std::all_of(resolved->parameterTypes.begin(),
+                         resolved->parameterTypes.end(),
+                         isPassiveScalarValueType)));
+  if (resolved->borrowOrigin != BorrowOriginKind::Argument)
+    return false;
+  const auto suppliers = resolved->borrowArguments.empty()
+                             ? std::vector{resolved->borrowArgument}
+                             : resolved->borrowArguments;
+  return std::all_of(
+      suppliers.begin(), suppliers.end(), [&](std::size_t index) {
+        const ExprPtr *argument =
+            index < resolvedCallArgumentCount(*call, resolved)
+                ? resolvedCallArgument(*call, resolved, index)
+                : nullptr;
+        return argument != nullptr && textWithoutOwner(argument->get());
+      });
+}
+
 auto SemanticVisitor::Impl::textValueSources(const Expr *expression) const
     -> TextValueSources {
   TextValueSources sources;
@@ -4344,7 +4517,14 @@ auto SemanticVisitor::Impl::publishTextReturnResult(const Call &call,
   resolved.borrowAccess = AccessMode::ReadOnly;
   resolved.borrowArguments.clear();
   resolved.borrowFields = callee.returnBorrowFields;
-  resolved.dependentTextReturn = true;
+  // The signature is the same for every call, but text without an owner leaves
+  // the result nothing to depend on.
+  const ExprPtr *argument =
+      resolved.borrowArgument < resolvedCallArgumentCount(call, &resolved)
+          ? resolvedCallArgument(call, &resolved, resolved.borrowArgument)
+          : nullptr;
+  resolved.dependentTextReturn =
+      argument == nullptr || !textWithoutOwner(argument->get());
   semanticModel.record(call, resolved);
 }
 
@@ -5812,7 +5992,6 @@ auto SemanticVisitor::Impl::completeBorrowQueryOnce(
       target, sourceGraph, false, workMetrics, sources, rawPointerAudit, false,
       TrustedBodyAnalysis::Complete, sourceDebugProfile, compileLimits,
       &semanticModel);
-  worker->nativeBorrowCheck = nativeConstants();
   if (state->idleCatalogs.empty())
     worker->catalog = catalog.snapshotForInstanceAnalysis();
   else {
@@ -7368,21 +7547,6 @@ auto SemanticVisitor::Impl::holdsOpaqueBorrows(const SemanticType &type) const
   std::vector<SemanticType> visiting;
   return holdsOpaqueBorrows(type, visiting);
 }
-
-namespace {
-
-// Whether `type` names more than `budget` types, counting repeats. Stops
-// counting there: a type that doubles at each nesting level is huge as a tree.
-bool typeExceeds(const SemanticType &type, std::size_t &budget) {
-  if (budget == 0)
-    return true;
-  --budget;
-  return std::ranges::any_of(type.arguments, [&](const SemanticType &argument) {
-    return typeExceeds(argument, budget);
-  });
-}
-
-} // namespace
 
 // A nominal type's answer is remembered in the sealed catalog, as its traits
 // are. A positive answer is complete unless the walk gave up. A negative one
@@ -14316,15 +14480,18 @@ auto SemanticVisitor::Impl::metaQueryAcceptsOpenSubject(
 
 // Whether a type can name a lifetime, written or not. Unlike `mayCarryBorrow`
 // this counts one that only a callable's signature mentions.
-bool SemanticVisitor::Impl::mayNameLifetime(
-    const SemanticType &type, std::vector<SemanticType> &visiting) const {
-  if (std::ranges::find(visiting, type) != visiting.end())
+bool SemanticVisitor::Impl::mayNameLifetime(const SemanticType &type,
+                                            std::vector<SemanticType> &visiting,
+                                            TypeWalk<bool> &walk) const {
+  if (const auto active = std::ranges::find(visiting, type);
+      active != visiting.end()) {
+    walk.leansOn(static_cast<std::size_t>(active - visiting.begin()));
     return false;
+  }
   if (nonDecreasingNominalRecurrence(type, visiting))
     return true;
-  visiting.push_back(type);
   const auto part = [&](const SemanticType &inner) {
-    return mayNameLifetime(inner, visiting);
+    return mayNameLifetime(inner, visiting, walk);
   };
   const auto calculate = [&]() -> bool {
     switch (type.kind) {
@@ -14374,9 +14541,12 @@ bool SemanticVisitor::Impl::mayNameLifetime(
     }
     return std::ranges::any_of(type.arguments, part);
   };
-  const bool found = calculate();
-  visiting.pop_back();
-  return found;
+  return walk.answer(type, visiting.size(), [&] {
+    visiting.push_back(type);
+    const bool found = calculate();
+    visiting.pop_back();
+    return found;
+  });
 }
 
 // Rebinding an erased address requires equality of complete types. Display
@@ -14385,6 +14555,12 @@ bool SemanticVisitor::Impl::mayNameLifetime(
 // without a reproducible recipe gets no key. Neither does one with a callable
 // that takes or returns something with a lifetime: types are erased here, so
 // the key could not tell a callable for `static` from one for any lifetime.
+// What a closure captures is different. The program can't write the type, and
+// the source of the closure, which is in the key, says what it takes. Only a
+// lifetime from outside of the signature can still differ. The check of RFC
+// 0021 asks for that one where a type is compared (`showCallables`,
+// `showNeeded`). Without that check a downcast can confuse two closures
+// (#1762).
 std::string
 SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
   std::string key = "T1";
@@ -14439,12 +14615,6 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
     }
     return true;
   };
-  // Types that only differ in what a captured callable takes look the same
-  // here, and a downcast can confuse them (#1762). The check of RFC 0021 has to
-  // refuse that. Without it the earlier rules accept such a program, and valid
-  // ones that need the same downcast. Delete this question, and ask for
-  // captures too, when that check is the default.
-  const bool capturesCount = nativeConstants();
   bool captured = false;
   auto append = [&](const auto &self, const SemanticType &type) -> bool {
     // Reconstruct the supported shape and require full semantic equality.
@@ -14477,8 +14647,8 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
       number(expected.lambdaCaptureCount = type.lambdaCaptureCount);
       expected.lambdaContext = type.lambdaContext;
       const auto &context = type.lambdaContext.arguments();
-      // These came in through a type argument, also if the closure is itself a
-      // capture.
+      // These say which instance it is, and have lost their lifetimes, also
+      // if the closure is itself a capture.
       const bool outer = std::exchange(captured, false);
       for (const auto *types : {&context.classTypes, &context.functionTypes}) {
         number(types->size());
@@ -14515,7 +14685,8 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
       break;
     case SemanticType::FunctionSignature: {
       std::vector<SemanticType> visiting;
-      if ((capturesCount || !captured) && mayNameLifetime(type, visiting))
+      TypeWalk<bool> walk;
+      if (!captured && mayNameLifetime(type, visiting, walk))
         return false;
       number(expected.signatureReceiver = type.signatureReceiver);
       break;

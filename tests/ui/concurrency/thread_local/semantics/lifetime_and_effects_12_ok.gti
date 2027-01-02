@@ -1,0 +1,4 @@
+// Lifetime and effects: a function reads its own thread-local variable through a borrow and returns the value.
+//@ check-pass
+//@ execution-profile: concurrent
+int current() { thread_local int value = 1; int& borrowed = value; return borrowed; } int main() { return current(); }

@@ -1,5 +1,6 @@
-// A mutex of a view may hold a borrow, so a read whose owners are unknown
-// after a local borrow has ended stays rejected.
+// A mutex of a view may hold a borrow. Moving it into thread-local storage asks
+// the caller for a view that lives that long, and this one's list holds none.
+//@ run-pass
 //@ execution-profile: concurrent
 import std.memory;
 import std.vector;
@@ -29,7 +30,7 @@ class Render {
 public:
   Render(mut Runtime& runtime) : runtime(runtime) {
     passes.emplace_back();
-    passes.back().previous.swap(this.runtime.live);  //~ ERROR GTI-S2017
+    passes.back().previous.swap(this.runtime.live);
   }
 };
 

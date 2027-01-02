@@ -17,6 +17,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -27,6 +28,10 @@
 #include <vector>
 
 namespace lang {
+
+namespace regions {
+class WrittenTypes;
+}
 
 class Expr;
 class HirConstantInstances;
@@ -351,6 +356,10 @@ struct WrittenRegions {
   // A bare type parameter can carry slots even when no lifetime was
   // written. Its identity is evidence only at a matching concrete call.
   std::vector<std::pair<std::size_t, GenericParameterId>> forwarded;
+  // All type arguments of a call that writes no lifetime, if one of them has a
+  // type parameter anywhere inside. Evidence only, like `forwarded`. One that
+  // is computed from other types is `Unknown`.
+  std::vector<RegionType> open;
   // As for a local.
   std::vector<SchemeOutlives> bounds;
   std::optional<std::string> incomplete;
@@ -476,6 +485,13 @@ public:
   // Every type alias, class, enum, function, concept and conformance of the
   // program, in no particular order.
   [[nodiscard]] virtual std::vector<const Stmt *> declarations() = 0;
+
+  // Where a check leaves what it read from them for the next check of the same
+  // analysis. Null if there is none.
+  [[nodiscard]] virtual std::shared_ptr<const regions::WrittenTypes> *
+  keptWrittenTypes() {
+    return nullptr;
+  }
 };
 
 } // namespace lang

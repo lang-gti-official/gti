@@ -1,0 +1,52 @@
+// The valid twin of the refused program with the same name.
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Slot<lifetime z> {
+public:
+  mut std::string_view<z> text;
+  Slot(std::string_view<z> text) : text(text) {}
+};
+class Ref<T, lifetime z> {
+  T&<z> target;
+public:
+  Ref(T&<z> target) : target(target) {}
+};
+extern "C" { void* malloc(std::size_t bytes); }
+// `seen` can only exist while `a` outlives `z`, so the destructor may count on it.
+class Keeper<lifetime a, lifetime z> {
+  std::vector<Ref<std::string_view<a>, z>> seen;
+  std::shared_ptr<std::ref_cell<Slot<z>>> out;
+public:
+  mut std::string_view<a> text;
+  Keeper(std::shared_ptr<std::ref_cell<Slot<z>>> out, std::string_view<a> text)
+      : seen(std::vector<Ref<std::string_view<a>, z>>()), out(std::move(out)), text(text) {}
+  ~Keeper() { mut auto slot = this.out->borrow_mut(); (*slot).text = this.text; }
+};
+// Nothing ends what it leads to by itself.
+class Loose<std::layout_queryable T> {
+public:
+  mut T* at = nullptr;
+  Loose() { this.allocate(); }
+  void allocate() mut {
+    unsafe { this.at = std::typed_address<T>(malloc(std::layout_of<T>().bytes)); }
+  }
+  void fill<Args...>(Args... args) mut { unsafe { std::construct_at(this.at, args...); } }
+  mut T& get() mut { unsafe { return *this.at; } }
+};
+int main() {
+  auto out = std::make_shared<std::ref_cell<Slot<_>>>(Slot("first"));
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    mut Keeper<_, _> keeper{out.clone(), "start"};
+    mut Loose<Keeper<_, _>> memory{};
+    memory.fill(std::move(keeper));
+    memory.get().text = "longer lived";
+    unsafe { std::destroy_at(memory.at); }
+  }
+  auto last = out->borrow();
+  return (*last).text.size() > 0 ? 0 : 1;
+}

@@ -7,6 +7,7 @@
 #include "gti/hir.h"
 #include "gti/region_scheme.h"
 
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -26,6 +27,9 @@ struct BodyWrites {
   std::unordered_map<const Expr *,
                      std::vector<std::pair<std::size_t, GenericParameterId>>>
       forwarded;
+  // The type arguments of calls that write no lifetime and name a type
+  // parameter of this body.
+  std::unordered_map<const Expr *, std::vector<RegionType>> open;
   // Expressions that write something which nobody can describe.
   std::unordered_set<const Expr *> unknown;
   // The types and names whose meaning is known, by their place in the source.
@@ -54,11 +58,34 @@ findWrites(const HirBody &body, const SchemeOwner &owner, const HirProgram &hir,
 // own defaults are known.
 class WrittenTypes {
 public:
-  WrittenTypes(const std::vector<const Stmt *> &declarations,
-               const HirProgram &program, const TargetInfo &target);
+  // All that the table is made from. Equal inputs make equal tables while the
+  // declarations live: nobody changes one after the parser made it, and the
+  // table reads no body.
+  struct Inputs {
+    std::vector<const Stmt *> declarations;
+    // The names of the module's variables and of the `thread_local` ones.
+    std::vector<std::string> variables;
+    TargetInfo target;
+
+    Inputs(std::vector<const Stmt *> declarations, const HirProgram &program,
+           const TargetInfo &target);
+    bool operator==(const Inputs &other) const;
+  };
+  explicit WrittenTypes(Inputs inputs);
   ~WrittenTypes();
   WrittenTypes(const WrittenTypes &) = delete;
   WrittenTypes &operator=(const WrittenTypes &) = delete;
+
+  // The table for `inputs`, which is the one in `kept` if that has the same.
+  // Otherwise it is made, and it takes the place in `kept`. Without `kept`
+  // nobody asks again.
+  [[nodiscard]] static std::shared_ptr<const WrittenTypes>
+  find(Inputs inputs, std::shared_ptr<const WrittenTypes> *kept);
+  // For tests. From zero on, `find` makes each table that it has kept again,
+  // throws if they differ, and counts here how many it compared.
+  static inline std::atomic<int> compareKept = -1;
+  // Whether both say the same about every name.
+  [[nodiscard]] bool same(const WrittenTypes &other) const;
 
   // Why a body cannot be judged for what it writes. A closure's body belongs
   // to the function around it. `source` can be null for a generated function.
@@ -86,6 +113,7 @@ public:
 private:
   struct Names;
   class Search;
+  const Inputs inputs;
   std::unique_ptr<const Names> names;
 };
 

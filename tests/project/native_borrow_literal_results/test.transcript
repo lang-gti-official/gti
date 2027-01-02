@@ -2,6 +2,5 @@
 // object that was asked for it.
 $ gti main.gti -o plain
 $ ./plain
-env GTI_NATIVE_BORROW_CHECK=1
 $ gti main.gti -o enforced
 $ ./enforced

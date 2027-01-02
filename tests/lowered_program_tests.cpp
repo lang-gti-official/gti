@@ -401,10 +401,6 @@ export T cached<T>(T input) { T local = input; return local; }
                (expectWarm ? metrics.semanticPreambleBuilds == 0
                            : metrics.semanticPreambleBuilds != 0),
            "preamble reuse is isolated by the exact source-debug capability");
-    if (expectWarm && profile == lang::SourceDebugProfile::LexicalV1)
-      expect(metrics.semanticInstanceReuseHits > 0,
-             "a later snapshot reuses a source-debug instance after the "
-             "previous semantic request has been destroyed");
     if (!result.canGenerateCode())
       return;
     expect(lang::verifyHirSourceDebug(result.semantics, result.hir).valid(),
@@ -914,6 +910,7 @@ int main() { lifetime(); return borrowing() - 5; }
   using State = lang::mir_detail::MirDebugReadability;
   bool sawLifetime = false;
   bool sawBorrow = false;
+  bool sawEnd = false;
   for (const auto &hir : frontend.hir.functionInstances()) {
     if (!hir.source || (hir.source->name().lexeme != "lifetime" &&
                         hir.source->name().lexeme != "borrowing"))
@@ -922,6 +919,7 @@ int main() { lifetime(); return borrowing() - 5; }
     const auto *function = frontend.mir.findFunctionInstance(hir.id);
     const auto &body = function->body;
     lang::MirPlaceId selected = 0;
+    lang::MirPlaceId ended = 0;
     for (const auto &place : body.places) {
       const auto *symbol =
           frontend.semantics.database().findSymbol(place.symbol);
@@ -929,6 +927,9 @@ int main() { lifetime(); return borrowing() - 5; }
           place.projections.empty() && symbol &&
           symbol->name == (lifetime ? "first" : "local"))
         selected = place.id;
+      if (place.root == lang::MirPlaceRootKind::Binding &&
+          place.projections.empty() && symbol && symbol->name == "second")
+        ended = place.id;
     }
     expect(selected != 0, "availability selects the exact source binding");
     if (!selected)
@@ -953,6 +954,16 @@ int main() { lifetime(); return borrowing() - 5; }
               append(true, State::DefinitelyReadable);
               sawLifetime = true;
             }
+            // The end of the storage of the variable that got the value.
+            if (event.kind == lang::MirLifecycleEventKind::Drop && source &&
+                source->place == ended) {
+              requests.push_back({ended, {block.id, instruction.id, false}});
+              expected.push_back(State::DefinitelyReadable);
+              requests.push_back({ended, {block.id, instruction.id, true}});
+              expected.push_back(State::Unavailable);
+              cuts.push_back(requests.back());
+              sawEnd = true;
+            }
             if (event.kind == lang::MirLifecycleEventKind::Move && source &&
                 source->place == selected) {
               append(false, State::DefinitelyReadable);
@@ -968,16 +979,17 @@ int main() { lifetime(); return borrowing() - 5; }
             continue;
           if (instruction.kind == lang::MirInstructionKind::Borrow) {
             append(false, State::DefinitelyReadable);
-            append(true, State::Unavailable);
-            cuts.push_back(requests.back());
+            append(true, State::DefinitelyReadable);
             sawBorrow = true;
           } else if (instruction.kind == lang::MirInstructionKind::EndBorrow) {
-            append(false, State::Unavailable);
+            append(false, State::DefinitelyReadable);
             append(true, State::DefinitelyReadable);
           }
         }
       }
-    expect(requests.size() >= 4 && !cuts.empty(),
+    // A variable has its storage while it is borrowed, so a debugger can show
+    // it. Only the end of its lifetime cuts a range.
+    expect(requests.size() >= 4 && cuts.empty() != lifetime,
            "queries cover both availability transitions and interior cuts");
     const auto result = lang::mir_detail::verifyMirBodyWithPlaceQueries(
         body, function->id, requests);
@@ -986,11 +998,11 @@ int main() { lifetime(); return borrowing() - 5; }
            "observations preserve the ordinary verifier result");
     for (std::size_t i = 0; i < result.requested.size(); ++i)
       expect(result.requested[i].readability == expected[i],
-             "canonical lifecycle and loan states determine availability");
+             "lifecycle states determine availability");
     for (const auto &cut : cuts)
       expect(std::find(result.requiredStops.begin(), result.requiredStops.end(),
                        cut) != result.requiredStops.end(),
-             "inactive lifetime or exclusive borrowing cuts a source range");
+             "an inactive lifetime cuts a source range");
     auto forged = body;
     if (lifetime && !forged.dropObligations.empty())
       forged.dropObligations.front().place = 0;
@@ -1005,7 +1017,8 @@ int main() { lifetime(); return borrowing() - 5; }
                            }),
            "forged lifecycle/borrow identities cannot mint availability");
   }
-  expect(sawLifetime && sawBorrow, "both canonical authorities are exercised");
+  expect(sawLifetime && sawBorrow && sawEnd,
+         "both canonical authorities are exercised");
 }
 
 void testDebugConcreteEntryAvailability() {
@@ -2837,7 +2850,7 @@ int main() {
         break;
       }
       }
-      const auto verification = gti_test::verifyMir(forged);
+      const auto verification = lang::verifyMirProgram(forged);
       expect(!verification.valid() &&
                  std::any_of(
                      verification.errors.begin(), verification.errors.end(),

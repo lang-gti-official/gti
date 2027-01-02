@@ -134,14 +134,18 @@ std::size_t functionOperationDischarges(
 }
 
 void testClosedCallMutableInputInvalidation() {
+  // What a native function does stays unknown, though the program is complete.
   const std::string source = R"(
+extern "C" {
+  void opaque();
+  void keep_address(int32_t* address);
+}
 mut int32_t shared = 0;
 void set_max(mut int32_t& value) { value = 2147483647; }
 void forward_set(mut int32_t& value) { set_max(value); }
 void set_global() { shared = 2147483647; }
 void observe(int32_t& value) { int32_t copy = value; }
-void opaque();
-void expose(mut int32_t& value);
+void expose(mut int32_t& value) { unsafe { keep_address(&value); } }
 int32_t exact_leaf() { return 7; }
 int32_t exact_nested() { return exact_leaf(); }
 
@@ -353,8 +357,8 @@ int32_t main() {
                lang::MirOperation::Add) == 1,
            "global mutation must block the affected recurrence while keeping "
            "the independent loop counter provable");
-    expect(gti_test::verifyMirRewrites(frontend.mir, optimized.mir,
-                                       optimized.report.transformations)
+    expect(lang::verifyMirOptimizationCoherence(
+               frontend.mir, optimized.mir, optimized.report.transformations)
                .valid(),
            "mutable call invalidation evidence must independently replay");
     if (addition && discharge) {
@@ -363,8 +367,8 @@ int32_t main() {
         for (auto &instruction : block.instructions)
           if (instruction.id == *addition)
             instruction.safetyDischarges.push_back(*discharge);
-      expect(!gti_test::verifyMirRewrites(frontend.mir, forged,
-                                          optimized.report.transformations)
+      expect(!lang::verifyMirOptimizationCoherence(
+                  frontend.mir, forged, optimized.report.transformations)
                   .valid(),
              "replay must reject a fabricated post-mutation safety discharge");
     }
@@ -402,7 +406,7 @@ int32_t main() {
         }
       }
       (void)lang::rebuildMirValueUses(*malformedBody);
-      expect(changed && !gti_test::verifyMir(malformed).valid(),
+      expect(changed && !lang::verifyMirProgram(malformed).valid(),
              "malformed staged-input graphs must fail production MIR "
              "verification");
       const auto analysis = lang::analyzeMirClosedCallSafetyChecks(malformed);
@@ -1051,12 +1055,14 @@ int32_t main() {
     forged[index].relatedInstructions.push_back(
         std::numeric_limits<lang::MirInstructionId>::max());
     std::sort(forged.begin(), forged.end(), lang::mirTransformRecordLess);
-    expect(!gti_test::verifyMirRewrites(frontend.mir, o2.mir, forged).valid(),
+    expect(!lang::verifyMirOptimizationCoherence(frontend.mir, o2.mir, forged)
+                .valid(),
            "coherence replay should reject forged safety proof evidence");
 
     forged = o2.report.transformations;
     forged.erase(forged.begin() + static_cast<std::ptrdiff_t>(index));
-    expect(!gti_test::verifyMirRewrites(frontend.mir, o2.mir, forged).valid(),
+    expect(!lang::verifyMirOptimizationCoherence(frontend.mir, o2.mir, forged)
+                .valid(),
            "coherence replay should reject optimized metadata without its "
            "exact transformation record");
   }
@@ -1073,7 +1079,8 @@ int32_t main() {
     forged[index].relatedPlaces.push_back(
         std::numeric_limits<lang::MirPlaceId>::max());
     std::sort(forged.begin(), forged.end(), lang::mirTransformRecordLess);
-    expect(!gti_test::verifyMirRewrites(frontend.mir, o2.mir, forged).valid(),
+    expect(!lang::verifyMirOptimizationCoherence(frontend.mir, o2.mir, forged)
+                .valid(),
            "ordinary transform records must reject safety-only proof fields");
   }
 
@@ -2274,8 +2281,9 @@ int32_t main() {
                    lang::MirSafetyCheckFamily::ArithmeticOverflow) == 2,
            "opaque cleanup must erase the earlier caller record envelope; "
            "only facts written after the barrier may prove later clients");
-    expect(gti_test::verifyMirRewrites(crossingFrontend.mir, crossing.mir,
-                                       crossing.report.transformations)
+    expect(lang::verifyMirOptimizationCoherence(crossingFrontend.mir,
+                                                crossing.mir,
+                                                crossing.report.transformations)
                .valid(),
            "cleanup-boundary proofs must independently replay");
   }
@@ -2486,8 +2494,8 @@ int32_t main() {
            "an index reaching the initialized length must not read the "
            "element envelope:" +
                counts);
-    expect(gti_test::verifyMirRewrites(frontend.mir, optimized.mir,
-                                       optimized.report.transformations)
+    expect(lang::verifyMirOptimizationCoherence(
+               frontend.mir, optimized.mir, optimized.report.transformations)
                .valid(),
            "record sequence proofs must independently replay");
   }
@@ -2688,8 +2696,8 @@ int32_t main() {
       expect(optimized.valid(),
              std::string(fixture.name) + " must remain verified");
       expect(bounds == fixture.bounds, message);
-      expect(gti_test::verifyMirRewrites(frontend.mir, optimized.mir,
-                                         optimized.report.transformations)
+      expect(lang::verifyMirOptimizationCoherence(
+                 frontend.mir, optimized.mir, optimized.report.transformations)
                  .valid(),
              std::string(fixture.name) + " proofs must independently replay");
     }
@@ -2699,9 +2707,9 @@ int32_t main() {
 void testUncapturedLocalsSurviveUnknownEffects() {
   // An unknown call, a synchronizing call or another allocation can only
   // reach storage whose identity reached it. Locals that no earlier
-  // instruction exposed keep their facts; an address passed to native or
-  // bodyless code, an aggregate holding a borrow, a constructor registering
-  // its own field, or a capture on an earlier loop iteration keeps the check.
+  // instruction exposed keep their facts; an address passed to native code, an
+  // aggregate holding a borrow, a constructor registering its own field, or a
+  // capture on an earlier loop iteration keeps the check.
   const std::string locals = R"(extern "C" {
   void analysis_barrier();
   void stash(int32_t* address);
@@ -2741,13 +2749,14 @@ class View {
   mut int32_t& value;
 public:
   View(mut int32_t& source) : value(source) {}
+  void keep() mut { unsafe { stash(&this.value); } }
 };
 
-void keep_view(View& view);
+void keep_view(mut View& view) { view.keep(); }
 
 int32_t aggregate_captured() {
   mut int32_t value = 0;
-  View view{value};
+  mut View view{value};
   keep_view(view);
   analysis_barrier();
   return value + int32_t(1);
@@ -2806,7 +2815,7 @@ int32_t main() {
   const std::string containerHeader = R"(import std.memory;
 extern "C" {
   void analysis_barrier();
-
+  void keep_address(double* address);
 }
 
 class samples<std::storage_element T> {
@@ -2830,7 +2839,9 @@ public:
   }
 };
 
-void keep_samples(samples<double>& values);
+void keep_samples(mut samples<double>& values) {
+  unsafe { keep_address(&values.at(uint64_t(0))); }
+}
 
 int32_t main() {
   mut samples<double> first = samples<double>(uint64_t(16));
@@ -2875,15 +2886,15 @@ int32_t main() {
     expect(discharged("loop_uncaptured", lang::MirOperation::Multiply) == 1,
            "an uncaptured local keeps its value through a loop of unknown "
            "calls");
-    expect(gti_test::verifyMirRewrites(frontend.mir, optimized.mir,
-                                       optimized.report.transformations)
+    expect(lang::verifyMirOptimizationCoherence(
+               frontend.mir, optimized.mir, optimized.report.transformations)
                .valid(),
            "capture proofs must independently replay");
   }
 
   // Building a second container calls the opaque process allocator, and an
   // unknown call separates the loops; neither can reach the first container.
-  // Passing it by reference to a bodyless function first exposes it.
+  // Handing the address of an element to native code first exposes it.
   for (const bool exposed : {false, true}) {
     std::string source = containerHeader;
     if (exposed) {
@@ -2916,10 +2927,11 @@ int32_t main() {
                                    "must not hide an unexposed container's "
                                    "length") +
                  " (bounds=" + std::to_string(bounds) + ")");
-      expect(gti_test::verifyMirRewrites(containers.mir, optimized.mir,
-                                         optimized.report.transformations)
-                 .valid(),
-             "capture container proofs must independently replay");
+      expect(
+          lang::verifyMirOptimizationCoherence(containers.mir, optimized.mir,
+                                               optimized.report.transformations)
+              .valid(),
+          "capture container proofs must independently replay");
     }
   }
 }

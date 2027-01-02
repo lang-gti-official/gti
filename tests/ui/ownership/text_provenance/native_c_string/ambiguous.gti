@@ -1,9 +1,11 @@
-// Two possible text suppliers do not establish a unique dependency.
+// With two possible suppliers, a native result borrows from both, and here both
+// are still alive.
+//@ check-pass
 import std.string;
 extern "C" { c_string choose(c_string first, c_string second); }
 
 int main() {
   std::string owner{"some text"};
   auto result = choose(owner.c_string(), "other");
-  return result == nullptr ? 1 : 0;  //~ ERROR GTI-S2017
+  return result == nullptr ? 1 : 0;
 }

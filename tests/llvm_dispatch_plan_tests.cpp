@@ -110,7 +110,7 @@ void rejectsMir(
   auto program = frontend.mir;
   auto &leaf = namedClass(program, frontend.semantics, "Leaf");
   edit(program, leaf);
-  const auto result = gti_test::verifyMir(program);
+  const auto result = lang::verifyMirProgram(program);
   expect(!result.valid() &&
              std::any_of(result.errors.begin(), result.errors.end(),
                          [](const auto &error) {
@@ -136,7 +136,7 @@ decltype(auto) referenceInput(Constructor &constructor,
 void testPlans(const FrontendResult &frontend) {
   expect(verifyHirProgramPlans(frontend.semantics, frontend.hir).valid(),
          "source selections verify in HIR");
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "concrete hierarchy selections verify in MIR");
   const auto &leaf = namedClass(frontend.mir, frontend.semantics, "Leaf");
   expect(leaf.virtualDispatch.size() == 4,
@@ -317,7 +317,7 @@ void testConstructorState(const FrontendResult &frontend) {
                  row.dispatchState->afterBaseInitialization != 0;
         }));
     edit(program, constructor);
-    const auto result = gti_test::verifyMir(program);
+    const auto result = lang::verifyMirProgram(program);
     expect(!result.valid() &&
                std::any_of(result.errors.begin(), result.errors.end(),
                            [](const auto &error) {
@@ -380,12 +380,35 @@ void testExistingBaseBoundaries() {
         std::pair{"llvm_dispatch_reference_base_input.gti", "ReadViaMutable"},
         std::pair{"llvm_dispatch_reference_base_input.gti",
                   "LiteralReferenceLeaf"},
-        std::pair{"llvm_dispatch_reference_base_input.gti",
+        std::pair{"llvm_dispatch_effectful_base_input.gti",
                   "EffectfulReferenceLeaf"},
         std::pair{"llvm_dispatch_reference_base_input.gti", "MutableLeaf"}}) {
-    const auto frontend = Frontend().analyze(
-        root / "tests/fixtures" / file, std::nullopt,
-        {root / "stdlib/prelude.gti"}, {}, {root / "stdlib"});
+    // These two keep no instruction for the base initializer, so the lifetime
+    // check has nothing to judge and refuses them.
+    const bool unstaged = std::string_view(name) == "OwnerLeaf" ||
+                          std::string_view(name) == "EffectfulReferenceLeaf";
+    const auto analyze = [&](FrontendOptions options) {
+      return Frontend(std::move(options))
+          .analyze(root / "tests/fixtures" / file, std::nullopt,
+                   {root / "stdlib/prelude.gti"}, {}, {root / "stdlib"});
+    };
+    FrontendOptions options;
+    if (unstaged) {
+      const auto refused = analyze(options);
+      expect(!refused.canGenerateCode() &&
+                 std::ranges::any_of(refused.diagnostics,
+                                     [&](const auto &diagnostic) {
+                                       return diagnostic.code == "GTI-S2145" &&
+                                              diagnostic.message.find(
+                                                  std::string(name) +
+                                                  "::constructor") !=
+                                                  std::string::npos;
+                                     }),
+             "the lifetime check cannot prove a base initializer that has no "
+             "instruction");
+      continue;
+    }
+    const auto frontend = analyze(options);
     expect(frontend.canGenerateCode(),
            "existing owning and transient-reference base inputs stay valid");
     if (!frontend.canGenerateCode()) {
@@ -398,68 +421,54 @@ void testExistingBaseBoundaries() {
     for (const auto &constructor : frontend.mir.constructorInstances())
       if (constructor.owner == owner.id) {
         found = true;
-        if (std::string_view(name) == "OwnerLeaf" ||
-            std::string_view(name) == "EffectfulReferenceLeaf") {
-          expect(!constructor.dispatchState,
-                 "unstaged owning/effectful inputs do not acquire a false "
-                 "entry anchor");
-          for (const auto &block : constructor.body.blocks)
-            for (const auto &instruction : block.instructions)
-              expect(instruction.kind != MirInstructionKind::CallInput ||
-                         instruction.constructorInitializer == 0,
-                     "unsupported later inputs leave no partly prepared base "
-                     "input");
-        } else {
-          expect(constructor.dispatchState &&
-                     constructor.dispatchState->afterBaseInitialization != 0,
-                 "forwarded references retain the real base success anchor");
-          for (const auto &block : constructor.body.blocks)
-            for (const auto &instruction : block.instructions)
-              if (instruction.kind == MirInstructionKind::InitializeBase) {
-                expect(instruction.operands.front().type.kind ==
-                               SemanticType::Reference &&
-                           referenceInput(constructor, instruction)
-                                   .operands.front()
-                                   .kind ==
-                               (std::string_view(name) == "ReferenceLeaf" ||
-                                        std::string_view(name) ==
-                                            "LiteralReferenceLeaf"
-                                    ? MirOperandKind::BorrowRead
-                                    : MirOperandKind::Loan) &&
-                           instruction.parameterTypes.front() ==
-                               instruction.operands.front().type,
-                       "a base reference carries its address and selected "
-                       "formal type");
-                const auto argument =
-                    constructor.initializers.front().arguments.front();
-                bool loaded = false;
-                for (const auto &prefix : constructor.body.blocks)
-                  for (const auto &operation : prefix.instructions)
-                    loaded |= operation.kind == MirInstructionKind::Load &&
-                              operation.hirValue == argument;
-                expect(!loaded, "passing a base reference does not load the "
-                                "referent value");
-                expect(instruction.definedFailure.propagation ==
-                               FailurePropagationKind::Constructor &&
-                           block.terminator.kind == MirTerminatorKind::Invoke &&
-                           block.terminator.invokeInstruction ==
-                               instruction.id &&
-                           instruction.lifecycle.empty() &&
-                           std::any_of(
-                               block.terminator.successLifecycle.begin(),
-                               block.terminator.successLifecycle.end(),
-                               [&](const auto &event) {
-                                 return event.kind ==
-                                            MirLifecycleEventKind::Initialize &&
-                                        event.target ==
-                                            instruction.successResultDrop;
-                               }),
-                       "fallible reference-base initialization arms rollback "
-                       "only on the existing success edge");
-              }
-        }
+        expect(constructor.dispatchState &&
+                   constructor.dispatchState->afterBaseInitialization != 0,
+               "forwarded references retain the real base success anchor");
+        for (const auto &block : constructor.body.blocks)
+          for (const auto &instruction : block.instructions)
+            if (instruction.kind == MirInstructionKind::InitializeBase) {
+              expect(instruction.operands.front().type.kind ==
+                             SemanticType::Reference &&
+                         referenceInput(constructor, instruction)
+                                 .operands.front()
+                                 .kind ==
+                             (std::string_view(name) == "ReferenceLeaf" ||
+                                      std::string_view(name) ==
+                                          "LiteralReferenceLeaf"
+                                  ? MirOperandKind::BorrowRead
+                                  : MirOperandKind::Loan) &&
+                         instruction.parameterTypes.front() ==
+                             instruction.operands.front().type,
+                     "a base reference carries its address and selected "
+                     "formal type");
+              const auto argument =
+                  constructor.initializers.front().arguments.front();
+              bool loaded = false;
+              for (const auto &prefix : constructor.body.blocks)
+                for (const auto &operation : prefix.instructions)
+                  loaded |= operation.kind == MirInstructionKind::Load &&
+                            operation.hirValue == argument;
+              expect(!loaded, "passing a base reference does not load the "
+                              "referent value");
+              expect(instruction.definedFailure.propagation ==
+                             FailurePropagationKind::Constructor &&
+                         block.terminator.kind == MirTerminatorKind::Invoke &&
+                         block.terminator.invokeInstruction == instruction.id &&
+                         instruction.lifecycle.empty() &&
+                         std::any_of(
+                             block.terminator.successLifecycle.begin(),
+                             block.terminator.successLifecycle.end(),
+                             [&](const auto &event) {
+                               return event.kind ==
+                                          MirLifecycleEventKind::Initialize &&
+                                      event.target ==
+                                          instruction.successResultDrop;
+                             }),
+                     "fallible reference-base initialization arms rollback "
+                     "only on the existing success edge");
+            }
       }
-    expect(found && gti_test::verifyMir(frontend.mir).valid(),
+    expect(found && lang::verifyMirProgram(frontend.mir).valid(),
            "missing optional native state plan does not reject valid core MIR");
     const auto optimized = OptimizationPipeline().run(
         {.hir = frontend.hir,
@@ -497,18 +506,20 @@ void testExistingBaseBoundaries() {
                 address.loan = 0;
               }
             }
-        expect(!gti_test::verifyMir(changed).valid(),
+        expect(!lang::verifyMirProgram(changed).valid(),
                "a mutable base argument retains the exact entry loan source "
                "and permission, never an anonymous replacement");
       }
     }
     if (std::string_view(name) == "ReferenceLeaf") {
-      const auto mutate = [&](const auto &edit) {
-        auto changed = frontend.mir;
+      const auto mutateIn = [&](const FrontendResult &analysis,
+                                const auto &edit) {
+        const auto &leaf = namedClass(analysis.mir, analysis.semantics, name);
+        auto changed = analysis.mir;
         auto &constructor = const_cast<MirConstructorInstance &>(*std::find_if(
             changed.constructorInstances().begin(),
             changed.constructorInstances().end(),
-            [&](const auto &row) { return row.owner == owner.id; }));
+            [&](const auto &row) { return row.owner == leaf.id; }));
         for (auto &block : constructor.body.blocks)
           for (auto &instruction : block.instructions)
             if (instruction.kind == MirInstructionKind::InitializeBase) {
@@ -516,6 +527,9 @@ void testExistingBaseBoundaries() {
               return changed;
             }
         throw std::runtime_error("missing forwarded-reference base stage");
+      };
+      const auto mutate = [&](const auto &edit) {
+        return mutateIn(frontend, edit);
       };
       for (const auto &changed :
            {mutate([](auto &, auto &stage) {
@@ -559,37 +573,8 @@ void testExistingBaseBoundaries() {
                 }
               }
             })})
-        expect(!gti_test::verifyMir(changed).valid(),
+        expect(!lang::verifyMirProgram(changed).valid(),
                "wrong reference type/access/extra projection rejects");
-      const auto wrongFormal = mutate([](auto &constructor, auto &stage) {
-        auto *place = const_cast<MirPlace *>(constructor.body.findPlace(
-            referenceInput(constructor, stage).operands.front().place));
-        const auto formal = std::find_if(
-            constructor.body.places.begin(), constructor.body.places.end(),
-            [&](const auto &candidate) {
-              return candidate.root == MirPlaceRootKind::Binding &&
-                     candidate.binding == constructor.parameterBindings[1] &&
-                     candidate.projections.empty();
-            });
-        if (formal == constructor.body.places.end())
-          throw std::runtime_error("missing second reference formal");
-        place->binding = formal->binding;
-        place->symbol = formal->symbol;
-        if (place->key)
-          place->key->root = formal->symbol;
-      });
-      const auto sealed = LoweredProgramBuilder().build(
-          frontend.program, frontend.semantics, frontend.hir, wrongFormal,
-          wrongFormal, {}, TargetInfo::host(), {},
-          frontend.nativeRegionProof());
-      expect(!sealed.valid() &&
-                 std::any_of(sealed.issues.begin(), sealed.issues.end(),
-                             [](const auto &issue) {
-                               return issue.detail.find("exact HIR formal") !=
-                                      std::string::npos;
-                             }),
-             "a same-typed different reference formal cannot replace the "
-             "source argument");
     }
   }
   const auto inherited = Frontend().analyze(

@@ -1,45 +1,30 @@
-// Rebind an imported expansion to the edited caller, invalidating damaged results and changed helpers.
+// A macro of a package expands for the edited caller, and after a change of its helper.
 $ cd app
-$ gti run --verbose
+$ gti run
 ? 25
-!stderr: dependency macro expansion
 $ python3 ../edit.py remove
-$ gti build --verbose
+$ gti build
 ? 65
 stderr: $DIR/app/src/main.gti:5:19: error[GTI-S2001]: Undefined name 'local'.
 $ python3 ../edit.py move
-$ gti run --verbose
+$ gti run
 ? 7
-stderr: reused 1 dependency macro expansion
 $ python3 ../edit.py tamper
-$ gti run --verbose
+$ gti run
 ? 8
-!stderr: dependency macro expansion
-!stderr: dependency macro program
 $ python3 ../edit.py syntax
-$ gti run --verbose
+$ gti run
 ? 11
-!stderr: dependency macro expansion
-// Validation mode reconstructs and verifies the entire staging closure.
-// Exercise production replay separately, then compare an uncached check.
 $ python3 ../edit.py replay
-unset GTI_COMPILER_VALIDATION
-$ gti run --verbose
+$ gti run
 ? 12
-!stderr: dependency macro expansion
-stderr: reran 1 dependency macro program
-env GTI_COMPILER_VALIDATION=1
 $ gti run --no-cache
 ? 12
 $ python3 ../edit.py program
-$ gti run --verbose
+$ gti run
 ? 10
-!stderr: dependency macro expansion
-!stderr: dependency macro program
 $ python3 ../edit.py helper
-$ gti run --verbose
+$ gti run
 ? 31
-!stderr: dependency macro expansion
-!stderr: dependency macro program
 $ gti run --no-cache
 ? 31

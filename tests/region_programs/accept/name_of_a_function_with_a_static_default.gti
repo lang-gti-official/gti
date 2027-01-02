@@ -1,5 +1,9 @@
 // What only has the name of such a function is no call of it.
-import std;
+import std.functional;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
 struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}
@@ -32,6 +36,11 @@ struct Unset {
   std::string front;
   Unset() {}
 };
+// Its call runs what the field has.
+struct Holder {
+  std::function<int()> get;
+  Holder(std::function<int()> get) : get(std::move(get)) {}
+};
 namespace other {
 std::vector<U> count<std::vector_element U = View<static>>() {
   mut std::vector<U> made{};
@@ -49,8 +58,9 @@ int main() {
   mut Counted counted{2};
   counted.size = 3;
   Unset unset{};
+  Holder holder{std::function<int()>([]() -> int { return 1; })};
   int[3] three = {1, 2, 3};
   int more = length("ab", three) + int(unset.get.size() + unset.front.size());
   return int(list.size()) + view.get() + view.value + counted.twice() +
-         counted.size + count(1) + more - 17;
+         counted.size + count(1) + more + holder.get() - 18;
 }

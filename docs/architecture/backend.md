@@ -4264,7 +4264,8 @@ matching executable fixture uses `LLVM_COVERAGE_IMPLEMENTED_GAP(reason)`; that
 preserves the implementation classification but blocks promotion rather than
 manufacturing evidence.
 
-Migrated nonexecuting claims name `gti_unit_tests:llvm_admission_ledger`.
+Migrated nonexecuting claims name `gti_unit_tests:llvm_admission_ledger`, the
+family of the `gti_unit_tests_<i>` shards.
 Execution claims may name the `gti_test_ui` family with an exact repository
 path under `tests/ui/`. The audit resolves that family to exactly one actual
 CTest shard carrying the `gti-test-ui` label, using its registered command and

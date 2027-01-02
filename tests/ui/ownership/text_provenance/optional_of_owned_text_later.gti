@@ -1,0 +1,13 @@
+// A variable first holds text without an owner and then text of a local that ends.
+import std.optional;
+import std.string;
+import std.string_view;
+std::optional<std::string_view> some(std::string_view text) { return text; }
+int main() {
+  mut auto found = some("x");
+  {
+    std::string owner{"abc"};
+    found = some(owner.view());
+  }
+  return found.has_value() ? 0 : 1; //~ ERROR GTI-S2017
+}

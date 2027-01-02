@@ -15,7 +15,7 @@ int read(Checked& value) { return value.value; }
 int main() { return read(21) - 21; }
 )");
   if (!frontend.canGenerateCode() ||
-      !gti_test::verifyMir(frontend.mir).valid()) {
+      !lang::verifyMirProgram(frontend.mir).valid()) {
     std::cerr << "constant temporary fixture did not produce valid MIR\n";
     return 1;
   }
@@ -49,7 +49,7 @@ int main() { return read(21) - 21; }
         }
       }
     }
-    if (!changed || gti_test::verifyMir(forged).valid()) {
+    if (!changed || lang::verifyMirProgram(forged).valid()) {
       std::cerr << "constant temporary forgery accepted: " << mutation << '\n';
       return 1;
     }

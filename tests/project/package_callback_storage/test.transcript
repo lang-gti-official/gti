@@ -3,7 +3,6 @@ $ cp src/main.gti shared-reader.gti
 $ cp unborrowed.gti src/main.gti
 $ gti run --incremental --verbose
 ? 9
-stderr: imported 2 checked package instances before body lowering
 // A wildcard callback summary can retry with source and prove a shared loan safe.
 $ cp shared-reader.gti src/main.gti
 $ gti run --incremental

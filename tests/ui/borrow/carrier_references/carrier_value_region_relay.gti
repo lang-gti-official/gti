@@ -1,4 +1,6 @@
-// A by-value carrier formal relays only its exact stored referent, even under a named region (#568).
+// A by-value carrier relays its stored referent and what is inside it, under
+// a named region (#568).
+//@ run-pass
 struct Box { mut int value = 0; public: Box() = default; };
 class View<lifetime o> {
 public:
@@ -7,7 +9,7 @@ public:
   int&<o> get() { return this.box.value; }
 };
 Box&<o> whole<lifetime o>(View<o> view) { return view.box; }
-int&<o> pick<lifetime o>(View<o> view) { return view.get(); } //~ ERROR GTI-S2085
+int&<o> pick<lifetime o>(View<o> view) { return view.get(); }
 int main() {
   Box b{};
   View v = View(b);

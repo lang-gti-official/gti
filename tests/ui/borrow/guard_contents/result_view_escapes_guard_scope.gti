@@ -5,23 +5,23 @@ import std.mutex;
 import std.string;
 import std.string_view;
 
-bool bound(std::mutex<std::string>& box) {  //~ ERROR GTI-S2017
+bool bound(std::mutex<std::string>& box) {
   mut std::string_view text = "";
   {
     auto guard = box.lock();
     auto& title = guard.get();
     text = title.view();
   }
-  return text == "x";
+  return text == "x";  //~ ERROR GTI-S2017
 }
 
-bool temporary(std::mutex<std::string>& box) {  //~ ERROR GTI-S2017
+bool temporary(std::mutex<std::string>& box) {
   mut std::string_view text = "";
   {
     auto guard = box.lock();
     text = guard.get().view();
   }
-  return text == "x";
+  return text == "x";  //~ ERROR GTI-S2017
 }
 
 int main() { return 0; }

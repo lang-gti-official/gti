@@ -1,42 +1,43 @@
+int limit = 4;
 mut int global_total = 0;
 
-mut int& total() {
-  return global_total;
+// An immutable global lives as long as the program and never changes, so a
+// function can return a borrow of it.
+int& total_limit() {
+  return limit;
+}
+
+// A mutable global can change while a borrow of it is held. So it is lent for
+// one call at a time, and no function returns a borrow of it.
+void add(mut int& target, int amount) {
+  target += amount;
 }
 
 class Metrics {
 public:
   static mut int value = 0;
+  static int step = 2;
 
-  static mut int& current() {
-    return Metrics::value;
+  static int& current_step() {
+    return Metrics::step;
   }
 public:
   Metrics() = default;
 };
 
 int main() {
-  {
-    mut int& borrowed_total = total();
-    borrowed_total += 1;
-  }
+  // Each call borrows global_total anew. The borrow ends with the call.
+  add(global_total, 1);
+  add(global_total, 1);
 
-  // The nested scope ends the retained mutable loan before the same accessor
-  // creates another checked loan against global_total.
-  {
-    mut int& borrowed_total = total();
-    borrowed_total += 1;
-  }
+  // Static fields use the same rule.
+  int& step = Metrics::current_step();
+  add(Metrics::value, step);
 
-  // Static fields use the same bounded global-borrow rule.
-  {
-    mut int& borrowed_metric = Metrics::current();
-    borrowed_metric += 2;
-  }
-
-  if (global_total != 2 || Metrics::value != 2) {
+  int& most = total_limit();
+  if (global_total + Metrics::value != most) {
     return 1;
   }
-  std::println("global borrow accessors remain checked at each call");
+  std::println("global borrows stay checked at each call");
   return 0;
 }

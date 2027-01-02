@@ -9,10 +9,10 @@ struct Slots<std::vector_element T> {
   ~Slots() {}
 };
 
-int main() {  //~ ERROR GTI-S2017
+int main() {
   mut Slots<std::string_view> slots{};
   std::string owner{"dynamic"};
-  slots.put(owner.view());
+  slots.put(owner.view());  //~ ERROR GTI-S2017
   std::println(slots.items[0u64]);
   return 0;
 }

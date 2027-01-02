@@ -34,7 +34,7 @@ accepts a program that Rust rejects or that misbehaves, if either compiler crash
 function with rustc's error is accepted in a program that cannot be judged as a whole.
 The report runs beside today's checker, so an error of that one can stop a body before the new
 one sees all of it. `--enforce` takes the verdict from a compilation in which the new checker
-decides alone (`GTI_NATIVE_BORROW_CHECK=1`): from its exit status and its error codes, which is
+decides alone: from its exit status and its error codes, which is
 what users get. `GTI-S2145` means that a lifetime could not be proved. It counts as no verdict,
 never as agreement, unless the program has a borrow error as well. The report of a second
 compilation in the same mode names the functions. A run fails if the two contradict each other,
@@ -125,7 +125,6 @@ WITHOUT_PROOF = Path(__file__).resolve().parent / "rust_borrow_without_proof.jso
 GTI_BORROW = frozenset({"GTI-S2017", "GTI-S2045", "GTI-S2081", "GTI-S2085", "GTI-S2127"})
 GTI_ICE = "GTI-B0001"
 # With `--enforce`: the new checker decides, and these are its and the frontend's borrow errors.
-ENFORCING = "GTI_NATIVE_BORROW_CHECK=1"
 ENFORCED_BORROW = frozenset({"GTI-S2017", "GTI-S2045", "GTI-S2085", "GTI-S2127", "GTI-S2141"})
 GTI_NO_PROOF = "GTI-S2145"
 # Borrow codes for a type that GTI lets hold no borrow, whatever its lifetime is. Such an error does
@@ -742,7 +741,7 @@ class Tools:
 
     @property
     def enforcing(self) -> list[str]:
-        return ["/usr/bin/env", "-u", "GTI_REGION_CHECK", ENFORCING,
+        return ["/usr/bin/env", "-u", "GTI_REGION_CHECK",
                 *([f"GTI_STDLIB_PATH={self.new_library}"] if self.new_library else [])]
 
 
@@ -1866,15 +1865,14 @@ def run(args: argparse.Namespace) -> int:
     # for an entry that says so and ends by itself.
     approved = set()
     if getattr(args, "decisions", None):
-        from debug.borrow_gate import load_decisions, decision_matches
-        decisions = load_decisions(Path(args.decisions))
+        decisions = borrow_replay.load_decisions(Path(args.decisions))
         for result in results:
             decision = decisions.get(result.key)
             if not decision:
                 continue
             program = render(parse_key(result.key))
             actual = asdict(result) | {"elsewhere": result.rejected_elsewhere, "accepted_wrong": result.accepted_wrong}
-            if decision_matches(actual, decision, program.gti, program.rust):
+            if borrow_replay.decision_matches(actual, decision, program.gti, program.rust):
                 approved.add(result.key)
             else:
                 kinds.append(f"reviewed decision does not match completed comparison: {result.key}")

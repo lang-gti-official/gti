@@ -1,0 +1,13 @@
+// The closure inside still borrows the number that changes.
+//! go: an assignment
+int go<Ts...>(Ts... xs) {
+  mut int base = 1;
+  auto f = [&base](Ts... ys) -> int { return base; };
+  auto g = [f](Ts... ys) -> int { return f(ys...); };
+  base = 2;
+  return g(xs...);
+}
+int main() {
+  int a = 1;
+  return go<int&, int>(a, 2);
+}

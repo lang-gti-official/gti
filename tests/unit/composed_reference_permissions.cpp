@@ -1,12 +1,11 @@
 // Composed reference results preserve every owner and the declared permission.
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
 
 GTI_UNIT_TEST(composed_reference_permissions) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
   using namespace lang;
   const auto frontend = Frontend().analyze("composed.gti", R"(
 int&<a> choose<lifetime a>(mut int&<a> one, mut int&<a> two, bool first) {
@@ -36,7 +35,9 @@ int main() { mut int one = 1; mut int two = 2; return choose(one, two, true); }
         changed = true;
       }
     }
-    if (!changed || gti_test::verifyMir(forged).valid())
+    // Only the identical code shows that this is harmless: nothing reads these
+    // records any more.
+    if (!changed || !gti_test::refusedOrWithoutEffect(frontend, forged))
       return 1;
   }
   return 0;

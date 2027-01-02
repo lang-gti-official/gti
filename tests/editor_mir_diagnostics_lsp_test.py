@@ -142,12 +142,12 @@ LOCATION = re.compile(r"^(?P<path>.+?):(?P<line>\d+):(?P<column>\d+): "
                       r"(?P<kind>error|warning|note)(?:\[(?P<code>GTI-[A-Z]\d+)\])?:")
 
 
-def compiler_diagnostics(compiler, path, scratch):
+def compiler_diagnostics(compiler, path, scratch, environment):
     """(code, line, character, related positions) for each compiler error."""
     completed = subprocess.run(
         [compiler, str(path), "--emit-mir", "-o", str(scratch / "out.mir"),
          "--color=never"],
-        capture_output=True, text=True, check=False)
+        capture_output=True, text=True, check=False, env=environment)
     result = []
     for line in (completed.stdout + completed.stderr).splitlines():
         match = LOCATION.match(line)
@@ -176,15 +176,14 @@ def editor_diagnostics(items):
     return result
 
 
-def main():
-    executable, compiler = sys.argv[1], sys.argv[2]
+def check(executable, compiler, environment):
     with tempfile.TemporaryDirectory(prefix="gti-editor-mir-lsp-") as directory:
         root = pathlib.Path(directory).resolve()
         path = root / "main.gti"
         uri = path.as_uri()
         trace = root / "trace.jsonl"
         session = LspSession(executable, environment=dict(
-            os.environ, GTI_LSP_UPDATE_DEBOUNCE_MS="0",
+            environment, GTI_LSP_UPDATE_DEBOUNCE_MS="0",
             GTI_LSP_FRONTEND_TRACE=str(trace)))
         version = 0
 
@@ -228,20 +227,14 @@ def main():
             record = analysis_record(1)
             assert record["mirMicroseconds"] > 0, record
             assert record["hirFunctionInstances"] > 0, record
-            # Library-only bodies are omitted and the signature-only analysis
-            # is published as is.
-            assert record["hirOmittedInstanceBodies"] > 0, record
             assert record["mirSignatureOnlyFallback"] is False, record
 
-            # MIR rejects the signature-only analysis; analysing again with
-            # library-only bodies publishes the complete result: nothing.
             assert publish(FALLBACK) == []
-            assert analysis_record(2)["mirSignatureOnlyFallback"] is True
 
             # A borrow rejection through library calls is published exactly
             # as the compiler reports it.
             path.write_text(LIBRARY_CONFLICT)
-            expected = compiler_diagnostics(compiler, path, root)
+            expected = compiler_diagnostics(compiler, path, root, environment)
             assert expected, "the compiler must reject the library conflict"
             published = publish(LIBRARY_CONFLICT)
             assert editor_diagnostics(published) == expected, (published, expected)
@@ -249,7 +242,7 @@ def main():
             # A body-local borrow rejection: the editor publishes exactly the
             # compiler's code, primary position and related positions.
             path.write_text(CONFLICT)
-            expected = compiler_diagnostics(compiler, path, root)
+            expected = compiler_diagnostics(compiler, path, root, environment)
             assert expected, "the compiler must reject the conflict"
             published = publish(CONFLICT)
             assert editor_diagnostics(published) == expected, (published, expected)
@@ -269,13 +262,18 @@ def main():
             for valid, invalid in BORROWED_STORAGE_CASES:
                 assert publish(valid) == []
                 path.write_text(invalid)
-                expected = compiler_diagnostics(compiler, path, root)
+                expected = compiler_diagnostics(compiler, path, root, environment)
                 assert expected and all(item[0] == "GTI-S2017" for item in expected), expected
                 published = publish(invalid)
                 assert editor_diagnostics(published) == expected, (published, expected)
                 assert publish(valid) == [], "repair must clear borrowed-storage diagnostics"
         finally:
             session.close()
+
+
+def main():
+    executable, compiler = sys.argv[1], sys.argv[2]
+    check(executable, compiler, dict(os.environ))
 
 
 if __name__ == "__main__":

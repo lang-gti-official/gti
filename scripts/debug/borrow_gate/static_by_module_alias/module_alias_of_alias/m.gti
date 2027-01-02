@@ -1,3 +1,0 @@
-export module m;
-import "k.gti";
-export using S = S0;

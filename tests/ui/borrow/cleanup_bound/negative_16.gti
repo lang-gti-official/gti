@@ -19,5 +19,5 @@ public:
   Box(T item) : item(std::move(item)) {}
 };
 
-Guard bad() { Resource owner{}; return Guard(owner); }  //~ ERROR GTI-S2127
+Guard bad() { Resource owner{}; return Guard(owner); }  //~ ERROR GTI-S2017
 int main() { auto guard = bad(); return 0; }

@@ -32,8 +32,6 @@ struct Validated {
 } // namespace
 
 GTI_UNIT_TEST(native_region_proof) {
-  gti_unit::useEarlierBorrowCheck("both checks, chosen by its own options");
-
   using namespace lang;
   int failures = 0;
   const auto require = [&](bool value, const char *why) {
@@ -48,7 +46,6 @@ GTI_UNIT_TEST(native_region_proof) {
       "int grouped() { return (((0))); } "
       "int main() { int x=1; return pick(x)-1+grouped(); }";
   FrontendOptions options;
-  options.borrowCheck.require = true;
   options.retainNativeProof = true;
   options.retainApplicationBodies = true;
   auto frontend = Frontend(options).analyze("native.gti", source);
@@ -208,16 +205,6 @@ GTI_UNIT_TEST(native_region_proof) {
   else
     unsetenv("GTI_COMPILER_VALIDATION");
 
-  options.retainNativeProof = false;
-  auto diagnostic = Frontend(options).analyze("native.gti", source);
-  require(diagnostic.canGenerateCode() && !diagnostic.nativeRegionProof(),
-          "diagnostic-only checking published source authority");
-  options.retainNativeProof = true;
-  options.borrowCheck.require = false;
-  auto legacy = Frontend(options).analyze("native.gti", source);
-  require(legacy.canGenerateCode() && !legacy.nativeRegionProof(),
-          "retention alone minted a proof without required native checking");
-  options.borrowCheck.require = true;
   auto unsafe = Frontend(options).analyze(
       "unsafe.gti",
       "int& bad() { int x=1; return x; } int main(){ return bad(); }");
@@ -232,7 +219,7 @@ GTI_UNIT_TEST(native_region_proof) {
       options.inspectSemantics = [&](SemanticVisitor &,
                                      const FrontendResult &) { called = true; };
     auto observed = Frontend(options).analyze("native.gti", source);
-    require(observed.canGenerateCode() && called &&
+    require(observed.mirValid && !observed.canGenerateCode() && called &&
                 !observed.nativeRegionProof(),
             "observer transaction minted proof or skipped requested callback");
     options.inspectMir = {};
@@ -242,7 +229,6 @@ GTI_UNIT_TEST(native_region_proof) {
   // nothing can be built from it. One that is also compiled is refused.
   for (bool observerOnly : {true, false}) {
     FrontendOptions inspecting = options;
-    inspecting.borrowCheck.enforce = true;
     inspecting.inspectionOnly = observerOnly;
     bool called = false;
     inspecting.inspectMir = [&](RegionSchemeProvider &, const HirProgram &,
@@ -269,11 +255,6 @@ GTI_UNIT_TEST(native_region_proof) {
                            .parent_path()
                            .parent_path() /
                        "stdlib";
-  auto supportedByLegacy =
-      Frontend().analyze("unjudged.gti", unsupportedSource,
-                         {library / "prelude.gti"}, {}, {library});
-  require(supportedByLegacy.canGenerateCode(),
-          "native-only refusal control does not pass legacy checking");
   auto unsupported =
       Frontend(options).analyze("unjudged.gti", unsupportedSource,
                                 {library / "prelude.gti"}, {}, {library});
@@ -309,8 +290,8 @@ GTI_UNIT_TEST(native_region_proof) {
 }
 
 // Which locals a debugger can read is asked of the program that the proof
-// covers. The same question without the proof stays refused.
-GTI_UNIT_TEST(native_debug_availability_needs_the_proof) {
+// covers.
+GTI_UNIT_TEST(native_debug_availability_from_the_proof) {
   using namespace lang;
   int failures = 0;
   const auto require = [&](bool value, const char *why) {
@@ -320,7 +301,6 @@ GTI_UNIT_TEST(native_debug_availability_needs_the_proof) {
     }
   };
   FrontendOptions options;
-  options.borrowCheck.enforce = true;
   options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   auto frontend = Frontend(options).analyze(
       "native_debug.gti", "int main() { int x = 1; int y = x; return y - 1; }");
@@ -349,12 +329,85 @@ GTI_UNIT_TEST(native_debug_availability_needs_the_proof) {
     require(
         proof->queryDebugAvailability(mir, address, {}).verification.valid(),
         "the proof does not answer an empty question");
-    require(
-        !queryMirDebugAvailability(mir, address, requests).verification.valid(),
-        "the question was answered without the proof");
-    require(!queryMirDebugAvailability(mir, address, {}).verification.valid(),
-            "an empty question was answered without the proof");
   }
   require(asked != 0, "no body has a local to ask about");
   return failures;
+}
+
+// The loans that lowering notes for the earlier walk may not fit together where
+// the types accept a body. A debugger still reads its locals, except the ones
+// that are lent at the time.
+GTI_UNIT_TEST(native_debug_availability_without_fitting_loans) {
+  using namespace lang;
+  FrontendOptions options;
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  auto frontend = Frontend(options).analyze("native_debug_loans.gti", R"(
+enum class Slot { none, held(int& value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::held(auto& value): return value;
+  }
+}
+void add(mut int& n) { n = n + 1; }
+int main() {
+  int number = 7;
+  mut int lent = 3;
+  mut int& alias = lent;
+  add(alias);
+  Slot slot = Slot::held(number);
+  auto call = [&slot]() -> int { return read(slot); };
+  return call() + lent - 11;
+}
+)");
+  for (const auto &d : frontend.diagnostics)
+    std::cerr << d.code << ": " << d.message << '\n';
+  const auto proof = frontend.nativeRegionProof();
+  if (!proof) {
+    std::cerr << "the program has no proof\n";
+    return 1;
+  }
+  const MirProgram &mir = proof->sourceMir();
+  std::size_t readable = 0;
+  std::size_t unavailable = 0;
+  std::size_t shared = 0;
+  for (const auto &function : mir.functionInstances()) {
+    const MirBodyAddress address{MirBodyKind::Function, function.id};
+    const auto *body = findMirBody(mir, address);
+    if (!body || !body->sourceDebug.tables)
+      continue;
+    for (const auto &local : body->sourceDebug.tables->locals) {
+      const auto &name = local.declaration.name;
+      if (name != "lent" && name != "number")
+        continue;
+      std::vector<MirDebugAvailabilityRequest> requests;
+      for (const auto &block : body->blocks)
+        for (const auto &instruction : block.instructions)
+          if (!instruction.tombstone)
+            requests.push_back(
+                {local.declaration.id, {block.id, instruction.id, true}});
+      const auto answer = proof->queryDebugAvailability(mir, address, requests);
+      if (!answer.verification.valid()) {
+        std::cerr << "the proof does not answer for '" << name << "'\n";
+        return 1;
+      }
+      bool started = false;
+      for (const auto &fact : answer.requested) {
+        const bool reads =
+            fact.readability == MirDebugReadability::DefinitelyReadable;
+        started = started || reads;
+        if (name == "number")
+          shared += reads;
+        else if (reads)
+          ++readable;
+        else if (started && fact.reason == MirDebugAvailabilityReason::Inactive)
+          ++unavailable;
+      }
+    }
+  }
+  if (readable != 0 && unavailable != 0 && shared != 0)
+    return 0;
+  std::cerr << "readable " << readable << ", unavailable " << unavailable
+            << ", shared " << shared << '\n';
+  return 1;
 }

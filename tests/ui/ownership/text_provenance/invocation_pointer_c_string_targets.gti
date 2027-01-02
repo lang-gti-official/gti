@@ -1,0 +1,17 @@
+// An invocation pointer's `c_string` result keeps the argument's owner borrowed unless it is written `static`.
+//@ check-fail
+import std.functional;
+import std.string;
+c_string plain(c_string s) { return nullptr; }
+c_string<static> lasting(c_string s) { return nullptr; }
+int main() {
+  std::function_ptr<c_string(c_string)> first{plain};
+  std::function_ptr<c_string<static>(c_string)> second{lasting};
+  mut std::string one{"one"};
+  mut std::string two{"two"};
+  c_string borrowed = first(one.c_string());
+  c_string kept = second(two.c_string());
+  two.append("!");
+  one.append("!");  //~ ERROR GTI-S2017
+  return borrowed == nullptr && kept == nullptr ? 0 : 1;
+}

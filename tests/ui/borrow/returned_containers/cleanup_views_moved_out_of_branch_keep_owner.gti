@@ -24,10 +24,10 @@ int wiped(int count) {
   mut Owner owner{};
   if (count > 0) {
     mut std::vector<Guard> inner{};
-    inner.push_back(Guard(owner.items[0u64]));  //~ ERROR GTI-S2017
+    inner.push_back(Guard(owner.items[0u64]));
     outer.push_back(std::move(inner));
   }
-  owner.wipe();
+  owner.wipe();  //~ ERROR GTI-S2017
   return int(outer.size());
 }
 

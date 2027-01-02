@@ -7,12 +7,11 @@ namespace lang::mir_detail {
 // What a loan notes of its source and its producer has to agree with the
 // instructions and the signature of its body.
 //
-// The native judgment follows instructions and does not read these notes, but
+// The lifetime check follows instructions and does not read these notes, but
 // code generation takes addresses from them: which parameter a loan of the
 // caller stands for, which place a borrow of a carrier selects, and which
 // instruction fills a loan's slot. A wrong note would generate code for another
-// program than the judged one. The earlier checker finds it on its way through
-// the loan flow; this check needs no flow.
+// program than the judged one.
 [[nodiscard]] MirVerificationResult
 verifyMirLoanRecords(const MirProgram &program, const MirBody &body,
                      std::size_t owner);

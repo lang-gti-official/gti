@@ -1,0 +1,3 @@
+// A method reads inherited fields that the optimizer put into registers, and the debugger is told which part of the object each one is.
+$ gti main.gti -g -O1 --progress=never -o debug
+$ ./debug

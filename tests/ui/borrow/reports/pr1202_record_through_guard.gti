@@ -21,8 +21,8 @@ public:
 Record<a> f<lifetime a>(mut std::vector<int>&<a> s) {
   Guard<a> v = Guard<a>(s);
   mut std::vector<View<a>> w{};
-  w.push_back(View<a>(v.owner[0u64]));
-  return Record<a>(std::move(w));  //~ ERROR GTI-S2017
+  w.push_back(View<a>(v.owner[0u64]));  //~ ERROR GTI-S2017
+  return Record<a>(std::move(w));
 }
 int main() {
   mut std::vector<int> x{};

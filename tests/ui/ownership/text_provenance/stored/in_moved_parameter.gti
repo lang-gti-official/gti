@@ -10,8 +10,8 @@ public:
 };
 std::vector<std::string_view> add(mut std::vector<std::string_view> out) {
   Note note{};
-  out.push_back(note.text()); //~ ERROR GTI-S2017
-  return out;
+  out.push_back(note.text());
+  return out;  //~ ERROR GTI-S2017
 }
 int main() {
   std::vector<std::string_view> out{};

@@ -30,6 +30,20 @@ namespace lang::regions {
 
 // In the slot of a callable's signature: each call chooses the lifetime (LC-9).
 inline constexpr Region boundRegion = ~Region{0};
+// Above it are the numbers for lifetimes in a type written in a body that
+// neither the text nor the body's signature says.
+inline constexpr Region unwrittenRegion = Region{1} << 30;
+
+// Above this one: a lifetime from outside in a part of a type parameter that
+// has no slots, such as the call of a closure. The body does not know which one
+// it is. It is not `static`, each has a number of its own in this body, and it
+// proves nothing. Where it would become a slot, as when a written signature is
+// taken apart into its types, `flatten` reports it.
+inline constexpr Region lostRegions = unwrittenRegion + unwrittenRegion / 2;
+inline constexpr Region lastLostRegion = lostRegions + unwrittenRegion / 4;
+[[nodiscard]] constexpr bool isLost(Region region) {
+  return region > lostRegions && region <= lastLostRegion;
+}
 
 // A slot in a callable's signature says what a call takes or gives. A value
 // whose slots are bound can be used where lifetimes from outside are named, if
@@ -42,8 +56,26 @@ enum class SlotKind : std::uint8_t {
   // A generic parameter mentioned only through signatures keeps its declared
   // variance when both values name outside lifetimes.
   CovariantCallable,
-  ContravariantCallable
+  ContravariantCallable,
+  // The same in the signature of a callable that another signature takes or
+  // gives. Who gets it can need it for any lifetime, so the slots that are
+  // bound have to be the same.
+  FixedCovariantCallable,
+  FixedContravariantCallable
 };
+[[nodiscard]] constexpr bool isFixed(SlotKind kind) {
+  return kind == SlotKind::FixedCallable ||
+         kind == SlotKind::FixedCovariantCallable ||
+         kind == SlotKind::FixedContravariantCallable;
+}
+[[nodiscard]] constexpr bool isCovariant(SlotKind kind) {
+  return kind == SlotKind::CovariantCallable ||
+         kind == SlotKind::FixedCovariantCallable;
+}
+[[nodiscard]] constexpr bool isContravariant(SlotKind kind) {
+  return kind == SlotKind::ContravariantCallable ||
+         kind == SlotKind::FixedContravariantCallable;
+}
 
 // A concrete type and the region in each of its slots.
 struct Typed {
@@ -78,6 +110,8 @@ struct TypeLayout {
   // For a slot that is only fixed because its class is not known to let a
   // signature change: that class, as a number in `TypeTable::carriers`.
   std::vector<std::size_t> carriers;
+  // What such a slot is if that class lets the signature change after all.
+  std::vector<SlotKind> whole;
   // Where each argument's slots start; for a closure, each capture's own.
   std::vector<std::size_t> offsets;
 };
@@ -292,8 +326,10 @@ public:
                  }) &&
            kinds;
   }
-  // Two slots in callables' signatures. Lifetimes from outside have to be the
-  // same. False if the callable is needed for any lifetime and has one.
+  // Two slots in callables' signatures. What a call takes can be for a shorter
+  // lifetime than the place names, and what it gives for a longer one. Where
+  // that is not known, lifetimes from outside have to be the same. False if the
+  // callable is needed for any lifetime and has one.
   template <class Relate>
   [[nodiscard]] static bool joinCallables(Region from, Region to, SlotKind kind,
                                           const Relate &relate) {
@@ -302,10 +338,10 @@ public:
     if (to == boundRegion)
       return false;
     if (from == boundRegion)
-      return kind != SlotKind::FixedCallable;
-    if (kind != SlotKind::ContravariantCallable)
+      return !isFixed(kind);
+    if (!isContravariant(kind))
       relate(from, to);
-    if (kind != SlotKind::CovariantCallable)
+    if (!isCovariant(kind))
       relate(to, from);
     return true;
   }
@@ -321,7 +357,7 @@ public:
       if (outer.kinds[i] != SlotKind::Value) {
         callable(from.regions[i], to.regions[i],
                  outer.carriers[i] != 0 && !fixes(outer.carriers[i])
-                     ? SlotKind::Callable
+                     ? outer.whole[i]
                      : outer.kinds[i]);
         continue;
       }
@@ -397,6 +433,17 @@ public:
   // With slot numbers, counted from 1, for regions.
   [[nodiscard]] const std::vector<NamedObject> &
   namedObjects(const SemanticType &type);
+  // What the destructors of the objects that a value of this type is or owns
+  // take for granted about their lifetimes: the first outlives the second. Slot
+  // numbers, counted from 1. Whoever ends such a value shows this, and a
+  // destructor may count on nothing else, so the two cannot differ. What is
+  // only behind a reference or a pointer that no destructor owns is not the
+  // value's to end: whoever ends that has it as a value of its own or replaces
+  // it through the reference, and shows it there.
+  [[nodiscard]] const std::vector<std::pair<Region, Region>> &
+  ownedBounds(const SemanticType &type) {
+    return ownedObjects(type).bounds;
+  }
   // Judge this one of them, or no one, as if its object had the lifetimes
   // that it was made with.
   void setAsCreated(std::optional<BodyKey> body) {
@@ -407,6 +454,9 @@ public:
   ownerOf(const BodyKey &method) const;
   // Whether a call through a base can run this body.
   [[nodiscard]] bool dispatches(MirBodyKind kind, std::size_t instance) const;
+  // How many callables were found to fix no lifetime because no class of the
+  // program that derives from an interface does. One more class can.
+  [[nodiscard]] std::size_t answeredByDerived() const { return belowAnswers; }
 
   // That of a closure's call, with the closure as its receiver.
   [[nodiscard]] const SignatureShape *
@@ -506,8 +556,11 @@ private:
   // only when requested and only for carriers with something to report.
   struct Lookup {
     bool incomplete = false;
+    // Classes that derive from another were looked for.
+    bool below = false;
     RegionClassQueries::Instances queries;
   };
+  std::size_t belowAnswers = 0;
   std::map<std::size_t, Lookup> lookups;
   std::optional<BodyKey> consumer;
   std::map<BodyKey, std::set<std::size_t>> consulted;
@@ -519,14 +572,28 @@ private:
   ByType<std::vector<NamedObject>> named;
   ByType<std::set<std::string>> namedFailures;
   std::optional<std::set<HirClassInstanceId>> demanding;
+  // Whether a body of the class can run that no call names.
+  [[nodiscard]] bool demands(HirClassInstanceId id);
   struct NamedSearch {
     std::vector<NamedObject> found;
     ByType<std::set<std::vector<Region>>> seen;
+    ByType<std::set<std::vector<Region>>> seenDestroyed;
     std::size_t objects = 0;
     // The declarations of the classes around the part that is looked at.
     std::map<std::size_t, std::size_t> around;
   };
   void findNamed(const Typed &value, NamedSearch &search);
+  struct OwnedObjects {
+    std::vector<std::pair<Region, Region>> bounds;
+    std::set<HirClassInstanceId> classes;
+  };
+  const OwnedObjects &ownedObjects(const SemanticType &type);
+  // That every destructor the cleanup runs is one that `ownedBounds` counted.
+  void checkOwned(const MirDropType &dropped);
+  ByType<OwnedObjects> owned;
+  ByType<std::set<std::string>> ownedFailures;
+  // `destroyed` is whether a destructor can end what a pointer leads to.
+  void findOwned(const Typed &value, NamedSearch &search, bool destroyed);
   ByType<std::vector<bool>> observations;
   ByType<std::vector<std::vector<Projection>>> writers;
   std::map<std::pair<std::vector<HirDestructorInstanceId>, bool>, bool>
@@ -601,7 +668,7 @@ private:
   // The regions of `type` in slot order. `numbered` keeps those that a
   // signature binds.
   void flatten(const RegionType &type, std::vector<Region> &regions,
-               bool numbered = false) const;
+               bool numbered = false);
   [[nodiscard]] std::optional<Typed>
   concrete(const RegionType &type, const SemanticType &actual,
            const std::unordered_set<Region> &fresh);

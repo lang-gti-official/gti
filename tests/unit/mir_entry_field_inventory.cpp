@@ -1,5 +1,6 @@
 // Shared projections retain the exact field and its complete parameter group.
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
 #include "gti/mir_verifier.h"
@@ -9,9 +10,6 @@
 #include <iostream>
 
 GTI_UNIT_TEST(mir_entry_field_inventory) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   using namespace lang;
   const auto library = std::filesystem::path(__FILE__)
                            .parent_path()
@@ -48,7 +46,8 @@ int read<lifetime a>(Pair<a>& pair) { View<_> view{pair.value}; return view.valu
 int main() { mut int n=7; Pair<_> pair{n}; return read(pair)-7; }
 )gti"}) {
     const auto result = analyze(source);
-    require(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
+    require(result.canGenerateCode() &&
+                lang::verifyMirProgram(result.mir).valid(),
             "shared parameter projection did not verify");
     if (!result.canGenerateCode())
       continue;
@@ -91,7 +90,11 @@ int main() { mut int n=7; Pair<_> pair{n}; return read(pair)-7; }
               *const_cast<MirLoan *>(modified->findLoan(candidate.id));
           auto &stored = *const_cast<MirLoan *>(modified->findLoan(group->id));
           change(child, stored);
-          require(!gti_test::verifyMir(copy).valid(), message);
+          // For all but the structural changes, only the identical code shows
+          // that they are harmless: nothing reads the fields noted in a stored
+          // loan.
+          require(gti_test::refusedOrWithoutEffect(result, copy, message),
+                  message);
         };
         reject([](auto &child, auto &) { child.access = AccessMode::Mutable; },
                "mutable result through shared entry");

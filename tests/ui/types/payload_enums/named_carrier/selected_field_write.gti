@@ -1,4 +1,6 @@
 // A reference taken from the payload keeps the owner it came from borrowed.
+// The lifetime check cannot prove `pick` either: MIR does not say which field its
+// result refers to (#1640).
 import std.utility;
 struct Pair<lifetime a, lifetime b> {
   int&<a> first;
@@ -13,7 +15,7 @@ Choice<a, b> wrap<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
   auto view = make(x, y);
   return Choice<a, b>::some(std::move(view));
 }
-int&<b> pick<lifetime a, lifetime b>(Choice<a, b> choice, int&<b> other) {
+int&<b> pick<lifetime a, lifetime b>(Choice<a, b> choice, int&<b> other) {  //~ ERROR GTI-S2145
   switch (choice) {
     case Choice::none: return other;
     case Choice::some(auto& pair): return pair.second;

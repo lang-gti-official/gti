@@ -1,0 +1,14 @@
+// A callable that owns what it calls does not say what it does with the lifetime.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.string_view;
+import std.utility;
+void run<lifetime a>(mut std::function<void(std::string_view<a>)> m, std::string_view<a> text) {
+  mut std::function<void(std::string_view<static>)> h = std::move(m);
+  h("t");
+}
+int main() {
+  run(std::function<void(std::string_view)>([](std::string_view x) -> void {}), "t");
+  return 0;
+}

@@ -1,5 +1,6 @@
-// Borrowed storage: growable records adapter span copy keeps storage borrow.
-//@ check-fail
+// Borrowed storage: an object copied out of a vector through a span borrows
+// what the object refers to and not the vector, so the vector may grow.
+//@ run-pass
 import std.string;
 import std.utility;
 import std.vector;
@@ -17,6 +18,6 @@ int main() {
   values.reserve(32);
   auto adapter = values.as_span();
   auto selected = adapter[0];
-  values.reserve(64);  //~ ERROR GTI-S2017 Mutable method cannot use move-only storage while a reference borrowed from it may still be live.
+  values.reserve(64);
   return selected.read() == 11 ? 0 : 1;
 }

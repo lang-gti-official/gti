@@ -19,7 +19,7 @@ public:
 
 std::unique_ptr<Shape> make() {
   std::string text = std::string("abcdefghijklmnopqrstuvwxyz0123456789-long-enough-to-heap");
-  return std::upcast_unique<Shape, Label>(std::make_unique<Label>(Pay::Text(text.view())));  //~ ERROR GTI-S2017
+  return std::upcast_unique<Shape, Label>(std::make_unique<Label>(Pay::Text(text.view())));  //~ ERROR GTI-S2045
 }
 
 int main() {

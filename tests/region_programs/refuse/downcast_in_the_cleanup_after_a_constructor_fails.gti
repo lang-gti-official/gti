@@ -1,0 +1,38 @@
+// The constructor fails, and the cleanup fetches the closure by its type.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.io;
+import std.memory;
+import std.meta;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+mut std::string_view<static> slot = "first";
+mut std::string_view<static>* where = nullptr;
+void keep(std::string_view<static> text) { unsafe { if (where != nullptr) { *where = text; } } }
+void look(std::string_view text) {}
+class Base { mut int* tag = nullptr; public: Base() {} virtual int id() { return 0; } };
+class Held<F> : public Base { public: F f; Held(F f) : Base(), f(std::move(f)) {} int id() override { return 1; } void call(std::string_view text) { this.f(text); } };
+using Ptr<lifetime a> = std::function_ptr<void(std::string_view<a>)>;
+class Print { mut int n = 0; public: Print() {} ~Print() { std::println(slot); } };
+int zero(uint64_t n) { mut std::vector<int> none{}; return none[n]; }
+void store<F>(mut std::shared_ptr<Base>& s, F f) { s = std::upcast_shared<Base, Held<F>>(std::make_shared<Held<F>>(std::move(f))); }
+void fetch<F, lifetime a>(std::shared_ptr<Base>& s, std::string_view<a> text, F w) { auto hit = s.downcast<Held<F>>(); if (hit) { hit->f(text); } }
+class K<F, lifetime a> : public Base { public: F f; mut int n; K(mut std::shared_ptr<Base>* s, std::string_view<a> text, F f) : Base(), f(std::move(f)), n(1) {  this.n = zero(3); } int id() override { return 2; } };
+class Guard<F, lifetime a> { mut std::shared_ptr<Base>* s = nullptr; std::string_view<a> text; F w; public: Guard(mut std::shared_ptr<Base>* s, std::string_view<a> text, F w) : s(s), text(text), w(std::move(w)) {} ~Guard() { unsafe { if (this.s != nullptr) { auto hit = (*this.s).downcast<Held<F>>(); if (hit) { hit->f(this.text); } } } } };
+void run<F, lifetime a>(mut std::shared_ptr<Base>* s, std::string_view<a> text, F f, bool first) { if (first) { unsafe { if (s != nullptr) { store(*s, f); } } return; } Guard<F, a> g{s, text, f}; auto k = std::make_unique<K<F, a>>(s, text, f); }
+void go<lifetime a>(mut std::shared_ptr<Base>* s, Ptr<a> g, std::string_view<a> text, bool first) {
+  auto c = [g](std::string_view x) -> void { g(x); };
+  run(s, text, std::move(c), first);
+}
+int main() {
+  unsafe { where = &slot; }
+  Print last{};
+  mut std::shared_ptr<Base> s{};
+  Ptr<static> only{keep}; go(&s, only, "t", true);
+  { std::string local{"a text that is long enough to live on the heap"}; Ptr<_> any{look}; go(&s, any, local.view(), false); }
+  return 0;
+}

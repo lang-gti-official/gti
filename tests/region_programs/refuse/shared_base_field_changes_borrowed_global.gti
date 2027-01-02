@@ -1,0 +1,21 @@
+// Not the derived class but a field of it changes the global as the last owner of
+// its base goes.
+//! accesses persistent storage through an overlapping path
+//! native
+import std.io;
+import std.memory;
+import std.optional;
+import std.string;
+import std.string_view;
+import std.utility;
+mut std::string shown{"the first text that is long enough for the heap"};
+class Base { mut int* tag = nullptr; public: Base() {} virtual int id() { return 0; } };
+class Loud { public: int n = 0; Loud() {} ~Loud() { shown = std::string("REPLACED BY A DESTRUCTOR, LONG ENOUGH FOR IT"); } };
+class Inner : public Base { Loud l{}; public: Inner() : Base() {} int id() override { return 2; } };
+int main() {
+  mut std::optional<std::shared_ptr<Base>> p{std::upcast_shared<Base, Inner>(std::make_shared<Inner>())};
+  std::string_view t = shown.view();
+  p.reset();
+  std::println(t);
+  return 0;
+}

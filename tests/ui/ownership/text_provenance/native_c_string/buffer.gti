@@ -1,4 +1,6 @@
-// A raw byte buffer could itself supply the text.
+// A raw byte buffer could itself supply the text; the unsafe call vouches for
+// that. The text's owner is still alive here.
+//@ check-pass
 import std.string;
 extern "C" { c_string relay(c_string input, uint8_t* bytes); }
 
@@ -7,6 +9,6 @@ int main() {
   mut uint8_t byte = 0;
   unsafe {
     auto result = relay(owner.c_string(), &byte);
-    return result == nullptr ? 1 : 0;  //~ ERROR GTI-S2017
+    return result == nullptr ? 1 : 0;
   }
 }

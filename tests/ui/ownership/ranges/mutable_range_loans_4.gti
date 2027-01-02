@@ -1,4 +1,5 @@
-// Mutable range loans: vector reserve, push, clear, and owner moves should be rejected while a mutable range or element loan is active.
+// Mutable range loans: vector reserve, push and clear are rejected while a
+// mutable range or element loan is active. A move that leaves the loop is not.
 import std.vector;
 
 int reserve_during_iteration() {
@@ -28,9 +29,8 @@ int move_owner_during_iteration() {
   mut std::vector<int32_t> values = std::vector<int32_t>();
   values.push_back(1);
   for (mut int32_t& value : values) {
-    // Leaving the loop keeps the moved owner from a loop backedge, whose
-    // availability error would otherwise reject the program first.
-    std::vector<int32_t> moved = std::move(values);  //~ ERROR GTI-S2017
+    // Nothing uses the range or the element after this.
+    std::vector<int32_t> moved = std::move(values);
     break;
   }
   return 0;

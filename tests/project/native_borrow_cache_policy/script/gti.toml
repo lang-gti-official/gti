@@ -1,9 +1,0 @@
-manifest-version = 1
-[package]
-name = "native-script-policy"
-version = "0.1.0"
-[package.build-script]
-source = "build.gti"
-[targets.app]
-kind = "executable"
-root = "main.gti"

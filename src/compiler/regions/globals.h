@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -100,8 +101,9 @@ public:
   // `staged` says that the program is one of a constant. A record of a function
   // or constructor whose body it does not have then says that a call of it
   // never returns.
+  // `part` says that files of the program are not lowered.
   ClosedCalls(const HirProgram &hir, const MirProgram &program,
-              bool staged = false);
+              bool staged = false, bool part = false);
   [[nodiscard]] bool stopsAt(const MirFunctionInstance &callee) const;
   [[nodiscard]] bool stopsAt(const MirConstructorInstance &callee) const;
   // False if another compilation can add an override, take the address of a
@@ -166,6 +168,9 @@ struct GlobalInvocation {
   MirInstructionId instruction = 0;
   RegionGlobalEffects direct{.known = true};
   std::vector<CalleeKey> invokes;
+  // A call of a C function that only counts as running callbacks because no
+  // `unsafe` around it says that it runs none.
+  bool callsBackUnlessVouched = false;
 };
 // Actual invocation points and their sealed ambient effects. A missing boundary
 // is an explicit unknown event; pure formation contributes no invocation.
@@ -185,6 +190,49 @@ bodyGlobalCallEffects(const MirBody &, const HirProgram &, const MirProgram &,
 programGlobalEffects(const HirProgram &, const MirProgram &,
                      const GlobalEffectsTable &local,
                      const ClosedCalls * = nullptr);
+// For each body whose row is unknown, the nearest one that its calls lead to
+// whose own effects are. That can be the body itself. Only for messages.
+[[nodiscard]] std::map<CalleeKey, CalleeKey>
+unknownEffectSources(const HirProgram &, const MirProgram &,
+                     const GlobalEffectsTable &local,
+                     const ClosedCalls * = nullptr);
+
+// Which C calls let an operation reach a global, if nothing else does. Only
+// for messages: it reads the same invocations as the judgment.
+class CallbackSearch {
+public:
+  CallbackSearch(const HirProgram &hir, const MirProgram &program,
+                 const GlobalEffectsTable &local, const ClosedCalls &calls);
+  ~CallbackSearch();
+  CallbackSearch(const CallbackSearch &) = delete;
+  CallbackSearch &operator=(const CallbackSearch &) = delete;
+
+  struct Call {
+    CalleeKey caller;
+    MirInstructionId instruction = 0;
+    // Nothing if the program doesn't show what C was given.
+    std::optional<CalleeKey> callback;
+  };
+  // `reads` says that a read of the global conflicts as well. At most `limit`.
+  [[nodiscard]] std::vector<Call> find(const CalleeKey &body,
+                                       MirInstructionId operation,
+                                       std::string_view global, bool reads,
+                                       std::size_t limit);
+
+private:
+  const std::vector<GlobalInvocation> &invocations(const CalleeKey &body);
+  bool touches(const RegionGlobalEffects &effects, std::string_view global,
+               bool reads) const;
+  bool reaches(const CalleeKey &body, std::string_view global, bool reads);
+
+  const HirProgram &hir;
+  const MirProgram &program;
+  const GlobalEffectsTable &local;
+  const ClosedCalls &calls;
+  std::unique_ptr<mir_detail::MirInvocationQueries> queries;
+  std::map<CalleeKey, std::vector<GlobalInvocation>> known;
+};
+
 // The bodies whose row leaves out an effect of their own or of a body that
 // they call. Reads each call once and never repeats, unlike the search above.
 [[nodiscard]] std::vector<CalleeKey> unsettledGlobalEffects(

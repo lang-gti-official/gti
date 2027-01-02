@@ -13,7 +13,7 @@
 //@[run2] exit-code: 70
 //@[run2] stdout: 10
 //@[run2] stdout: 900
-//@[run2] stderr-contains: object_construction_reference.gti:66: runtime error[GTI-R0002]: division_by_zero in integer_division
+//@[run2] stderr-contains: object_construction_reference.gti:69: runtime error[GTI-R0002]: division_by_zero in integer_division
 //@[run3] run-fail
 //@[run3] args: destructor failure
 //@[run3] exit-code: 70
@@ -21,13 +21,13 @@
 //@[run3] stdout: 20
 //@[run3] stdout: 10
 //@[run3] stdout: 900
-//@[run3] stderr-contains: object_construction_reference.gti:72: runtime error[GTI-R0002]: division_by_zero in integer_division
+//@[run3] stderr-contains: object_construction_reference.gti:75: runtime error[GTI-R0002]: division_by_zero in integer_division
 //@[run4] run-fail
 //@[run4] args: argument preparation failure
 //@[run4] exit-code: 70
 //@[run4] stdout: 10
 //@[run4] stdout: 900
-//@[run4] stderr-contains: object_construction_reference.gti:81: runtime error[GTI-R0002]: division_by_zero in integer_division
+//@[run4] stderr-contains: object_construction_reference.gti:84: runtime error[GTI-R0002]: division_by_zero in integer_division
 //@[run5] run-fail
 //@[run5] args: body failure cleanup success
 //@[run5] exit-code: 70
@@ -35,12 +35,12 @@
 //@[run5] stdout: 20
 //@[run5] stdout: 10
 //@[run5] stdout: 900
-//@[run5] stderr-contains: object_construction_reference.gti:85: runtime error[GTI-R0002]: division_by_zero in integer_division
+//@[run5] stderr-contains: object_construction_reference.gti:88: runtime error[GTI-R0002]: division_by_zero in integer_division
 //@[run6] run-fail
 //@[run6] args: body failure cleanup also fails
 //@[run6] exit-code: 70
 //@[run6] stdout: 7
-//@[run6] stderr-contains: object_construction_reference.gti:72: runtime error[GTI-R0014]: failure_during_cleanup; primary [GTI-R0002] at object_construction_reference.gti:85; secondary [GTI-R0002]
+//@[run6] stderr-contains: object_construction_reference.gti:75: runtime error[GTI-R0014]: failure_during_cleanup; primary [GTI-R0002] at object_construction_reference.gti:88; secondary [GTI-R0002]
 //@ slow
 // --- object_construction_reference.gti
 import std.resource;
@@ -70,6 +70,9 @@ public:
   }
 };
 
+unsafe void destroy_in<std::layout_queryable T>(void* address) {
+  unsafe { std::destroy_at(std::typed_address<T>(address)); }
+}
 class TestSlot<std::layout_queryable T> {
   TestRegion region;
   mut bool live = false;
@@ -87,7 +90,7 @@ public:
   void clear() mut {
     if (this.live) {
       this.live = false;
-      unsafe { std::destroy_at(std::typed_address<T>(this.region.address())); }
+      unsafe { destroy_in<T>(this.region.address()); }
     }
   }
   ~TestSlot() { this.clear(); }

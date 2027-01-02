@@ -15,8 +15,8 @@ public:
   mut View<a> item;
   Retargeted(mut View<a> first) : item(first) {
     int t = 3;
-    first = View<a>(t);
-    this.item = View<a>(first.value);  //~ ERROR GTI-S2045
+    first = View<a>(t);  //~ ERROR GTI-S2045
+    this.item = View<a>(first.value);
   }
 };
 
@@ -27,8 +27,8 @@ public:
   RetargetedCopy(View<a> first) : item(first) {
     mut View<a> copy = first;
     int t = 3;
-    copy = View<a>(t);
-    this.item = View<a>(copy.value);  //~ ERROR GTI-S2045
+    copy = View<a>(t);  //~ ERROR GTI-S2045
+    this.item = View<a>(copy.value);
   }
 };
 
@@ -40,9 +40,9 @@ public:
     int t = 3;
     mut View<a> copy = first;
     if (flag) {
-      copy = View<a>(t);
+      copy = View<a>(t);  //~ ERROR GTI-S2045
     }
-    this.item = copy;  //~ ERROR GTI-S2045
+    this.item = copy;
   }
 };
 
@@ -54,8 +54,8 @@ public:
     int t = 3;
     mut View<a> copy = first;
     View<a> moved = std::move(copy);
-    copy = View<a>(t);
-    this.item = copy;  //~ ERROR GTI-S2045
+    copy = View<a>(t);  //~ ERROR GTI-S2045
+    this.item = copy;
   }
 };
 

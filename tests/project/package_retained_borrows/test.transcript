@@ -1,6 +1,5 @@
 // A package's compiled functions tell their callers which borrows a result holds. The application accepts and rejects the same borrows as it would with the package's source.
 $ gti run --verbose
-stderr: checked package instances before body lowering
 $ cp expired.gti src/main.gti
 $ gti build
 ? 65

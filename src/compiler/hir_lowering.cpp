@@ -11,6 +11,7 @@
 #include "gti/support.h"
 #include "gti/work_census.h"
 #include "hir_mir_reuse.h"
+#include "semantic_spelling.h"
 
 #include <limits>
 #include <map>
@@ -827,28 +828,53 @@ private:
     RequestOrigin previousOrigin;
   };
 
+  // `owner` and `arguments` are the type arguments of the instance: those of
+  // its class, which `ownerName` names, and its own.
   [[nodiscard]] bool admitInstance(const Token &declaration,
                                    const std::optional<SourceSpan> &site,
-                                   bool generic) {
+                                   bool generic, std::string_view ownerName,
+                                   std::span<const SemanticType> owner,
+                                   std::span<const SemanticType> arguments) {
     if (discoveryLimitReached ||
         errorLimitReached(output.diagnostics, errorLimit)) {
       return false;
     }
-    if (discoveryDepth < maximumDiscoveryDepth &&
+    const bool depthLimit = discoveryDepth >= maximumDiscoveryDepth;
+    const bool sizeLimit =
+        !depthLimit &&
+        (std::ranges::any_of(owner, exceedsTypeSize<SemanticType>) ||
+         std::ranges::any_of(arguments, exceedsTypeSize<SemanticType>));
+    if (!depthLimit && !sizeLimit &&
         (!generic || discoveredGenericInstances < maximumDiscoveredInstances)) {
       return true;
     }
-    const bool depthLimit = discoveryDepth >= maximumDiscoveryDepth;
-    const std::string limit = std::to_string(
-        depthLimit ? maximumDiscoveryDepth : maximumDiscoveredInstances);
+    const std::string limit =
+        std::to_string(depthLimit  ? maximumDiscoveryDepth
+                       : sizeLimit ? GenericInstantiationLimits::maximumTypeSize
+                                   : maximumDiscoveredInstances);
     auto diagnostic = makeDiagnostic(
         DiagnosticId::GenericInstantiationLimit,
         site.value_or(discoverySite.value_or(tokenSpan(declaration))),
-        {depthLimit ? "discovery-depth" : "distinct-instance", limit});
+        {depthLimit  ? "discovery-depth"
+         : sizeLimit ? "type-size"
+                     : "distinct-instance",
+         limit});
+    std::string instance = semantic_spelling::growingInstance(
+        *baseModel, declaration.lexeme, arguments);
+    if (instance.empty() && !owner.empty()) {
+      instance =
+          semantic_spelling::growingInstance(*baseModel, ownerName, owner);
+      if (!instance.empty() && ownerName != declaration.lexeme)
+        instance += "::" + declaration.lexeme;
+    }
     diagnostic.related.push_back(
         {tokenSpan(declaration),
-         "Declaration requiring this concrete instance."});
-    if (!depthLimit)
+         instance.empty()
+             ? "Declaration requiring this concrete instance."
+             : "'" + declaration.lexeme +
+                   "' is needed with ever larger type arguments, here as '" +
+                   instance + "'."});
+    if (!depthLimit && !sizeLimit)
       diagnostic.hints.push_back(
           compileLimitHint(compileLimitInfo(&CompileLimits::genericInstances),
                            maximumDiscoveredInstances));
@@ -983,7 +1009,8 @@ private:
       return std::nullopt;
     }
     const bool generic = !declaration->genericParameters.empty();
-    if (!admitInstance(declaration->declaration->name(), site, generic)) {
+    if (!admitInstance(declaration->declaration->name(), site, generic, {}, {},
+                       resolvedType.arguments.items())) {
       return std::nullopt;
     }
     const ClassLifecycleInfo *lifecycle =
@@ -1197,7 +1224,12 @@ private:
     const bool generic =
         !declaration.genericParameters.empty() ||
         (genericOwner != nullptr && !genericOwner->genericParameters.empty());
-    if (!admitInstance(declarationToken, site, generic)) {
+    const std::string_view ownerName =
+        genericOwner != nullptr && genericOwner->declaration != nullptr
+            ? std::string_view(genericOwner->declaration->name().lexeme)
+            : std::string_view();
+    if (!admitInstance(declarationToken, site, generic, ownerName,
+                       classTypeArguments, functionTypeArguments)) {
       return 0;
     }
     if (declaration.ownerClass != 0) {
@@ -1212,7 +1244,8 @@ private:
     }
     // Discovering signature classes may consume the final inventory entry.
     // Recheck immediately before publication, as well as before expansion.
-    if (!admitInstance(declarationToken, site, generic)) {
+    if (!admitInstance(declarationToken, site, generic, ownerName,
+                       classTypeArguments, functionTypeArguments)) {
       return 0;
     }
     const HirFunctionInstanceId id = output.program.functions.size() + 1;
@@ -1464,7 +1497,10 @@ private:
                            {.depth = constructorDiscovery.depth - 1,
                             .origin = constructorDiscovery.origin},
                            site ? site : discoverySite);
-      return admitInstance(declarationToken, site, generic);
+      return admitInstance(declarationToken, site, generic,
+                           declarationToken.lexeme,
+                           construction.constructedType.arguments.items(),
+                           construction.typeArguments);
     }();
     if (!admitted) {
       return 0;
@@ -1532,8 +1568,11 @@ private:
     }
     const HirDestructorInstanceId id = output.program.destructors.size() + 1;
     const bool generic = !classType->genericParameters.empty();
-    if (!admitInstance(lifecycle->declaredDestructor->declaration->name(),
-                       classInstance.instantiationSite, generic)) {
+    if (!admitInstance(
+            lifecycle->declaredDestructor->declaration->name(),
+            classInstance.instantiationSite, generic,
+            lifecycle->declaredDestructor->declaration->name().lexeme,
+            classInstance.typeArguments, {})) {
       return std::nullopt;
     }
     destructorDiscoveryDepths.push_back(

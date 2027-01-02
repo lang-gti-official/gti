@@ -1,6 +1,7 @@
-// Borrowed storage: growable views adapter span copy rejects ended storage.
+// Borrowed storage: a text view copied out of a vector through a span borrows
+// the text and not the vector, so the vector may end first.
 //@ slow
-//@ check-fail
+//@ run-pass
 import std.string;
 import std.utility;
 import std.vector;
@@ -15,5 +16,5 @@ int main() {
   auto adapter = values.as_span();
   selected = adapter[0];
   }
-  return selected == "first" ? 0 : 1;  //~ ERROR GTI-S2017 Cannot use a borrowed value after its owner or retained dependency has become unavailable.
+  return selected == "first" ? 0 : 1;
 }

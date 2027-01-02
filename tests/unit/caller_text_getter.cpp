@@ -60,7 +60,7 @@ int main() {
 )",
                                                {standardLibraryPrelude()}, {},
                                                {standardLibraryRoot()});
-  if (!result.canGenerateCode() || !gti_test::verifyMir(result.mir).valid())
+  if (!result.canGenerateCode() || !lang::verifyMirProgram(result.mir).valid())
     return 1;
 
   lang::HirFunctionInstanceId measure = 0;
@@ -95,7 +95,7 @@ int main() {
   if (!changed)
     return 3;
   if (readsCallerText(fromLocal, measure) ||
-      gti_test::verifyMir(fromLocal).valid())
+      lang::verifyMirProgram(fromLocal).valid())
     return 4;
 
   // The call no longer says which field the text comes from.
@@ -104,7 +104,8 @@ int main() {
     if (isTextCall(instruction))
       instruction.borrowFields.clear();
   });
-  if (readsCallerText(unnamed, measure) || gti_test::verifyMir(unnamed).valid())
+  if (readsCallerText(unnamed, measure) ||
+      lang::verifyMirProgram(unnamed).valid())
     return 5;
   return 0;
 }

@@ -1,8 +1,0 @@
-manifest-version = 1
-[package]
-name = "scale"
-version = "1.0.0"
-[targets.scale]
-kind = "gti-library"
-root = "src/lib.gti"
-library-profile = "package"

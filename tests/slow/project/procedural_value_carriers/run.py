@@ -292,7 +292,7 @@ enum_loop: pointer
 enum_generic: pointer
 optional_copy: string cleanup optional optional_text vector unique
 optional_value_or: text_static text string pointer cleanup array texts optional optional_text vector unique
-optional_rvalue: text_static text
+optional_rvalue: text
 conditional: string cleanup optional optional_text vector unique
 conditional_text_call: text_static text pointer array texts
 return_twice: pointer array texts
@@ -330,7 +330,7 @@ constant_field: string pointer cleanup vector unique
 constant_field_element: string pointer cleanup vector unique
 constant_field_element_past: string pointer cleanup vector unique
 constant_field_copy: string pointer cleanup optional optional_text vector unique
-constant_field_reference: text_static text string pointer cleanup vector unique
+constant_field_reference: string pointer cleanup vector unique
 constant_field_pointer: string pointer cleanup array texts vector unique
 constant_field_element_pointer: string pointer cleanup array texts vector unique
 constant_field_element_pointer_past: string pointer cleanup array texts vector unique

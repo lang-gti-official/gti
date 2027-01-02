@@ -1,0 +1,16 @@
+// A callee can rely on what a reference to a borrowing value says of
+// two lifetimes, so the caller has to prove it. Called through an object in an object.
+// Here it holds.
+//! native
+import std.functional;
+import std.io;
+import std.string;
+import std.string_view;
+import std.utility;
+class View<lifetime a> { public: std::string_view<a> t; View(std::string_view<a> t) : t(t) {} };
+class Slot<lifetime z> { public: mut std::string_view<z> v; Slot(std::string_view<z> v) : v(v) {} };
+View<static> unit = View<static>("u");
+void convr<lifetime a, lifetime z>(View<a>&<z> w, mut Slot<z>& out, View<a> t) { out.v = t.t; }
+class Box<F> { public: F f; Box(F f) : f(std::move(f)) {} };
+void go<lifetime a>(mut Slot<a>& out, View<a> t) { auto f = Box<Box<std::function_ptr<void(View<a>&<a>, mut Slot<a>&, View<a>)>>>(Box<std::function_ptr<void(View<a>&<a>, mut Slot<a>&, View<a>)>>(std::function_ptr<void(View<a>&<a>, mut Slot<a>&, View<a>)>(convr))); f.f.f(unit, out, t); }
+int main() { std::string own{"a text that is long enough for the heap"}; mut Slot<_> kept{"first"}; go(kept, View<_>(own.view())); std::println(kept.v); return 0; }

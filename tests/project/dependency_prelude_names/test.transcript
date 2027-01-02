@@ -1,0 +1,5 @@
+// A dependency may name its own types as the prelude does. The checker compares
+// names without their namespaces, and must still prove the library's bodies.
+$ cd app
+$ gti run --progress=never
+stdout: sizes-42 8 6

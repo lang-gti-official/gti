@@ -7,7 +7,6 @@ $ gti run
 $ python3 edit.py "int target(int value) { return value; }" "int target(int value) {@@  total = total + 1;@@  return value;@@}"
 $ gti build --verbose
 ? 65
-stderr: compiled every function, because what a function called through a pointer can do changed
 stderr: error[GTI-S2045]
 $ cp base.gti src/main.gti
 $ gti run
@@ -15,5 +14,4 @@ $ gti run
 $ python3 edit.py "return Fn([](int value) -> int { return value; });" "return Fn([](int value) -> int {@@    total = total + 1;@@    return value;@@  });"
 $ gti build --verbose
 ? 65
-stderr: compiled every function, because what a lambda called through a pointer can do changed
 stderr: error[GTI-S2045]

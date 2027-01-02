@@ -1,0 +1,71 @@
+// A by-value parameter ends with the call, after the locals of the body. What
+// its destructor reads must not be borrowed from one of them.
+//@ check-fail
+import std.io;
+import std.memory;
+import std.optional;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.async;
+
+class Guard {
+  std::string& value;
+public:
+  Guard(std::string& value) : value(value) {}
+  ~Guard() { std::println(this.value.view()); }
+};
+
+struct Label {
+  mut std::string_view text = "none";
+  Label() = default;
+  ~Label() { std::println(this.text); }
+};
+
+int32_t in_a_list(mut std::vector<Guard> out) {
+  std::string note{"a text long enough to be on the heap"};
+  out.push_back(Guard(note));  //~ ERROR GTI-S2017 destroyed before its last use
+  return 0;
+}
+
+int32_t in_a_field(mut Label out) {
+  std::string note{"a text long enough to be on the heap"};
+  out.text = note.view();  //~ ERROR GTI-S2017 destroyed before its last use
+  return 0;
+}
+
+int32_t behind_an_owner(mut std::unique_ptr<Label> out) {
+  std::string note{"a text long enough to be on the heap"};
+  out->text = note.view();  //~ ERROR GTI-S2017 destroyed before its last use
+  return 0;
+}
+
+int32_t in_an_optional(mut std::optional<Label> out) {
+  std::string note{"a text long enough to be on the heap"};
+  out.emplace();
+  out.value().text = note.view();  //~ ERROR GTI-S2017 destroyed before its last use
+  return 0;
+}
+
+async int32_t in_a_frame(mut Label out) {
+  std::string note{"a text long enough to be on the heap"};
+  out.text = note.view();  //~ ERROR GTI-S2017 destroyed before its last use
+  await std::async::yield_now();
+  return 0;
+}
+
+struct Built {
+  Built(mut Label out) {
+    std::string note{"a text long enough to be on the heap"};
+    out.text = note.view();  //~ ERROR GTI-S2017 destroyed before its last use
+  }
+};
+
+int main() {
+  auto closure = [](mut Label out) -> int32_t {
+    std::string note{"a text long enough to be on the heap"};
+    out.text = note.view();  //~ ERROR GTI-S2017 destroyed before its last use
+    return 0;
+  };
+  return closure(Label());
+}

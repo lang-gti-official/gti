@@ -1,0 +1,24 @@
+// The valid twin of the refused program with the same name.
+//! native
+import std.io;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+class Base { mut int* tag = nullptr; public: Base() {} virtual void show() { std::println("base"); } };
+class Held<F> : public Base { mut F f; public: Held(F f) : Base(), f(std::move(f)) {} void show() override { this.f(); } };
+class Text<lifetime a> { std::string_view<a> t; public: Text(std::string_view<a> t) : t(t) {} void operator()() { std::println(this.t); } };
+void store<F>(mut std::shared_ptr<Base>& stored, F f) requires outlives<F, static> {
+  stored = std::upcast_shared<Base, Held<F>>(std::make_shared<Held<F>>(std::move(f)));
+}
+class Ref<T, lifetime z> { T&<z> r; public: Ref(T&<z> r) : r(r) {} };
+// Its field says that F outlives static, and the destructor counts on that.
+class Put<F> { std::unique_ptr<Ref<F, static>> v; F f; mut std::shared_ptr<Base>* out = nullptr;
+public: Put(F f, mut std::shared_ptr<Base>* out) : v(nullptr), f(std::move(f)), out(out) {}
+  ~Put() { if (this.out != nullptr) { unsafe { store<F>(*this.out, this.f); } } } };
+void put<F>(F f, mut std::shared_ptr<Base>* s) { Put<F> p{std::move(f), s}; }
+void go(std::string_view<static> t, mut std::shared_ptr<Base>* s) { put(Text(t), s); }
+int main() {
+  mut std::shared_ptr<Base> s{};
+  { std::string own{"a text that is long enough for the heap"}; go("always there", &s); }
+  std::string other{"ANOTHER TEXT THAT IS LONG ENOUGH FOR IT"}; s->show(); return 0; }

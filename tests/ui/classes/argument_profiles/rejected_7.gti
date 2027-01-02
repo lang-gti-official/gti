@@ -17,5 +17,5 @@ public:
 
 Packet<int&, int> bad() {
   int local = 42;
-  return Packet<int&, int>(local);  //~ ERROR GTI-S2127
+  return Packet<int&, int>(local);  //~ ERROR GTI-S2017
 }

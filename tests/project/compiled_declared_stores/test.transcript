@@ -7,8 +7,7 @@ $ sh -c "cp build/gti/dev/*/keeper.gtilib ../consumer/keeper.gtilib"
 $ cd ..
 $ rm -r producer
 $ cd consumer
-$ gti run client --verbose
-stderr: checked package instances before body lowering
+$ gti run client
 $ cp src/main.gti safe.gti
 $ cp ../variants/declared.gti src/main.gti
 $ gti check client

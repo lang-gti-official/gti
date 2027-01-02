@@ -1,0 +1,18 @@
+// `value() &&` hands out the text that the temporary held. Its owner lives on.
+//! native
+import std.memory;
+import std.optional;
+import std.string;
+import std.string_view;
+std::optional<std::string_view> some(std::string_view text) { return text; }
+std::string_view name() { return "abc"; }
+int size(std::string_view text) { return int(text.size()); }
+int main() {
+  std::string owner{"abc"};
+  std::string_view kept = some(owner.view()).value();
+  std::string_view literal = some("abc").value();
+  return size(kept) + size(literal) + size(some(owner.view()).value()) +
+         int(some(owner.view()).value().size()) +
+         size(some(std::string("abc").view()).value()) +
+         size(some(name()).value()) - 18;
+}

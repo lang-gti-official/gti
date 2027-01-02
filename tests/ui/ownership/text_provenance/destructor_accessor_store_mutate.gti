@@ -2,16 +2,16 @@
 // that reads it.
 import std.string;
 
-struct Label {
-  mut std::string_view text;
+struct Label<lifetime t> {
+  mut std::string_view<t> text;
   Label() : text("literal") {}
   ~Label() { std::println(this.text); }
 };
 
-struct Holder {
-  mut Label label;
+struct Holder<lifetime t> {
+  mut Label<t> label;
   Holder() : label(Label()) {}
-  mut Label& at() mut { return this.label; }
+  mut Label<t>&<this> at() mut { return this.label; }
 };
 
 int main() {

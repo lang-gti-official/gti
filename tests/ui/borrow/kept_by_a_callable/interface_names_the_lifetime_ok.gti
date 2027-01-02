@@ -1,0 +1,33 @@
+// The same with an owner that lives longer. Rust accepts it with `Box<dyn
+// Sink<'a> + 'a>`.
+//@ run-pass
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text it keeps.
+class Last<lifetime a> {
+  mut std::string_view<a> text;
+public:
+  Last(std::string_view<a> text) : text(text) {}
+  Last(Last<a>&& other) = default;
+  void put(std::string_view<a> text) mut { this.text = text; }
+  ~Last() { std::println(this.text); }
+};
+
+interface Sink<lifetime a> { void take(std::string_view<a> text); };
+class Cell<lifetime a> : public Sink<a> {
+  std::ref_cell<Last<a>> last;
+public:
+  Cell() : last(std::ref_cell<Last<a>>(Last<a>("none"))) {}
+  void take(std::string_view<a> text) override { this.last.borrow_mut()->put(text); }
+};
+
+int main() {
+  std::string owner{"a text that is long enough to need the heap"};
+  std::unique_ptr<Sink<_>> keep = std::upcast_unique<Sink<_>, Cell<_>>(std::make_unique<Cell<_>>());
+  keep->take(owner.view());
+  return 0;
+}

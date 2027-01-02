@@ -1,4 +1,4 @@
-"""Reads the report of RFC 0021's borrow checker while it runs beside today's.
+"""Reads the report of the borrow checker.
 
 With `GTI_REGION_CHECK=all` in its environment, `gti` prints a summary, a line for
 every body it checked, one for every rejection and a total. Only a complete report counts. Anything less

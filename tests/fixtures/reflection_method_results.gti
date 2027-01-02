@@ -1,9 +1,8 @@
 import std.meta;
 
-mut int32_t storage = 0;
 mut int32_t cleanups = 0;
 
-mut int32_t& storage_slot() { return storage; }
+mut int32_t& storage_slot(mut int32_t& storage) { return storage; }
 
 class Value {
   int32_t value;
@@ -26,8 +25,9 @@ public:
 
 int main() {
   mut Factory factory{};
+  mut int32_t storage = 0;
   {
-    mut int32_t& retained = storage_slot();
+    mut int32_t& retained = storage_slot(storage);
     Value result = std::meta::method<Factory, 0>().invoke(factory, int32_t(11));
     int32_t inert = std::meta::method<Factory, 2>().invoke(factory);
     retained = inert;

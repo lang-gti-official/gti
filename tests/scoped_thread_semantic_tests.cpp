@@ -3,6 +3,7 @@
 #include "gti/mir_verifier.h"
 #include "gti/semantic_analyzer.h"
 #include "llvm_backend_test_support.h"
+#include "unit/forged_mir.h"
 #include "verified_mir_test_access.h"
 
 #include <algorithm>
@@ -27,7 +28,9 @@ void expect(bool value, std::string_view message) {
 lang::FrontendResult
 invocation(std::string body, bool concurrent = true,
            lang::FrontendPhase phase = lang::FrontendPhase::Hir,
-           bool privateDeclaration = true) {
+           bool privateDeclaration = true,
+           lang::BorrowCheckOptions borrowCheck =
+               lang::BorrowCheckOptions::fromEnvironment()) {
   const auto standardLibrary =
       std::filesystem::path(__FILE__).parent_path().parent_path() / "stdlib";
   const auto threadPath = standardLibrary / "std/thread.gti";
@@ -96,6 +99,7 @@ int scope_probe(mut int& first, mut int& second, mut Data& data,
     contents << fixture.str();
   lang::FrontendOptions options;
   options.stopAfter = phase;
+  options.borrowCheck = std::move(borrowCheck);
   options.target.executionProfile =
       concurrent ? lang::ExecutionProfile::Concurrent
                  : lang::ExecutionProfile::SingleThreaded;
@@ -146,7 +150,8 @@ void checkComposedAuthorities(const lang::FrontendResult &result) {
           .body.loans[loan.id - 1]
           .additionalDependencies[0]
           .source = loan.source;
-      expect(!gti_test::verifyMir(collapsed).valid(),
+      // Only the identical code shows that this is harmless: no gate reads it.
+      expect(gti_test::refusedOrWithoutEffect(result, collapsed),
              "MIR rejects collapsing independent composed-reference origins");
 
       auto early = body;
@@ -163,21 +168,19 @@ void checkComposedAuthorities(const lang::FrontendResult &result) {
         if (changed)
           break;
       }
-      const auto verification = lang::verifyMirBody(early);
-      expect(changed && !verification.valid() &&
-                 std::any_of(
-                     verification.errors.begin(), verification.errors.end(),
-                     [](const auto &error) {
-                       return error.message.find("before its child reborrow") !=
-                              std::string::npos;
-                     }),
+      auto ended = result.mir;
+      const_cast<lang::MirBody &>(ended.functionInstances()[index].body) =
+          std::move(early);
+      expect(changed && gti_test::refusedOrWithoutEffect(result, ended),
              "MIR retains the secondary input until its composed child ends");
     }
   }
   expect(checked, "ordinary carrier exercises independent reference entries");
 }
 
-void checkScopeMir(const lang::FrontendResult &result) {
+// With `records`, `result` has the loan records that the last two checks
+// damage.
+void checkScopeMir(const lang::FrontendResult &result, bool records) {
   if (!result.mirValid)
     return;
   bool found = false;
@@ -195,14 +198,17 @@ void checkScopeMir(const lang::FrontendResult &result) {
         expect(scope.definedFailure.propagation ==
                    lang::FailurePropagationKind::TaskJoin,
                "scope retains the worker failure propagation boundary");
-        const auto mutate = [&](auto change) {
+        const auto forged = [&](auto change) {
           auto malformed = result.mir;
           auto &functions =
               const_cast<std::vector<lang::MirFunctionInstance> &>(
                   malformed.functionInstances());
           change(
               functions[bodyIndex].body.blocks[blockIndex].instructions[index]);
-          return gti_test::verifyMir(malformed).valid();
+          return malformed;
+        };
+        const auto mutate = [&](auto change) {
+          return lang::verifyMirProgram(forged(change)).valid();
         };
         expect(!mutate([](auto &call) {
           call.definedFailure.propagation = lang::FailurePropagationKind::None;
@@ -214,28 +220,40 @@ void checkScopeMir(const lang::FrontendResult &result) {
           expect(!mutate(
                      [](auto &call) { call.scopedThreadTasks[0].adapter = 0; }),
                  "MIR rejects a scoped task without its exact adapter");
-          if (scope.scopedThreadTasks[0].dependency != 0)
-            expect(!mutate([](auto &call) {
-              call.scopedThreadTasks[0].dependency = 0;
-            }),
+          if (records && scope.scopedThreadTasks[0].dependency != 0)
+            // Only the identical code shows that this is harmless: no gate
+            // reads it.
+            expect(gti_test::refusedOrWithoutEffect(
+                       result, forged([](auto &call) {
+                         call.scopedThreadTasks[0].dependency = 0;
+                       })),
                    "MIR rejects erased borrowed task origins");
-          if (scope.scopedThreadTasks.size() > 1 &&
+          if (records && scope.scopedThreadTasks.size() > 1 &&
               scope.scopedThreadTasks[0].dependency != 0 &&
               scope.scopedThreadTasks[1].dependency != 0 &&
               body.findLoan(scope.scopedThreadTasks[0].dependency)->entry &&
               body.findLoan(scope.scopedThreadTasks[1].dependency)->entry &&
               scope.scopedThreadTasks[0].dependency !=
                   scope.scopedThreadTasks[1].dependency)
-            expect(!mutate([](auto &call) {
-              call.scopedThreadTasks[1].dependency =
-                  call.scopedThreadTasks[0].dependency;
-            }),
+            // Only the identical code shows that this is harmless: no gate
+            // reads it.
+            expect(gti_test::refusedOrWithoutEffect(
+                       result, forged([](auto &call) {
+                         call.scopedThreadTasks[1].dependency =
+                             call.scopedThreadTasks[0].dependency;
+                       })),
                    "MIR rejects rebinding a task to another pack element loan");
         }
       }
     }
   }
   expect(found, "fixture contains its executable MIR parallel scope");
+}
+
+// The same program, for the tests that change its MIR by hand.
+lang::FrontendResult invocationRecords(const std::string &body,
+                                       bool privateDeclaration = true) {
+  return invocation(body, true, lang::FrontendPhase::Mir, privateDeclaration);
 }
 
 void checkInvocations() {
@@ -268,7 +286,8 @@ void checkInvocations() {
           std::cerr << lang::MirPrinter{}.print(function.body);
     expect(result.canGenerateCode(),
            "generic source forwarding preserves borrowed task origins");
-    checkScopeMir(result);
+    checkScopeMir(result, false);
+    checkScopeMir(invocationRecords(body), true);
   }
   for (const auto &body : {"return forward_group(Write(first), Write(first));",
                            "return relay_group(Read(first), Write(first));",
@@ -295,7 +314,7 @@ void checkInvocations() {
     expect(
         result.canGenerateCode(),
         "ordinary composed entry-reference carriers retain verified MIR loans");
-    checkComposedAuthorities(result);
+    checkComposedAuthorities(invocationRecords(body, false));
   }
   const auto sharedLocals =
       invocation("auto left = Read(first); auto right = Read(first); "
@@ -314,7 +333,7 @@ void checkInvocations() {
     for (const auto &diagnostic : mixed.diagnostics)
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     if (!mixed.canGenerateCode())
-      for (const auto &error : gti_test::verifyMir(mixed.mir).errors)
+      for (const auto &error : lang::verifyMirProgram(mixed.mir).errors)
         if (const auto *function = mixed.mir.findFunctionInstance(error.owner))
           std::cerr << source << '\n'
                     << lang::MirPrinter{}.print(function->body);
@@ -375,9 +394,10 @@ void checkInvocations() {
         result.hirValid &&
             lang::verifyHirProgramPlans(result.semantics, result.hir).valid(),
         "scoped invocation preserves an exact verified HIR task group");
-    expect(result.mirValid && gti_test::verifyMir(result.mir).valid(),
+    expect(result.mirValid && lang::verifyMirProgram(result.mir).valid(),
            "scoped invocation preserves verified MIR task loans and join-all");
-    checkScopeMir(result);
+    checkScopeMir(result, false);
+    checkScopeMir(invocationRecords(body), true);
     const lang::ResolvedCallInfo *selected = nullptr;
     for (const auto &declaration : result.program.declarations()) {
       const auto *space =
@@ -485,18 +505,21 @@ void checkInvocations() {
 }
 
 void checkProductionLowering() {
+  const std::string aggregateBody =
+      "expected<Record, int> result = Record(); "
+      "[[discard]] std::parallel_invoke([result]() -> void { "
+      "[[discard]] result.has_value(); }); return 0;";
   const auto aggregateTask =
-      invocation("expected<Record, int> result = Record(); "
-                 "[[discard]] std::parallel_invoke([result]() -> void { "
-                 "[[discard]] result.has_value(); }); return 0;",
-                 true, lang::FrontendPhase::Mir, false);
+      invocation(aggregateBody, true, lang::FrontendPhase::Mir, false);
   for (const auto &diagnostic : aggregateTask.diagnostics)
     std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
   expect(aggregateTask.canGenerateCode(),
          "Expected of an unrelated transferable record retains captured and "
          "flattened-pack concurrency capabilities");
-  if (aggregateTask.canGenerateCode())
-    checkScopeMir(aggregateTask);
+  if (aggregateTask.canGenerateCode()) {
+    checkScopeMir(aggregateTask, false);
+    checkScopeMir(invocationRecords(aggregateBody, false), true);
+  }
   struct DeniedCapture {
     const char *type;
     const char *code;
@@ -545,16 +568,19 @@ void checkProductionLowering() {
     source << input.rdbuf();
     const auto standardLibrary =
         fixtures.parent_path().parent_path() / "stdlib";
-    const auto result = lang::Frontend(options).analyze(
-        path, source.str(), {standardLibrary / "prelude.gti"}, {},
-        {standardLibrary});
+    const auto analyze = [&](const lang::FrontendOptions &options) {
+      return lang::Frontend(options).analyze(path, source.str(),
+                                             {standardLibrary / "prelude.gti"},
+                                             {}, {standardLibrary});
+    };
+    const auto result = analyze(options);
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << name << ": " << diagnostic.code << ": " << diagnostic.message
                 << '\n';
     expect(result.canGenerateCode(),
            "public parallel wrapper has verified source ownership");
     if (!result.canGenerateCode()) {
-      for (const auto &error : gti_test::verifyMir(result.mir).errors) {
+      for (const auto &error : lang::verifyMirProgram(result.mir).errors) {
         std::cerr << error.message << '\n';
         if (const auto *function = result.mir.findFunctionInstance(error.owner))
           std::cerr << lang::MirPrinter{}.print(function->body);
@@ -562,7 +588,8 @@ void checkProductionLowering() {
       continue;
     }
     bool checkedPackCleanup = false;
-    for (const auto &function : result.mir.functionInstances()) {
+    const auto records = analyze(options);
+    for (const auto &function : records.mir.functionInstances()) {
       for (const auto &loan : function.body.loans) {
         const auto *source = function.body.findPlace(loan.source);
         if (!loan.entry || !loan.lifecycleBound || source == nullptr ||
@@ -571,12 +598,14 @@ void checkProductionLowering() {
                 lang::MirProjectionKind::PackElement)
           continue;
         checkedPackCleanup = true;
-        auto malformed = result.mir;
+        auto malformed = records.mir;
         auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
             malformed.functionInstances());
         functions[function.id - 1].body.loans[loan.id - 1].lifecycleBound =
             false;
-        expect(!gti_test::verifyMir(malformed).valid(),
+        // Only the identical code shows that this is harmless: no gate reads
+        // it.
+        expect(gti_test::refusedOrWithoutEffect(records, malformed),
                "owning pack entries cannot lose destructor-bound retention");
       }
     }

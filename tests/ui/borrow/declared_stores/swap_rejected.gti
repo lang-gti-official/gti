@@ -4,5 +4,6 @@ import std.utility;
 import std.vector;
 void trade<lifetime a, lifetime b>(mut std::vector<std::string_view<a>>& x, mut std::vector<std::string_view<b>>& y) {
   std::swap(x, y); //~ ERROR GTI-S2127
+  //~| ERROR GTI-S2127
 }
 int main() { return 0; }

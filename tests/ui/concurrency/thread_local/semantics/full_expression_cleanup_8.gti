@@ -1,8 +1,8 @@
-// Full expression cleanup: a result whose origin excludes the temporary parameter borrows it; the cleanup's write to the result's storage is the conflict.
+// Full expression cleanup: a result borrows from the only reference parameter by elision, so it cannot outlive that temporary, and it cannot be a borrow of a thread-local.
 //@ execution-profile: concurrent
 thread_local mut int value = 1;
 void modify() { value = 2; }
 struct Cleanup { ~Cleanup() { modify(); }  public: Cleanup() = default; };
 bool inspect(Cleanup& input) { return true; }
-int& current(Cleanup& input) { return value; }
+int& current(Cleanup& input) { return value; }  //~ ERROR GTI-S2017
 int main() { int& borrowed = current(Cleanup()); return borrowed; }  //~ ERROR GTI-S2045

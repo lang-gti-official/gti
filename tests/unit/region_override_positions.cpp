@@ -247,9 +247,6 @@ int main() { Impl value{}; return send(value); }
 }
 
 GTI_UNIT_TEST(region_check_captured_override_bound_receiver) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   using namespace lang;
   unsigned failures = 0, hooks = 0;
   const auto require = [&](bool ok, const char *what) {
@@ -322,9 +319,10 @@ int main() {
     for (const auto &d : result.diagnostics)
       if (d.severity == DiagnosticSeverity::Error) {
         ++errors;
-        require(d.code == "GTI-S2017", "only original ordinary refusal code");
+        require(d.code == "GTI-S2017", "the refusal names the borrow");
       }
-    require(errors == 2, "both original ordinary call refusals retained");
+    require(errors == (ownerInside ? 1u : 0u),
+            "only the program whose owner ends is refused");
   }
   require(hooks == 2, "both captured lifetime twins inspected normally");
   return static_cast<int>(failures);

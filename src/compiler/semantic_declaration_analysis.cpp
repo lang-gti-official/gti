@@ -2419,23 +2419,24 @@ auto SemanticVisitor::Impl::resolveEnumPayloads() -> void {
 
 auto SemanticVisitor::Impl::validateConcreteEnumPayloads(
     const SemanticType &type, const Token &site) -> void {
-  std::vector<SemanticType> visiting;
+  std::vector<SemanticType> visited;
   const auto validate = [&](const auto &self,
                             const SemanticType &current) -> void {
-    if (std::find(visiting.begin(), visiting.end(), current) != visiting.end())
+    if (std::find(visited.begin(), visited.end(), current) != visited.end())
       return;
-    visiting.push_back(current);
+    visited.push_back(current);
     for (const auto &argument : current.arguments)
       self(self, argument);
     if (current.kind == SemanticType::Enum) {
       if (const auto info = enumTypeFor(current)) {
         std::vector<SemanticType> layoutClasses;
         std::vector<SemanticType> layoutEnums{current};
+        std::vector<SemanticType> layoutClear;
         bool exhausted = false;
         for (const auto &variant : info->enumerators) {
           for (const auto &payload : variant.payloadTypes) {
             if (byValueTypeReachesClass(payload, current, layoutClasses,
-                                        layoutEnums, exhausted)) {
+                                        layoutEnums, layoutClear, exhausted)) {
               auto diagnostic =
                   makeDiagnostic("GTI-S2067", DiagnosticPhase::Semantics, site,
                                  "Payload enum '" + typeSpelling(current) +
@@ -2446,14 +2447,12 @@ auto SemanticVisitor::Impl::validateConcreteEnumPayloads(
               diagnostic.hints.emplace_back(
                   "Break the inline cycle with an owning indirection.");
               diagnostics.push_back(std::move(diagnostic));
-              visiting.pop_back();
               return;
             }
             if (exhausted) {
-              diagnostics.push_back(makeDiagnostic(
-                  DiagnosticId::GenericInstantiationLimit, tokenSpan(site),
-                  {"concrete-layout-depth", "64"}));
-              visiting.pop_back();
+              diagnostics.push_back(instantiationLimitError(
+                  "concrete-layout-depth", tokenSpan(site), layoutEnums.back(),
+                  layoutEnums));
               return;
             }
           }
@@ -2482,7 +2481,6 @@ auto SemanticVisitor::Impl::validateConcreteEnumPayloads(
         }
       }
     }
-    visiting.pop_back();
   };
   validate(validate, type);
 }
@@ -6033,16 +6031,22 @@ auto SemanticVisitor::Impl::collectClassMembers(const StmtList &statements,
 auto SemanticVisitor::Impl::byValueTypeReachesClass(
     const SemanticType &type, const SemanticType &target,
     std::vector<SemanticType> &visiting,
-    std::vector<SemanticType> &visitingEnums, bool &exhausted) const -> bool {
+    std::vector<SemanticType> &visitingEnums, std::vector<SemanticType> &clear,
+    bool &exhausted) const -> bool {
+  if (exhausted)
+    return false;
   if (type.kind == SemanticType::Array && type.arguments.size() == 1) {
     return byValueTypeReachesClass(type.arguments.front(), target, visiting,
-                                   visitingEnums, exhausted);
+                                   visitingEnums, clear, exhausted);
   }
   if (type.kind == SemanticType::Enum && type.enumId != 0 &&
       type.enumId <= enums.size()) {
     if (type == target || nonDecreasingNominalRecurrence(type, visitingEnums))
       return true;
-    if (visiting.size() + visitingEnums.size() >= 64) {
+    if (visiting.size() + visitingEnums.size() >=
+            GenericInstantiationLimits::maximumDepth ||
+        exceedsTypeSize(type)) {
+      visitingEnums.push_back(type);
       exhausted = true;
       return false;
     }
@@ -6058,9 +6062,11 @@ auto SemanticVisitor::Impl::byValueTypeReachesClass(
         // Preserve the admitted payload family and exact enum-instance guard;
         // an invalid symbolic sum must not expand during class layout proof.
         if (payloadTypeAllowed(payload, type.enumId))
-          reaches =
-              reaches || byValueTypeReachesClass(payload, target, visiting,
-                                                 visitingEnums, exhausted);
+          reaches = reaches ||
+                    byValueTypeReachesClass(payload, target, visiting,
+                                            visitingEnums, clear, exhausted);
+        if (exhausted)
+          return false;
       }
     }
     visitingEnums.pop_back();
@@ -6083,7 +6089,11 @@ auto SemanticVisitor::Impl::byValueTypeReachesClass(
   }
   if (std::find(visiting.begin(), visiting.end(), type) != visiting.end())
     return true;
-  if (visiting.size() >= 64) {
+  if (std::find(clear.begin(), clear.end(), type) != clear.end())
+    return false;
+  if (visiting.size() >= GenericInstantiationLimits::maximumDepth ||
+      exceedsTypeSize(type)) {
+    visitingEnums.push_back(type);
     exhausted = true;
     return false;
   }
@@ -6106,15 +6116,18 @@ auto SemanticVisitor::Impl::byValueTypeReachesClass(
     const SemanticType fieldType =
         substituteType(member->second.symbol.type, substitution);
     if (byValueTypeReachesClass(fieldType, target, visiting, visitingEnums,
-                                exhausted)) {
+                                clear, exhausted)) {
       visiting.pop_back();
       visitingEnums.pop_back();
       return true;
     }
+    if (exhausted)
+      return false;
   }
 
   visiting.pop_back();
   visitingEnums.pop_back();
+  clear.push_back(type);
   return false;
 }
 
@@ -6184,9 +6197,10 @@ auto SemanticVisitor::Impl::validateOrdinaryClassLayout(
         substituteType(member->second.symbol.type, substitution);
     std::vector<SemanticType> visiting{ownerType};
     std::vector<SemanticType> visitingEnums;
+    std::vector<SemanticType> clear;
     bool exhausted = false;
     const bool cycle = byValueTypeReachesClass(fieldType, ownerType, visiting,
-                                               visitingEnums, exhausted);
+                                               visitingEnums, clear, exhausted);
     if (!cycle && !exhausted) {
       continue;
     }
@@ -6200,18 +6214,19 @@ auto SemanticVisitor::Impl::validateOrdinaryClassLayout(
                     [&](const SemanticType &invalid) {
                       std::vector<SemanticType> visitingInvalid{ownerType};
                       std::vector<SemanticType> visitingInvalidEnums;
+                      std::vector<SemanticType> clearInvalid;
                       bool exhaustedInvalid = false;
                       return invalid != ownerType &&
                              byValueTypeReachesClass(
                                  fieldType, invalid, visitingInvalid,
-                                 visitingInvalidEnums, exhaustedInvalid);
+                                 visitingInvalidEnums, clearInvalid,
+                                 exhaustedInvalid);
                     });
     requestSession.invalidOrdinaryLayouts.push_back(ownerType);
     if (exhausted) {
-      diagnostics.push_back(
-          makeDiagnostic(DiagnosticId::GenericInstantiationLimit,
-                         tokenSpan(field.declaration->name()),
-                         {"concrete-layout-depth", "64"}));
+      diagnostics.push_back(instantiationLimitError(
+          "concrete-layout-depth", tokenSpan(field.declaration->name()),
+          visitingEnums.back(), visitingEnums));
       return;
     }
     if (!catalog.sealed)

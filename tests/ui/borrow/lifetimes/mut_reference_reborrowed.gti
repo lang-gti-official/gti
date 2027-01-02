@@ -1,0 +1,31 @@
+// References to what other references refer to, three deep. Each is used again when
+// the one made from it has ended.
+//@ run-pass
+void set(mut int& to, int& from) { to = from; }
+void bump(mut int& number) { number += 1; }
+int read(int& number) { return number; }
+void down(mut int& number, int depth) {
+  if (depth == 0) { return; }
+  mut int& same = number;
+  bump(same);
+  down(same, depth - 1);
+}
+int main() {
+  mut int number = 1;
+  mut int& first = number;
+  {
+    mut int& second = first;
+    {
+      mut int& third = second;
+      bump(third);
+    }
+    bump(second);
+  }
+  {
+    int& looked = first;
+    if (read(looked) != 3) { return 1; }
+  }
+  if (read(first) > 0) { bump(first); } else { set(first, 9); }
+  down(first, 3);
+  return number - 7;
+}

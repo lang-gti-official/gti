@@ -1,5 +1,6 @@
-// A method's store of its own field ends with its object.
-//@ check-fail
+// A method may store a copy of its own field in its caller's list. The copy
+// borrows the integer, not the object, so the object may end first.
+//@ run-pass
 import std.vector;
 
 class Reading {
@@ -27,5 +28,5 @@ int main() {
     mut Saver saver = Saver(kept, Reading(value));
     saver.save();
   }
-  return kept[0].read();  //~ ERROR GTI-S2017
+  return kept[0].read() - 1;
 }

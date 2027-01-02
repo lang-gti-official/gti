@@ -1781,23 +1781,26 @@ def returned(name: str, gti: str, rust: str, before_gti: str, before_rust: str, 
 
 GLOBALS = Group(
     "A mutable global is like a hidden `mut` parameter of each function that uses it, itself or "
-    "through a function that it calls. Safe Rust has no such global, so its program passes the "
-    "state as `&mut State` through the same functions.", (
+    "through a function that it calls. Safe Rust has no such global, so its program passes what the "
+    "function uses through the same functions.", (
         Shape("global_state", (
             *touched("written", "void touch() { total = 5; }", "fn touch(state: &mut State) { state.total = 5; }"),
             *touched("directly", "", "", ("total = 5;", "state.total = 5;")),
-            *touched("part_of_global", "struct Whole { mut int left = 1; mut int right = 5; Whole() = default; };\n"
+            # `touch` does not change what is borrowed, so its Rust twin gets only what it uses.
+            *(replace(route, never=False) for route in touched(
+                "part_of_global", "struct Whole { mut int left = 1; mut int right = 5; Whole() = default; };\n"
                      "mut Whole whole{};\nvoid touch() { whole.right = 6; }",
                      "struct Whole { left: i32, right: i32 }\n"
-                     "fn touch(whole: &mut Whole) { whole.right = 6; }",
-                     ("touch();", "touch(&mut whole);"),
+                     "fn touch(right: &mut i32) { *right = 6; }",
+                     ("touch();", "touch(&mut whole.right);"),
                      begin=("", "let mut whole = Whole { left: 1, right: 5 };"),
-                     kept=("$M(whole.left;_)", "$M(&whole.left;_)")),
+                     kept=("$M(whole.left;_)", "$M(&whole.left;_)"))[:1]),
             *(replace(route, never=False) for route in touched(
                 "other_global", "void touch() { other = 6; }", "fn touch(other: &mut i32) { *other = 6; }",
                 ("touch();", "touch(&mut state.other);"))[:1]),
-            *touched("read_in_function", "void touch() { int now = total; }",
-                     "fn touch(state: &mut State) { let now = state.total; }"),
+            *(replace(route, never=False) for route in touched(
+                "read_in_function", "void touch() { int now = total; }",
+                "fn touch(state: &State) { let now = state.total; }", ("touch();", "touch(&state);"))[:1]),
             *through("callee", "void touch() { set(); }", "fn touch(state: &mut State) { set(state); }"),
             *through("destructor", "class Guard {\npublic:\n  Guard() {}\n  ~Guard() { set(); }\n};\n"
                      "void touch() { Guard guard{}; }",

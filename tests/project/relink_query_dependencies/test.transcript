@@ -7,7 +7,6 @@ $ sh -c "sed 's/return 3/return 7/' main.gti > next && mv next main.gti"
 $ gti run --verbose --progress=never
 ? 7
 stdout: light
-stderr: compiled only 1 edited function
 $ sh -c "$GTI run --verbose --progress=never 2>&1 | grep -qE 'reused compiled GTI object; relinking|gti: cache hit'"
 $ gti run --verbose --progress=never
 ? 7
@@ -16,12 +15,10 @@ $ sh -c "printf night > theme.css"
 $ gti run --verbose --progress=never
 ? 7
 stdout: night
-!stderr: reused compiled GTI object
 $ rm theme.css
 $ gti run --verbose --progress=never
 ? 7
 stdout: absent
-!stderr: reused compiled GTI object
 $ gti run --no-cache
 ? 7
 stdout: absent

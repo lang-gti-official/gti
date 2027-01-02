@@ -1,0 +1,6 @@
+// A record can borrow a thread-local variable inside a function.
+//@ run-pass
+struct View { int& item; View(int& source) : item(source) {} };
+thread_local mut int state = 1;
+int worker() { View v = View(state); return v.item; }
+int main() { int read = worker(); state = 4; return read - 1; }

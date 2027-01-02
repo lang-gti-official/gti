@@ -1,10 +1,12 @@
 // The RFC 0021 borrow check on GTI programs. Each function's verdict is the
 // new check's own; today's checker may disagree with it.
 #include "gti/region_check.h"
+#include "../../src/compiler/region_binder_contents.h"
 #include "../../src/compiler/regions/body.h"
 #include "../../src/compiler/regions/override.h"
 #include "../../src/compiler/regions/types.h"
 #include "gti/frontend.h"
+#include "gti/mir_effects.h"
 #include "unit_test.h"
 
 #include <algorithm>
@@ -5299,26 +5301,39 @@ void v_result() { auto t = twice<V<_>>(); V<static> v = V<static>(seven); t.take
 void w_result() { auto t = twice<V<_>>(); int k = 1; t.take(V<static>(seven), V<_>(k)); }
 void u_other() { V<_> v = other<V<_>>(); }
 void u_callable() { auto t = twice<Same>(); }
+void x_free() { int k = 1; u_free(V<_>(k)); }
+void x_nested() { int k = 1; u_nested(V<_>(k)); }
+void x_method() { int k = 1; u_method(V<_>(k)); }
+void x_static() { int k = 1; u_static(V<_>(k)); }
+void x_said() { int k = 1; u_said(V<_>(k)); }
+void v_below() { int k = 1; u_below(V<_>(k)); }
 void user() { V<static> v = V<static>(seven); u_free(v); u_nested(v); u_method(v); u_static(v); u_made(v); u_said(v); n_given(v); u_below(v); w_named(v); w_order(v, v); w_made(v); v_order(v, v); }
 int main() { user(); return 0; }
 )",
-               {{"u_free", unsupported, hidden},
-                {"u_nested", unsupported, hidden},
-                {"u_method", unsupported, hidden},
-                {"u_static", unsupported, hidden},
+               {{"u_free", accepted},
+                {"u_nested", accepted},
+                {"u_method", accepted},
+                {"u_static", accepted},
                 {"u_made", unsupported, hidden},
-                {"u_said", unsupported, hidden},
+                {"u_said", accepted},
                 {"n_given", accepted},
                 {"w_named", rejected, "must outlive"},
                 {"w_order", rejected, "must outlive"},
                 {"w_made", rejected, "must outlive"},
-                {"u_below", unsupported, hidden},
+                {"u_below", accepted},
                 {"v_order", accepted},
                 {"v_named", accepted},
                 {"v_result", accepted},
                 {"w_result", rejected, "the end of its storage"},
                 {"u_other", unsupported, hidden},
                 {"u_callable", unsupported, hidden},
+                // The body asks its callers, and a wrong one is found.
+                {"x_free", rejected, "the end of its storage"},
+                {"x_nested", rejected, "the end of its storage"},
+                {"x_method", rejected, "the end of its storage"},
+                {"x_static", rejected, "the end of its storage"},
+                {"x_said", rejected, "the end of its storage"},
+                {"v_below", accepted},
                 {"user", unsupported}},
                {}, {}, true) != 0;
 }
@@ -5787,14 +5802,10 @@ int main() { return two() + read() + after(); }
 }
 
 // Lowering can give up on a part of a body and go on. The check must not
-// accept what is left. An endless loop leaves nothing out.
+// accept what is left. An endless loop leaves nothing out. The programs below
+// are lowered completely: a marked body stands for one that is not.
 GTI_UNIT_TEST(region_check_incomplete_bodies) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
-  // One error can stand for a part that several bodies lack.
-  const int instances = check(
-      "instances", R"(
+  const std::string source = R"(
 class View<T> {
 public:
   T& borrowed;
@@ -5811,10 +5822,16 @@ int number() { int x = 1; mut View<int> v{x}; return v.invalid(); }
 int truth() { bool x = true; mut View<bool> v{x}; return v.invalid(); }
 int other() { return 1; }
 int main() { return number() + truth() + other(); }
-)",
-      {{"number", unsupported}, {"truth", unsupported}, {"other", accepted}});
-  // The error points into the macro, and the mark is on the body that uses it.
-  const int expanded = check("a macro", R"(
+)";
+  const int instances =
+      check("instances", source,
+            {{"number", accepted}, {"truth", accepted}, {"other", accepted}}) +
+      check("marked instances", source,
+            {{"number", unsupported},
+             {"truth", unsupported},
+             {"other", accepted}},
+            incompleteFunctions({"number", "truth"}));
+  const std::string macro = R"(
 import std.vector;
 class View<lifetime a> {
   int&<a> value;
@@ -5846,8 +5863,12 @@ public:
 int uses(int& x, int& y) { return first!(x, y); }
 int other() { return 1; }
 int main() { int x = 1; int y = 2; return uses(x, y) + other(); }
-)",
-                             {{"uses", unsupported}, {"other", accepted}});
+)";
+  const int expanded =
+      check("a macro", macro, {{"uses", accepted}, {"other", accepted}}) +
+      check("a marked macro", macro,
+            {{"uses", unsupported}, {"other", accepted}},
+            incompleteFunctions({"uses"}));
   return instances + expanded +
              check("incomplete bodies", R"(
 class View {
@@ -5871,7 +5892,8 @@ int endless(int n) {
 }
 int main() { return endless(3); }
 )",
-                   {{"View::invalid", unsupported}, {"endless", accepted}}) !=
+                   {{"View::invalid", rejected, "the end of its value"},
+                    {"endless", accepted}}) !=
          0;
 }
 
@@ -6635,20 +6657,23 @@ int main() { int x = 1; Plain<_> plain{}; return plain.look(x); }
 namespace {
 // Asks about the types of a program. Its functions are found by name.
 using Named = std::function<const MirFunctionInstance &(std::string_view)>;
-int askTypes(
-    const std::string &source,
-    const std::function<int(regions::TypeTable &, const Named &)> &ask) {
+int askTypes(const std::string &source,
+             const std::function<int(regions::TypeTable &, const Named &,
+                                     RegionSchemeProvider &)> &ask) {
   int failures = 1;
   FrontendOptions options;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     regions::TypeTable types(mir, schemes);
-    failures = ask(types, [&](std::string_view name) -> const auto & {
-      for (const HirFunctionInstance &function : hir.functionInstances())
-        if (function.source && function.source->name().lexeme == name)
-          return *mir.findFunctionInstance(function.id);
-      throw std::runtime_error("no such function");
-    });
+    failures = ask(
+        types,
+        [&](std::string_view name) -> const auto & {
+          for (const HirFunctionInstance &function : hir.functionInstances())
+            if (function.source && function.source->name().lexeme == name)
+              return *mir.findFunctionInstance(function.id);
+          throw std::runtime_error("no such function");
+        },
+        schemes);
   };
   const auto root = std::filesystem::path(__FILE__)
                         .parent_path()
@@ -6664,7 +6689,247 @@ int askTypes(
   return failures;
 }
 
+int askTypes(
+    const std::string &source,
+    const std::function<int(regions::TypeTable &, const Named &)> &ask) {
+  return askTypes(source,
+                  [&](regions::TypeTable &types, const Named &named,
+                      RegionSchemeProvider &) { return ask(types, named); });
+}
+
 } // namespace
+
+// The signature of a callable in a body's own type parameter has no lifetimes
+// left, only what it says about those that it binds. No program makes one that
+// says something else than its type does, so these are made by hand.
+GTI_UNIT_TEST(region_check_signature_in_a_type_parameter) {
+  return askTypes(
+      R"(
+import std.functional;
+import std.string_view;
+import std.vector;
+void add(mut std::vector<std::string_view>& list, std::string_view x) {}
+void kept<F>(F x) {}
+int main() { kept(add); return 0; }
+)",
+      [](regions::TypeTable &types, const Named &named,
+         RegionSchemeProvider &schemes) {
+        const SemanticType erased = named("kept").parameterTypes.front();
+        SchemeRegion last = 0;
+        RegionTypes made =
+            schemes.instanceRegionType(erased, [&] { return ++last; });
+        if (made.incomplete || made.types.size() != 1) {
+          std::cerr << "a signature in a type parameter: no type "
+                    << made.incomplete.value_or("") << '\n';
+          return 1;
+        }
+        RegionType right = made.types.front();
+        const std::function<void(RegionType &)> forget = [&](RegionType &type) {
+          std::ranges::fill(type.regions, regions::boundRegion);
+          std::ranges::for_each(type.arguments, forget);
+        };
+        forget(right);
+        const auto refused =
+            [&](const std::function<void(RegionBinder::Description &)>
+                    &change) {
+              RegionType type = right;
+              change(RegionBinderContents::of(type.binder));
+              bool found = false;
+              types.setReport([&](const std::string &) { found = true; });
+              types.checkSignatures(type, {}, false);
+              types.setReport({});
+              return found;
+            };
+        const RegionBinder::Description said = right.binder.printable();
+        // What the list holds outlives the reference to it.
+        if (said.regions.size() != 3 || said.bounds.size() != 1) {
+          std::cerr << "a signature in a type parameter: binds "
+                    << said.regions.size() << " with " << said.bounds.size()
+                    << " relations, kind " << int(erased.kind) << " with "
+                    << erased.arguments.size() << '\n';
+          return 1;
+        }
+        const SchemeRegion longer =
+            std::get<SchemeRegion>(said.bounds.front().longer);
+        const SchemeRegion shorter = said.bounds.front().shorter;
+        const SchemeRegion other =
+            *std::ranges::find_if(said.regions, [&](SchemeRegion region) {
+              return region != longer && region != shorter;
+            });
+        using Description = RegionBinder::Description;
+        int failures = 0;
+        bool left = true;
+        for (const auto &[what, wrong, change] :
+             std::initializer_list<std::tuple<
+                 std::string_view, bool, std::function<void(Description &)>>>{
+                 {"the same", false, [](Description &) {}},
+                 {"the same with other numbers", false,
+                  [](Description &own) {
+                    for (SchemeRegion &region : own.regions)
+                      region += 10;
+                    for (SchemeOutlives &bound : own.bounds)
+                      bound = {std::get<SchemeRegion>(bound.longer) + 10,
+                               bound.shorter + 10};
+                  }},
+                 {"turned round", true,
+                  [&](Description &own) { own.bounds = {{shorter, longer}}; }},
+                 {"one missing", true,
+                  [](Description &own) { own.bounds.clear(); }},
+                 {"one too many", true,
+                  [&](Description &own) {
+                    own.bounds.push_back({other, longer});
+                  }},
+                 {"two lifetimes swapped", true,
+                  [&](Description &own) {
+                    std::ranges::iter_swap(
+                        std::ranges::find(own.regions, longer),
+                        std::ranges::find(own.regions, shorter));
+                  }},
+                 {"another one is longer", true,
+                  [&](Description &own) { own.bounds = {{other, shorter}}; }},
+                 {"static instead", true,
+                  [&](Description &own) {
+                    own.bounds = {{staticSchemeRegion, shorter}};
+                  }},
+                 {"a lifetime that it does not bind", true,
+                  [&](Description &own) { own.bounds = {{99u, shorter}}; }},
+                 {"a lifetime more", true,
+                  [](Description &own) { own.regions.push_back(99); }},
+                 {"a lifetime less", true,
+                  [&](Description &own) { std::erase(own.regions, other); }}})
+          if (refused(change) != wrong) {
+            std::cerr << "a signature in a type parameter: " << what << '\n';
+            ++failures;
+          }
+        // One from outside that the body does not know proves nothing, and two
+        // of them are not the same one.
+        for (const bool both : {false, true}) {
+          RegionType type = right;
+          const std::function<void(RegionType &)> lose = [&](RegionType &part) {
+            for (regions::Region &region : part.regions)
+              if (both || region != regions::boundRegion ||
+                  std::exchange(left, false))
+                region = regions::lostRegions + 1;
+            std::ranges::for_each(part.arguments, lose);
+          };
+          bool found = false;
+          left = true;
+          lose(type);
+          types.setReport([&](const std::string &) { found = true; });
+          types.checkSignatures(type, {}, true);
+          types.setReport({});
+          if (!found) {
+            std::cerr << "a signature in a type parameter: lost lifetimes\n";
+            ++failures;
+          }
+        }
+        // The lifetime that no relation names, as one from outside. The
+        // signature then binds one less; if it still says three, it does not
+        // fit.
+        for (const auto &[what, region, less, wrong] : std::initializer_list<
+                 std::tuple<std::string_view, regions::Region, bool, bool>>{
+                 {"one that the body knows", 7, true, false},
+                 {"one that the body does not know", regions::lostRegions + 1,
+                  true, true},
+                 {"one too many is bound", 7, false, true}}) {
+          RegionType type = made.types.front();
+          const std::function<void(RegionType &)> name = [&](RegionType &part) {
+            for (regions::Region &own : part.regions)
+              own = own == other ? region : regions::boundRegion;
+            std::ranges::for_each(part.arguments, name);
+          };
+          name(type);
+          if (less)
+            std::erase(RegionBinderContents::of(type.binder).regions, other);
+          bool found = false;
+          types.setReport([&](const std::string &) { found = true; });
+          types.checkSignatures(type, {}, true);
+          types.setReport({});
+          if (found != wrong) {
+            std::cerr << "a signature in a type parameter: " << what << '\n';
+            ++failures;
+          }
+        }
+        return failures;
+      });
+}
+
+// The call of a closure is no slot, so a body that has the closure's type as
+// its type parameter does not know the lifetimes from outside in there. Each
+// stays one of its own, is not `static` and proves nothing, also not as a slot.
+GTI_UNIT_TEST(region_check_lifetimes_that_a_body_does_not_know) {
+  return askTypes(
+      R"(
+import std.string_view;
+import std.utility;
+void run<F>(F f) {}
+void go<lifetime a, lifetime b>(std::string_view<a> x, std::string_view<b> y) {
+  auto c = [](std::string_view<a> p, std::string_view<b> q, std::string_view<b> r,
+              std::string_view s, std::string_view<static> t) -> void {};
+  run(std::move(c));
+}
+int main() { go("x", "y"); return 0; }
+)",
+      [](regions::TypeTable &types, const Named &named) {
+        const MirFunctionInstance &run = named("run");
+        const regions::SignatureShape *known = types.signature(
+            {SchemeOwner::Kind::Function, run.declaration},
+            MirBodyKind::Function, run.id, nullptr, run.typeArguments,
+            run.parameterTypes, &run.returnType);
+        if (!known || known->substitution.types.size() != 1) {
+          std::cerr << "no signature with one type parameter\n";
+          return 1;
+        }
+        const auto &[id, closure] = *known->substitution.types.begin();
+        std::vector<regions::Region> calls;
+        const std::function<void(const RegionType &)> collect =
+            [&](const RegionType &part) {
+              calls.insert(calls.end(), part.regions.begin(),
+                           part.regions.end());
+              std::ranges::for_each(part.arguments, collect);
+            };
+        collect(closure);
+        int failures = 0;
+        const auto expect = [&](bool right, std::string_view what) {
+          if (!right) {
+            std::cerr << "a lifetime that the body does not know: " << what
+                      << '\n';
+            ++failures;
+          }
+        };
+        expect(calls.size() == 5, "another number of lifetimes");
+        if (calls.size() != 5)
+          return 1;
+        expect(regions::isLost(calls[0]) && regions::isLost(calls[1]),
+               "it seems to be known");
+        expect(calls[0] != calls[1], "two are the same");
+        expect(calls[1] == calls[2], "one is two");
+        expect(calls[3] == regions::boundRegion, "a bound one is none");
+        expect(calls[4] == regions::staticRegion, "`static` is lost");
+
+        const auto reports = [&](const auto &act) {
+          std::vector<std::string> found;
+          types.setReport([&](std::string why) { found.push_back(why); });
+          act();
+          types.setReport({});
+          return found;
+        };
+        // As a slot.
+        regions::SignatureShape wrong = *known;
+        wrong.substitution.types.at(id) =
+            RegionType{.erased = named("go").parameterTypes.front(),
+                       .regions = {calls[0]}};
+        const auto slot = reports([&] {
+          (void)types.written(
+              wrong, RegionType{.erased = SemanticType::typeParameter(id)});
+        });
+        expect(slot ==
+                   std::vector<std::string>{"a slot with a lifetime that the "
+                                            "body does not know"},
+               "it became a slot");
+        return failures;
+      });
+}
 
 // A program can't make these: the front end only converts to a signature of the
 // same form. If it ever let another one through, that must not pass for proven.
@@ -7389,6 +7654,503 @@ int read() {
 }
 }
 )");
+}
+
+// Whoever ends a value asks what the class of the value says. So every
+// operation of MIR is in one of two lists: it ends a value and asks, or it ends
+// none, and the list says why. A new operation is in neither, and the case
+// fails. One that ends a value needs a place in regions/body.cpp that asks, and
+// a program `object_end_*` that this place refuses.
+template <typename Kind> struct EndsNothing {
+  std::string_view why;
+  std::vector<Kind> kinds;
+};
+template <typename Kind>
+int checkEnds(std::string_view what, std::size_t count,
+              const std::vector<Kind> &asks,
+              const std::vector<EndsNothing<Kind>> &others) {
+  int failures = 0;
+  const auto fail = [&](Kind kind, std::string_view why) {
+    std::cerr << what << ' ' << name(kind) << ": " << why << '\n';
+    ++failures;
+  };
+  std::map<Kind, int> listed;
+  for (const Kind kind : asks)
+    ++listed[kind];
+  for (const EndsNothing<Kind> &group : others)
+    for (const Kind kind : group.kinds)
+      ++listed[kind];
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto kind = static_cast<Kind>(i);
+    if (listed[kind] != 1)
+      fail(kind, listed[kind] == 0
+                     ? "does it end a value? It is in neither list"
+                     : "it is listed twice");
+  }
+  return failures;
+}
+
+// Each lifetime that the source writes in a callable's result is its own, also
+// where the type is an argument in an expression.
+GTI_UNIT_TEST(region_check_written_result_with_two_lifetimes) {
+  return check("written result", R"(
+import std.async;
+import std.functional;
+import std.optional;
+import std.string_view;
+class Two<lifetime a, lifetime z> {
+public:
+  std::string_view<a> first;
+  std::string_view<z> second;
+  Two(std::string_view<a> first, std::string_view<z> second)
+      : first(first), second(second) {}
+};
+void same<lifetime a, lifetime z>(std::string_view<a> x, std::string_view<z> y) {
+  auto made = std::optional<std::function_ptr<Two<a, z>()>>();
+}
+void task<lifetime a, lifetime z>(std::string_view<a> x, std::string_view<z> y) {
+  auto made = std::optional<std::function<std::task<Two<a, z>>()>>();
+}
+std::optional<std::function_ptr<Two<a, z>()>> swapped<lifetime a, lifetime z>(
+    std::string_view<a> x, std::string_view<z> y) {
+  return std::optional<std::function_ptr<Two<z, a>()>>();
+}
+int main() { return 0; }
+)",
+               {{"same", accepted},
+                {"task", accepted},
+                {"swapped", rejected, "must outlive the result's lifetime"}},
+               {}, {}, true);
+}
+
+// The object ends while its variable goes on. Both that and the end of the
+// variable ask for its lifetimes, so each is enough alone.
+GTI_UNIT_TEST(region_check_object_replaced_before_its_variable_ends) {
+  return check("object replaced", R"(
+import std.memory;
+import std.optional;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Slot<lifetime z> {
+public:
+  mut std::string_view<z> text;
+  Slot(std::string_view<z> text) : text(text) {}
+};
+class Ref<T, lifetime z> {
+  T&<z> target;
+public:
+  Ref(T&<z> target) : target(target) {}
+};
+// `seen` can only exist while `a` outlives `z`, so the destructor may count on it.
+class Keeper<lifetime a, lifetime z> {
+  std::vector<Ref<std::string_view<a>, z>> seen;
+  std::shared_ptr<std::ref_cell<Slot<z>>> out;
+public:
+  mut std::string_view<a> text;
+  Keeper(std::shared_ptr<std::ref_cell<Slot<z>>> out, std::string_view<a> text)
+      : seen(std::vector<Ref<std::string_view<a>, z>>()), out(std::move(out)), text(text) {}
+  ~Keeper() { mut auto slot = this.out->borrow_mut(); (*slot).text = this.text; }
+};
+int reset() {
+  auto out = std::make_shared<std::ref_cell<Slot<_>>>(Slot("first"));
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    mut Keeper<_, _> keeper{out.clone(), "start"};
+    mut std::optional<Keeper<_, _>> maybe{std::move(keeper)};
+    (*maybe).text = local.view();
+    maybe.reset();
+  }
+  auto last = out->borrow();
+  return (*last).text.size() > 0 ? 0 : 1;
+}
+int assigned() {
+  auto out = std::make_shared<std::ref_cell<Slot<_>>>(Slot("first"));
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    mut Keeper<_, _> keeper{out.clone(), "start"};
+    keeper.text = local.view();
+    keeper = Keeper<_, _>(out.clone(), "again");
+  }
+  auto last = out->borrow();
+  return (*last).text.size() > 0 ? 0 : 1;
+}
+int resetLiteral() {
+  auto out = std::make_shared<std::ref_cell<Slot<_>>>(Slot("first"));
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    mut Keeper<_, _> keeper{out.clone(), "start"};
+    mut std::optional<Keeper<_, _>> maybe{std::move(keeper)};
+    (*maybe).text = "longer lived";
+    maybe.reset();
+  }
+  auto last = out->borrow();
+  return (*last).text.size() > 0 ? 0 : 1;
+}
+int assignedLiteral() {
+  auto out = std::make_shared<std::ref_cell<Slot<_>>>(Slot("first"));
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    mut Keeper<_, _> keeper{out.clone(), "start"};
+    keeper.text = "longer lived";
+    keeper = Keeper<_, _>(out.clone(), "again");
+  }
+  auto last = out->borrow();
+  return (*last).text.size() > 0 ? 0 : 1;
+}
+int main() { return 0; }
+)",
+               {{"reset", rejected, "the end of its value"},
+                {"assigned", rejected, "the end of its value"},
+                {"resetLiteral", accepted},
+                {"assignedLiteral", accepted}},
+               {}, {}, true);
+}
+
+GTI_UNIT_TEST(region_check_every_end_of_a_value_asks) {
+  using M = MirInstructionKind;
+  int failures = checkEnds<M>(
+      "instruction", std::size_t(M::Count),
+      // `Generator::end` asks for the first two, `Generator::store` for what an
+      // assignment replaces.
+      {M::Drop, M::CleanupBeforeAssign, M::Assign},
+      {{"runs a body, which ends its own values; the call answers for its "
+        "signature",
+        {M::Call, M::CallBody, M::Construct, M::InitializeBase}},
+       {"the place is empty before", {M::Initialize, M::AllocateObject}},
+       {"moves the duty to end a value, and does not end it",
+        {M::Move, M::Lifecycle}},
+       {"reads, computes or borrows",
+        {M::Compute, M::Load, M::Borrow, M::ActivateBorrow, M::CallInput,
+         M::EndBorrow, M::ParkRangeCursor, M::RestoreRangeCursor}},
+       {"changes a number or an address", {M::Modify}},
+       {"globals hold only `static`",
+        {M::EnsureThreadLocal, M::DrainThreadLocals, M::BeginThreadLocals}},
+       {"the state of an async frame. Its body ends its variables",
+        {M::AsyncCurrentWaker, M::AsyncLoadState, M::AsyncStoreState,
+         M::AsyncComplete}}});
+  using O = MirOperation;
+  failures += checkEnds<O>(
+      "operation", mirOperationCount, {},
+      {{"computes a value. What it replaces is the instruction's to end",
+        {O::None,
+         O::Literal,
+         O::EnumConstant,
+         O::Aggregate,
+         O::Index,
+         O::Identity,
+         O::Convert,
+         O::Closure,
+         O::NativeCallback,
+         O::FunctionItem,
+         O::PayloadConstruct,
+         O::PayloadExtract,
+         O::AddressOf,
+         O::PointerAdd,
+         O::PointerSubtract,
+         O::PointerDifference,
+         O::Comma,
+         O::Add,
+         O::Subtract,
+         O::Multiply,
+         O::Divide,
+         O::Remainder,
+         O::BitwiseAnd,
+         O::BitwiseOr,
+         O::BitwiseXor,
+         O::ShiftLeft,
+         O::ShiftRight,
+         O::Equal,
+         O::NotEqual,
+         O::Less,
+         O::LessEqual,
+         O::Greater,
+         O::GreaterEqual,
+         O::Positive,
+         O::Negate,
+         O::LogicalNot,
+         O::BitwiseNot,
+         O::Assign,
+         O::AddAssign,
+         O::SubtractAssign,
+         O::MultiplyAssign,
+         O::DivideAssign,
+         O::RemainderAssign,
+         O::BitwiseAndAssign,
+         O::BitwiseOrAssign,
+         O::BitwiseXorAssign,
+         O::ShiftLeftAssign,
+         O::ShiftRightAssign,
+         O::PreIncrement,
+         O::PreDecrement,
+         O::PostIncrement,
+         O::PostDecrement}}});
+  using I = IntrinsicKind;
+  const std::vector<I> asks{I::ObjectDestroy, I::OptionalStorageReset,
+                            I::PolymorphicStorageReset,
+                            I::ConstantDestroyChars};
+  failures += checkEnds<I>(
+      "intrinsic", intrinsicKindCount, asks,
+      {{"no library type has this storage any more, and a program cannot name "
+        "it",
+        {I::OptionalStorageConstruct}},
+       {"runs a body, which ends its own values; the call answers for its "
+        "signature",
+        {I::DefaultTypeParameterConstruction, I::FunctionPointerInvoke,
+         I::ExactTypeParameterConstruction, I::MetaConstruct,
+         I::ObjectConstruct, I::ObjectConstructOwned}},
+       {"the runtime ends the task, and `runTask` asks for it",
+        {I::ThreadSpawn, I::ThreadScope}},
+       {"the task was asked for when it started; its result moves out",
+        {I::ThreadJoin, I::ThreadResultTake, I::ThreadAutoJoin}},
+       {"a class with a borrow cannot be stored there (GTI-S2019)",
+        {I::PolymorphicStorageConstruct}},
+       {"a task runs to its end, where its body ends its variables; a task "
+        "that a group owns borrows nothing (GTI-S2140)",
+        {I::AsyncTaskTake, I::AsyncTaskRelease, I::AsyncTaskAdopt,
+         I::AsyncGroupRelease, I::AsyncWakerResume}},
+       {"moves or exchanges values, and each stays somewhere",
+        {I::Move, I::UniqueOwnerSwap, I::UniqueOwnerUpcast,
+         I::SharedOwnerFromUnique, I::SharedOwnerSwap, I::SharedOwnerUpcast,
+         I::RestoringExchange, I::RestoringSwap, I::RestoringIndexedSwap,
+         I::ObjectRelocate, I::ObjectRelocateRange, I::ObjectTake,
+         I::ObjectInitializeOwned, I::ObjectRelocateOwned}},
+       {"only allocates, or frees bytes without an object",
+        {I::AllocateUniqueOwner, I::ConstantAllocate, I::ConstantRelease}},
+       {"makes a value, a borrow or an address",
+        {I::UniqueOwnerBorrow,
+         I::UniqueOwnerBorrowMut,
+         I::OptionalStorageRead,
+         I::OptionalStorageReadMut,
+         I::PolymorphicStorageRead,
+         I::PolymorphicStorageReadMut,
+         I::EraseReference,
+         I::EraseReferenceMut,
+         I::RestoreReference,
+         I::RestoreReferenceMut,
+         I::FunctionPointerFromItem,
+         I::ThreadHandleEmpty,
+         I::MutexGuardRead,
+         I::MutexGuardReadMut,
+         I::SharedOwnerEmpty,
+         I::SharedOwnerClone,
+         I::SharedOwnerBorrow,
+         I::MetaFieldGet,
+         I::MetaFieldGetMut,
+         I::RawBorrow,
+         I::RawBorrowMut,
+         I::RawPointerConversion,
+         I::TextViewFromAddress,
+         I::CStringFromAddress,
+         I::ObjectBorrowOwned,
+         I::ObjectBorrowOwnedMut,
+         I::TextViewNarrow,
+         I::AsyncTaskFrame,
+         I::AsyncGroupMake,
+         I::AsyncWakerNone,
+         I::ConstantConstructText}},
+       {"numbers, flags and locks only",
+        {I::NumericTypeParameterConversion,
+         I::NumericAliasConversion,
+         I::UniqueOwnerIsNull,
+         I::IntegerWrappingAdd,
+         I::IntegerWrappingSubtract,
+         I::IntegerWrappingMultiply,
+         I::IntegerSaturatingAdd,
+         I::IntegerSaturatingSubtract,
+         I::IntegerSaturatingMultiply,
+         I::IntegerAddOverflows,
+         I::IntegerSubtractOverflows,
+         I::IntegerMultiplyOverflows,
+         I::StorageBoundsCheck,
+         I::OptionalStorageHasValue,
+         I::PolymorphicStorageHasValue,
+         I::StringViewSize,
+         I::StringViewEmpty,
+         I::ArrayRangeBegin,
+         I::ArraySize,
+         I::ThreadJoinable,
+         I::AtomicLoad,
+         I::AtomicStore,
+         I::AtomicExchange,
+         I::AtomicCompareExchange,
+         I::AtomicWait,
+         I::AtomicNotifyOne,
+         I::AtomicNotifyAll,
+         I::MutexLock,
+         I::MutexUnlock,
+         I::MutexGuardActive,
+         I::MutexLockFailure,
+         I::SharedOwnerIsNull,
+         I::SharedOwnerUseCount,
+         I::SimdAdd,
+         I::SimdSubtract,
+         I::SimdMultiply,
+         I::SimdDivide,
+         I::SimdEqual,
+         I::SimdLess,
+         I::EnumUnderlyingValue,
+         I::ObjectSize,
+         I::ObjectAlignment,
+         I::AtomicFetchAddWrapping,
+         I::AtomicFetchSubWrapping,
+         I::AsyncTaskReady,
+         I::AsyncGroupSlot,
+         I::AsyncWakerIsNone,
+         I::AsyncWakerDone,
+         I::AsyncWakerNext,
+         I::AsyncWakerSetNext,
+         I::AsyncWakerWaiter,
+         I::AsyncWakerSetWaiter,
+         I::AsyncWakerWait,
+         I::AsyncWakerSetWait,
+         I::AsyncWakerSibling,
+         I::AsyncWakerSetSibling,
+         I::AsyncWakerFlags,
+         I::AsyncWakerSetFlags,
+         I::AsyncWakerPark,
+         I::AsyncWakerSetPark,
+         I::AsyncWakerWaitToken,
+         I::AsyncWakerSetWaitToken,
+         I::AsyncWakerGroup,
+         I::AsyncWakerSetGroup,
+         I::AsyncReportBegin,
+         I::AsyncWakerReport,
+         I::AsyncFailureCleanupActive}},
+       {"checks something, or ends the program",
+        {I::RequireKey, I::RequireContainerArgument, I::Panic,
+         I::FailEmptyOwner, I::FailInactiveValue, I::FailInactiveError,
+         I::RequireVacantStorage, I::RequireLiveStorage,
+         I::RequireRelocationCapacity, I::RequireRelocationSource,
+         I::RequireRelocationDestination, I::RequireAllocation}},
+       {"a fact of the source, known while compiling",
+        {I::None,
+         I::SyntaxSize,
+         I::SyntaxText,
+         I::SyntaxKind,
+         I::SyntaxAdjacent,
+         I::SyntaxRawText,
+         I::SyntaxInterpolations,
+         I::SyntaxLex,
+         I::SyntaxRawSpan,
+         I::SyntaxSlice,
+         I::SyntaxGroup,
+         I::SyntaxSpan,
+         I::SyntaxLiteral,
+         I::SyntaxStringLiteral,
+         I::SyntaxPunctuation,
+         I::SyntaxIdentifier,
+         I::SyntaxKeyword,
+         I::SyntaxFresh,
+         I::SyntaxReference,
+         I::SyntaxJoin,
+         I::SyntaxParse,
+         I::SyntaxSplice,
+         I::SyntaxFail,
+         I::SyntaxFailRelated,
+         I::SyntaxReadStringLiteral,
+         I::SyntaxStringValue,
+         I::SyntaxSourceSpan,
+         I::MacroCaller,
+         I::MacroDefinition,
+         I::MacroPackageName,
+         I::MacroHasDependency,
+         I::MacroDependency,
+         I::MacroRead,
+         I::MacroFileFound,
+         I::MacroFileContents,
+         I::MacroFilePath,
+         I::MacroFileSpan,
+         I::SourceFileName,
+         I::SourceFunctionName,
+         I::SourceLine,
+         I::SourceColumn,
+         I::SourceExpressionText,
+         I::MetaFieldCount,
+         I::MetaFieldName,
+         I::MetaFieldIsPublic,
+         I::MetaFieldHasDefault,
+         I::MetaTypeName,
+         I::MetaTypeIdentity,
+         I::MetaTypeKind,
+         I::MetaFieldAttributeCount,
+         I::MetaFieldHasAttribute,
+         I::MetaTypeAttributeCount,
+         I::MetaTypeHasAttribute,
+         I::MetaTypeTrait,
+         I::MetaTypeRelation,
+         I::MetaEnumeratorCount,
+         I::MetaEnumeratorName,
+         I::MetaEnumeratorValue,
+         I::MetaPayloadCount,
+         I::MetaPayloadName,
+         I::MetaBaseCount,
+         I::MetaArgumentCount,
+         I::MetaMethodCount,
+         I::MetaMethodName,
+         I::MetaMethodTrait,
+         I::MetaMethodParameterCount,
+         I::MetaParameterName,
+         I::MetaConstructorCount,
+         I::MetaConstructorParameterCount,
+         I::MetaConstructorParameterName,
+         I::MetaDeclarationLine,
+         I::MetaDeclarationFile,
+         I::MetaTypePrimaryName,
+         I::MetaFieldAttribute,
+         I::MetaTypeAttribute,
+         I::MetaFieldDefault,
+         I::ConstantEvaluation}}});
+  // `Generator::intrinsic` asks by this effect.
+  for (std::size_t i = 0; i < intrinsicKindCount; ++i) {
+    const auto kind = static_cast<I>(i);
+    if (effects(kind).dropsValue !=
+        (std::ranges::find(asks, kind) != asks.end())) {
+      std::cerr << name(kind) << ": its effects and the list disagree\n";
+      ++failures;
+    }
+  }
+  return failures;
+}
+
+// The inline storage of an erased value does not name the class in it, so
+// nobody could ask that class what its destructor counts on. No class with a
+// borrow gets there. Without this rule the construction would have to prove it.
+GTI_UNIT_TEST(region_check_inline_storage_takes_no_borrow) {
+  const auto refused = [](const std::string &field, const std::string &value) {
+    const auto root = std::filesystem::path(__FILE__)
+                          .parent_path()
+                          .parent_path()
+                          .parent_path() /
+                      "stdlib";
+    const std::unordered_map<std::string, std::string> overlay{
+        {std::filesystem::weakly_canonical(root / "std/array.gti").string(),
+         "export module array;\nimport std.polymorphic;\n"
+         "import std.string_view;\nnamespace std {\n"
+         "class Shape { public: Shape() {} virtual int area() { return 0; } "
+         "};\n"
+         "class Named<lifetime a> : public Shape {\n  " +
+             field + " name;\npublic:\n  Named(" + field +
+             " name) : Shape(), name(name) {}\n};\n"
+             "void keep() {\n"
+             "  mut gti_internal::polymorphic_storage<Shape, 64, 8> slot =\n"
+             "      gti_internal::polymorphic_storage<Shape, 64, 8>();\n"
+             "  gti_internal::polymorphic_storage_construct(slot, Named<_>(" +
+             value + "));\n}\n}\n"}};
+    const auto result =
+        Frontend({}).analyze(std::filesystem::current_path() / "regions.gti",
+                             "import std.array;\nint main() { return 0; }\n",
+                             {root / "prelude.gti"}, overlay, {root});
+    return std::ranges::any_of(
+        result.diagnostics, [](const Diagnostic &diagnostic) {
+          return diagnostic.code == "GTI-S2019" &&
+                 diagnostic.message.contains("no checked borrowed state");
+        });
+  };
+  return int(!refused("std::string_view<a>", "\"text\"")) +
+         int(refused("int", "1"));
 }
 
 // The two views exchange what they borrow.
@@ -10892,16 +11654,20 @@ class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 int read(V<_> v) { return v.n; }
 std::function_ptr<int(X)> specific<X>(std::function_ptr<int(X)> f, X x) { return f; }
 void given<F>(F f) requires outlives<F, static> {}
-void bad() {
+void narrowed() {
  int k = 1;
  std::function_ptr<int(V<_>)> f{read};
- auto narrowed = specific(f, V(k));
- given(narrowed);
+ auto narrow = specific(f, V(k));
+ given(narrow);
 }
+void given_in_place<F>(mut F& f) requires outlives<F, static> {}
+void bad<lifetime a>(mut std::function_ptr<int(V<a>)>& f) { given_in_place(f); }
 void good() { std::function_ptr<int(V<_>)> f{read}; given(f); }
 int main() { return 0; }
 )",
-               {{"bad", rejected}, {"good", accepted}});
+               // A pointer for a short lifetime serves for `static`, except
+               // behind a `mut` reference. Rust agrees on both.
+               {{"narrowed", accepted}, {"bad", rejected}, {"good", accepted}});
 }
 
 // Erasure retains separate callable places and distinguishes callable-only

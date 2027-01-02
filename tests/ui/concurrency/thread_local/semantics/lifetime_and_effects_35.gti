@@ -1,6 +1,7 @@
-// Lifetime and effects: a checked loan proves that the same TLS slot is already initialized.
-//@ check-pass
+// Refused: `other` is read while `value` is borrowed. The first read of `other` runs
+// its initializer, which changes `value`. That it has already run is not looked
+// at. The `_ok` twin borrows `value` after the last read of `other`.
 //@ execution-profile: concurrent
 thread_local mut int value = 1;
 void modify() { value = 2; }
-int initialize() { modify(); return 4; } thread_local mut int other = initialize(); int main() { int warmed = other; int& ready = other; int& borrowed = value; int copied = other; return warmed + ready + borrowed + copied; }
+int initialize() { modify(); return 4; } thread_local mut int other = initialize(); int main() { int warmed = other; int& ready = other; int& borrowed = value; int copied = other; return warmed + ready + borrowed + copied; }  //~ ERROR GTI-S2045 This call accesses persistent storage through an overlapping path

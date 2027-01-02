@@ -49,6 +49,13 @@ LLVM_ONLY_FAILURE_CASES = {
         "later callable wrapper initializer failed",
     ),
 }
+REJECTION_CASES = {
+    "llvm_callable_borrow_reject": ("GTI-S2127",),
+    "llvm_erased_class_mutable_relay_reject": (
+        "error[GTI-S2145]: Cannot prove the lifetime requirements of relay_mut.",
+        "The checker could not resolve a restored object whose borrows a store could replace.",
+    ),
+}
 LLVM_ENDPOINTS = (
     Endpoint("llvm", "O0"),
     Endpoint("llvm", "O1"),
@@ -112,6 +119,28 @@ def run_case(
             raise AssertionError(f"{name} {endpoint}: {result}")
         results.append(result)
     return results
+
+
+def reject_case(gti: Path, root: Path, work: Path, name: str,
+                diagnostics: tuple[str, ...], env: dict[str, str]) -> None:
+    preserved = work / f"{name}-rejected"
+    preserved.write_bytes(b"preserve")
+    result = subprocess.run(
+        [str(gti), str(root / "tests" / "fixtures" / f"{name}.gti"),
+         "--backend", "llvm", "-O3", "-o", str(preserved)],
+        cwd=root,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    if (
+        result.returncode != 65
+        or any(text not in result.stderr for text in diagnostics)
+        or preserved.read_bytes() != b"preserve"
+    ):
+        raise AssertionError(f"{name}: borrow rejection drift: {result}")
 
 
 def allocation_free_object(gti: Path, root: Path, work: Path, env: dict[str, str]) -> int:
@@ -238,24 +267,8 @@ def main() -> None:
             if any(result.observable != expected for result in results[1:]):
                 raise AssertionError(f"{name}: native failure drift: {results}")
 
-        rejection = root / "tests" / "fixtures" / "llvm_callable_borrow_reject.gti"
-        preserved = work / "rejected"
-        preserved.write_bytes(b"preserve")
-        result = subprocess.run(
-            [str(gti), str(rejection), "--backend", "llvm", "-O3", "-o", str(preserved)],
-            cwd=root,
-            env=env,
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=60,
-        )
-        if (
-            result.returncode != 65
-            or "GTI-S2127" not in result.stderr
-            or preserved.read_bytes() != b"preserve"
-        ):
-            raise AssertionError(f"borrow rejection drift: {result}")
+        for name, diagnostics in REJECTION_CASES.items():
+            reject_case(gti, root, work, name, diagnostics, env)
 
         owned_size = allocation_free_object(gti, root, work, env)
         costs = cost_evidence(gti, root, work, env)

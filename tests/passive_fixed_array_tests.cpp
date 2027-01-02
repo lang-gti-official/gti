@@ -147,7 +147,7 @@ int main() {
   }
   expect(arrays == 7,
          "fixture reaches both integer and all passive array shapes");
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "typed passive array programs verify");
   expectNativeEmission(frontend, "passive arrays construct final storage "
                                  "without default staging");

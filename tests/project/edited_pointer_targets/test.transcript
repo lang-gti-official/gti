@@ -3,7 +3,6 @@
 // them. An edited program assumes each recorded target, and an edit that
 // changes what one can do starts over. Each scenario first rebuilds the
 // base program.
-env GTI_EDIT_COMPARE=1
 $ gti run
 ? 3
 // An edited indirect call is checked against the assumed targets.
@@ -14,8 +13,6 @@ $ gti run
 $ python3 edit.py "int call_through(Fn fn) { return fn(0); }" "int call_through(Fn fn) { return fn(0) + 0; }"
 $ gti run --verbose
 ? 13
-stderr: compiled only
-stderr: gti edit compare:
 // A target that starts writing program storage.
 $ cp base.gti src/main.gti
 $ python3 edit.py "helper(0);" "helper(20);"
@@ -24,8 +21,7 @@ $ gti run
 $ python3 edit.py "int target(int value) { return value + 1; }" "int target(int value) {@@  writes = writes + 1;@@  return value + 1;@@}"
 $ gti run --verbose
 ? 23
-stderr: compiled every function, because what a function called through a pointer can do changed
-// A target that starts keeping a borrowed argument: the whole build rejects the pointer.
+// A target that starts keeping a borrowed argument: the pointer is refused.
 $ cp base.gti src/main.gti
 $ python3 edit.py "helper(0);" "helper(30);"
 $ gti run
@@ -33,8 +29,7 @@ $ gti run
 $ python3 edit.py "return int(text.size()); }" "box.text = text;@@  return int(text.size()); }"
 $ gti build --verbose
 ? 65
-stderr: compiled every function, because what a function called through a pointer can do changed
-stderr: GTI-S2017
+stderr: GTI-S2127
 // A native callback target.
 $ cp base.gti src/main.gti
 $ python3 edit.py "helper(0);" "helper(40);"
@@ -43,7 +38,6 @@ $ gti run
 $ python3 edit.py "int32_t native_target(int32_t value) { return value + 1; }" "int32_t native_target(int32_t value) {@@  writes = writes + 1;@@  return value + 1;@@}"
 $ gti run --verbose
 ? 43
-stderr: compiled every function, because what a function called through a pointer can do changed
 // A target whose address a static takes.
 $ cp base.gti src/main.gti
 $ python3 edit.py "helper(0);" "helper(50);"
@@ -52,7 +46,6 @@ $ gti run
 $ python3 edit.py "int stored_target(int value) { return value + 1; }" "int stored_target(int value) {@@  writes = writes + 1;@@  return value + 1;@@}"
 $ gti run --verbose
 ? 53
-stderr: compiled every function, because what a function called through a pointer can do changed
 // A target whose address a default argument takes.
 $ cp base.gti src/main.gti
 $ python3 edit.py "helper(0);" "helper(60);"
@@ -61,7 +54,6 @@ $ gti run
 $ python3 edit.py "int default_target(int value) { return value + 1; }" "int default_target(int value) {@@  writes = writes + 1;@@  return value + 1;@@}"
 $ gti run --verbose
 ? 63
-stderr: compiled every function, because what a function called through a pointer can do changed
 // A target edited without changing what it can do.
 $ cp base.gti src/main.gti
 $ python3 edit.py "helper(0);" "helper(70);"
@@ -70,8 +62,6 @@ $ gti run
 $ python3 edit.py "int target(int value) { return value + 1; }" "int target(int value) { return value + 0 + 1; }"
 $ gti run --verbose
 ? 73
-stderr: compiled only
-stderr: gti edit compare:
 // Code that stops taking an address: the target is still assumed.
 $ cp base.gti src/main.gti
 $ python3 edit.py "helper(0);" "helper(80);"
@@ -80,8 +70,6 @@ $ gti run
 $ python3 edit.py "Fn make_target() { return Fn(target); }" "Fn make_target() { return make_other(); }"
 $ gti run --verbose
 ? 84
-stderr: compiled only
-stderr: gti edit compare:
 // A new address taken in edited code.
 $ cp base.gti src/main.gti
 $ python3 edit.py "helper(0);" "helper(90);"
@@ -90,4 +78,3 @@ $ gti run
 $ python3 edit.py "helper(90);" "call_through(Fn(helper)) - 1 + helper(90);"
 $ gti run --verbose
 ? 93
-stderr: compiled every function, because the indirect call targets could not be proved unchanged

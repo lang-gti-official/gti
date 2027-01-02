@@ -9,7 +9,7 @@ int main() {
   mut int owner = 1;
   mut MutView first = MutView(owner);
   owner = 2;  //~ ERROR GTI-S2017 overlapping borrow may still be live
-  mut MutView second = MutView(owner);
+  mut MutView second = MutView(owner);  //~ ERROR GTI-S2017 A mutable call cannot use storage while a reference borrowed from it may still be live.
   mut int& first_value = first.get();
   mut int& second_value = second.get();
   return first_value + second_value;

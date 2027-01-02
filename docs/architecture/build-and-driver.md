@@ -63,23 +63,11 @@ introducing another store or a second set of invalidation rules.
 
 ### Reuse and the borrow check of RFC 0021
 
-For pre-switch qualification, `GTI_REQUIRE_REGIONS=1` makes a full frontend
-request require both the existing checks and a complete RFC 0021 judgment.
+Every full frontend request needs a complete RFC 0021 judgment.
 It checks the widest diagnostic program before executable trimming, including
 otherwise unused constructors and constant instances. A gap in that lowering
 is an error. The compiler keeps structural, publication and await checks in
-force. A caller-store rejection retains its exact destination root and
-retained loan alongside the rejecting body and instruction. This typed witness
-distinguishes that rule from persistent-storage rejections with the same
-diagnostic category; it grants no permission to accept the store. Native proof
-transfer must account for the exact obligation, not filter a diagnostic code.
-Verification retains encountered exact caller-store rejections and continues
-the ordinary loan-state walk. It deduplicates worklist visits by operation,
-destination and retained group, and preserves a later independent failure.
-The body remains invalid and cannot acquire a verification receipt. This is
-not a complete retention inventory: earlier failures can stop the walk, and
-unresolved effects remain unresolved. A captured destination may have a symbol
-root, so a witness alone never proves a formal-parameter relation.
+force.
 Only the final lowering attempt contributes diagnostics. The editor
 uses this path for full verification. Partial editor queries provide no
 evidence that a program passed.
@@ -106,21 +94,8 @@ admission both replay transformation claims from the retained source, even
 when compiler validation is disabled or callers claim all prior checks passed.
 The proof and rewrite records remain owned by the detached lowered program.
 
-The off-by-default qualification switch `GTI_NATIVE_BORROW_CHECK=1` (or
-`BorrowCheckOptions::enforce`) enables native admission for the exact
-witnessed nonstatic caller-store rule, including retained text. It requires a
-fresh complete native judgment, retained source authority and canonical optimizer replay.
-The same private context can defer an overlap between exact direct binding
-paths and a local loan with no parent or hidden dependencies. Fields, bases
-and constant indices retain their physical storage root; ambiguous paths,
-dereferences, accessors and persistent symbols do not qualify. Availability,
-permissions, publication and unknown-effect checks remain mandatory, as do
-all later state updates. Only the complete native judgment can authorize the
-resulting program; a provisional graph alone cannot execute. Other legacy
-rules remain active. Missing authority rejects instead of selecting a legacy path.
-Replacing a stored view can still conservatively retain the previous owner's
-borrow, including when every branch assigns a new live owner. Such safe
-overwrite-then-release programs remain a known false rejection.
+Only the complete judgment can authorize a program; a provisional graph alone
+cannot execute. Missing authority rejects it.
 Native erasure preserves the input reference's lifetime and access. Read-only
 restoration propagates the erased input's loans to every restored lifetime slot.
 Until operation-scoped unknown lifetimes are implemented, mutable restoration
@@ -131,10 +106,6 @@ can obtain complete proof; retained reads must still end before owner mutation
 or expiry. The native erasure project tests both executable behavior and
 refusal with compiler validation disabled, and its unit tests require actual
 frontend proof issuance without observation callbacks or ignored diagnostics.
-The required safe reference-field and reference-capture restoration cases,
-including the output-view case, remain switch prerequisites.
-This does not switch the compiler default or complete the RFC acceptance gates.
-
 Native reporting retains an owned observation of the actual checked graph
 instead of installing a mutable semantic callback. The report and optional
 MIR text come from the same widest graph; successful publication may share
@@ -143,16 +114,9 @@ failed final native proof cannot leave an earlier accepted observation looking
 like qualification. Reports remain diagnostic output and cannot issue proof
 authority or overwrite certified rows.
 
-The provisional verification context is private to the frontend transaction
-or retained-proof replay. It passes explicitly through body lowering, endpoint
-relowering, cleanup retries, whole-program verification and persistent storage
-checks. It may defer only that caller-store obligation; structural, address,
-storage and all other lifetime checks remain mandatory. Contextual checking
-neither consumes nor publishes ordinary success receipts. The context alone
-cannot authorize execution. Persistent-storage diagnostic collection uses the
-same private context as verification, so a source borrow conflict stays a
-source diagnostic. Diagnostic findings cannot publish an ordinary reusable
-storage summary.
+Verifying MIR is structural and never a judgment of borrows. It neither uses nor
+publishes receipts of earlier checks, and a program that needs its proof
+publishes no storage summary for others.
 
 Compile-time-only instances can be absent from final executable MIR. Only a
 successful structural and complete native judgment of the wider paired graph
@@ -162,25 +126,16 @@ An omitted body, a different instance or provider, and a newly discovered
 constant not in the snapshot remain unproven. Final issuance consumes the
 coverage without retaining compile-time syntax MIR in the executable.
 
-MIR also has an explicit native-proof-required admission marker. It records
-an obligation, not a successful check. Ordinary whole-program, program-aware
-body, loan and optimization-coherence verification reject it before receipt
-lookup or caller verification hints. Optimization, frontend success and lowered
-admission likewise require authority. Legacy staged encoding and the constant
-execution of a bare `MirProgram` reject it rather than erase the requirement or
-treat a trusted-staging flag as proof. Native qualification sets the marker
-before lowering creates retaining snapshots. Constants and macros have an
-admission path of their own: a native `StagedMirProgram` exists only after the
-lifetime check accepted its MIR (see
-[the borrow checker](borrow-checker.md#what-runs-during-compilation)). The
-identity of a macro unit names that check. Such programs and proofs are not
-stored, and the preamble cache key names the mode.
+MIR says that it needs such a proof. Optimization, the lowered program and the
+constant execution of a bare `MirProgram` refuse it without one. Constants and
+macros have an admission path of their own: a `StagedMirProgram` exists only
+after the lifetime check accepted its MIR (see
+[the borrow checker](borrow-checker.md#what-runs-during-compilation)). Such
+programs are not stored.
 
-Qualification rechecks source-backed records. Executable/object keys,
-build-script host input records, checked-library shortcuts and detached bundle
-configurations distinguish ordinary, additive qualification and native
-caller-store policies. Disabling the native switch cannot reuse a native
-success receipt before ordinary analysis. For a detached library the bundle
+The keys of executables, objects, build scripts, checked libraries and detached
+bundles contain `regionRulesVersion`, so nothing that an earlier compiler with
+other rules stored is used. For a detached library the bundle
 configuration identifies the required checker, policy and rules version.
 A comparison build cannot supply that bundle, even when its exported
 functions have accepted rows. Every dependency needs the same producer
@@ -196,7 +151,7 @@ script as proof. For diagnostic replay, `GTI_REGION_PROOF=1` appends a
 machine-readable hint to a region error without changing the verdict.
 Reporting alone leaves normal checking in charge.
 
-`GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
+`GTI_REGION_CHECK=1` turns the report on, and `all` also lists accepted bodies.
 The optional `callbacks` comparison reports how many global effect rows
 remain unknown and how many callback obligations they carry in total.
 A requirement inherited by two callers counts in both rows. This pass

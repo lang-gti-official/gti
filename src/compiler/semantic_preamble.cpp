@@ -94,6 +94,7 @@ auto SemanticVisitor::Impl::freezePreamble() -> void {
 auto SemanticVisitor::Impl::detachFromCaller() -> void {
   // Both preamble adoption and edited-body workers create fresh request
   // caches. Don't pin staged HIR/MIR and idle query workers to the snapshot.
+  keptWrittenTypes.reset();
   requestSession.stagedConstants.reset();
   requestSession.completeReturnQueries.reset();
   requestSession.rawResultQueries.reset();
@@ -135,7 +136,6 @@ auto SemanticVisitor::Impl::adoptPreambleState() -> void {
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
   requestSession.stagedConstants->instances = constantInstances;
-  requestSession.stagedConstants->nativeBorrowCheck = nativeBorrowCheck;
   requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
   requestSession.stagedConstants->proceduralVerificationCache =
       proceduralVerificationCache;
@@ -284,8 +284,7 @@ auto SemanticVisitor::Impl::checkResumed(const Program &program) -> bool {
                                              requiredFunctionBodies.end());
   const bool complete = trustedBodies == TrustedBodyAnalysis::Complete;
   // A constant that was refused without them is asked for again.
-  if (nativeConstants())
-    (void)reachPreambleBodies(required, complete);
+  (void)reachPreambleBodies(required, complete);
   analyzeBodies(resumeDeclarations, &scope);
   recordLifetimeNames(program);
   lateAnalyzedBodies = nullptr;

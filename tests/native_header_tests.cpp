@@ -2,6 +2,7 @@
 #include "gti/mir_verifier.h"
 #include "gti/native_header.h"
 #include "gti/optimizer.h"
+#include "verified_mir_test_access.h"
 
 #include "llvm_backend_test_support.h"
 

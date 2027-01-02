@@ -3,7 +3,5 @@
 // a pointer before a refused array is retired first. Both macro engines stop
 // alike at every budget.
 slow
-env GTI_NATIVE_BORROW_CHECK=0
 $ python3 run.py "$GTI"
-env GTI_NATIVE_BORROW_CHECK=1
 $ python3 run.py "$GTI" null_move.gti

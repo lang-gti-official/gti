@@ -3,5 +3,4 @@ $ cd producer
 $ gti build views
 $ sh -c "cp build/gti/dev/*/views.gtilib ../consumer/views.gtilib"
 $ cd ../consumer
-$ gti run client --verbose
-stderr: reused compiled package code
+$ gti run client

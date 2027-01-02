@@ -28,15 +28,15 @@ struct ObservedCells {
     observed += (this.values[0][0] == 'o' ? 0 : 100);
   }
 };
-void expired_cleanup() { //~ ERROR GTI-S2017
+void expired_cleanup() {
   std::string first{"old"};
   mut ObservedCells cells{first.view()};
-  { std::string second{"new"}; cells.values[1] = second.view(); }
+  { std::string second{"new"}; cells.values[1] = second.view(); }  //~ ERROR GTI-S2017
 }
 
-void expired_old_cleanup() { //~ ERROR GTI-S2017
+void expired_old_cleanup() {
   std::string second{"new"};
   mut ObservedCells cells{"literal"};
-  { std::string first{"old"}; cells.values[0] = first.view(); }
+  { std::string first{"old"}; cells.values[0] = first.view(); }  //~ ERROR GTI-S2017
   cells.values[1] = second.view();
 }

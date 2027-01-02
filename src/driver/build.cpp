@@ -1917,10 +1917,7 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
               std::optional<std::string> native = std::nullopt) {
   IdentityBuilder identity;
   identity.add("cache.schema", buildCacheSchema(request));
-  if (request.compilation().borrowCheck().needsProof())
-    identity.add("region-check.required", regionRulesVersion);
-  if (request.compilation().borrowCheck().enforce)
-    identity.add("region-check.native-caller-store", regionRulesVersion);
+  identity.add("region-check.only", regionRulesVersion);
   const auto records = request.compilation().borrowCheck().records();
   if (records != RegionRecordMode::Disabled)
     identity.add(records == RegionRecordMode::Store ? "region-check.rows"

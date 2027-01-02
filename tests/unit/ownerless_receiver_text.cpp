@@ -20,7 +20,7 @@ void eachInstruction(const lang::MirBody &body, Function function) {
 }
 
 bool refusesTheArgument(const lang::MirProgram &program) {
-  const auto result = gti_test::verifyMir(program);
+  const auto result = lang::verifyMirProgram(program);
   return std::any_of(result.errors.begin(), result.errors.end(),
                      [](const auto &error) {
                        return error.message.find("temporary argument input") !=
@@ -51,7 +51,7 @@ int main() {
 )",
                                                {standardLibraryPrelude()}, {},
                                                {standardLibraryRoot()});
-  if (!result.canGenerateCode() || !gti_test::verifyMir(result.mir).valid())
+  if (!result.canGenerateCode() || !lang::verifyMirProgram(result.mir).valid())
     return 1;
 
   // The getter's one text field, and the calls that take its text.

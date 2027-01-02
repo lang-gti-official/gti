@@ -1,0 +1,16 @@
+// The pointer in the closure takes text of one lifetime only.
+// Here it holds.
+//! native
+import std.functional;
+import std.io;
+import std.string;
+import std.string_view;
+import std.utility;
+mut std::string_view<static> slot = "first";
+void keep(std::string_view<static> text) { slot = text; }
+using Ptr<lifetime a> = std::function_ptr<void(std::string_view<a>)>;
+void in<F>(F f, std::string_view t) requires outlives<F, static> { f(t); }
+void go(Ptr<static> g, std::string_view<static> t) { auto c = [g](std::string_view x) -> void { g(x); }; in(std::move(c), "always there"); }
+int main() {
+  { std::string own{"a text that is long enough for the heap"}; Ptr<static> only{keep}; go(only, "x"); }
+  std::string other{"ANOTHER TEXT THAT IS LONG ENOUGH"}; std::println(slot); return 0; }

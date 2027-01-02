@@ -175,9 +175,7 @@ export int b(){mut int first=1; mut int second=2; Selected selected{first,second
             // No lifetime in the signature could help a borrow of a local, so
             // the lifetime checker reports the escape itself.
             const std::string code =
-                options.borrowCheck.enforce && test.code == "GTI-S2127"
-                    ? "GTI-S2017"
-                    : test.code;
+                test.code == "GTI-S2127" ? "GTI-S2017" : test.code;
             if (result.semanticValid ||
                 std::none_of(result.diagnostics.begin(),
                              result.diagnostics.end(),

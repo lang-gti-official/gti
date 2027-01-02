@@ -87,7 +87,7 @@ int main() {
                 else
                   candidate.successResultDrop = 999;
               }
-            expect(!gti_test::verifyMir(malformed).valid(),
+            expect(!lang::verifyMirProgram(malformed).valid(),
                    "consuming receiver retains access, exact owner, and result "
                    "activation");
           }
@@ -146,7 +146,7 @@ int main() {
                 } else
                   candidate.successResultDrop = 999;
               }
-            expect(!gti_test::verifyMir(malformed).valid(),
+            expect(!lang::verifyMirProgram(malformed).valid(),
                    "payload return retains type, wrong-state check, and drop "
                    "identity");
           }
@@ -202,7 +202,7 @@ int main() {
                 else
                   candidate.successResultDrop = 999;
               }
-            expect(!gti_test::verifyMir(malformed).valid(),
+            expect(!lang::verifyMirProgram(malformed).valid(),
                    "passive result must retain type/signature/drop identity");
           }
         }

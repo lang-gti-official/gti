@@ -4,6 +4,7 @@
 // says nothing.
 env GTI_REGION_CHECK=all
 $ gti main.gti --emit-mir -o main.mir
+? 65
 stderr: kind=not-static function=alias line=4
 stderr: kind=not-static function=associated line=5
 stderr: region-check body defaulted

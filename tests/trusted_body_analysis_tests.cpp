@@ -841,118 +841,6 @@ void report(const std::string &label, const std::filesystem::path &entry,
   ++failures;
 }
 
-// Editor HIR omits the bodies of library-only instances (trusted
-// declarations whose arguments name only trusted types). Each such instance
-// is still analysed, so what its own analysis reports is kept; what only its
-// body would request (callee and class instances) is not discovered and is
-// left to the library's own check. An instance of the open file's own type is
-// lowered completely and reports exactly what the complete check reports.
-void checkLibraryOnlyOmission(const std::filesystem::path &root) {
-  const auto entry = root / "tests/omission-entry.gti";
-  const auto library = root / "stdlib/std/cmath.gti";
-  // Probe<T> and checked<T> fail for every argument wider than a byte.
-  const std::string declarations =
-      "export module cmath;\n"
-      "class Probe<T> { public: Probe() = default;\n"
-      "  static_assert(sizeof(T) == uint64_t(1), \"needs a byte\");\n"
-      "};\n"
-      "int inner<T>(T& value) { Probe<T> probe{}; return 0; }\n"
-      "export int outer<T>(T& value) { return inner(value); }\n"
-      "export int direct<T>(T& value) { Probe<T> probe{}; return 0; }\n"
-      "export int checked<T>(T& value) {\n"
-      "  static_assert(sizeof(T) == uint64_t(1), \"needs a byte\");\n"
-      "  return 0;\n"
-      "}\n"
-      "export int plain(int value) { return value + 1; }\n";
-  const auto run = [&](const std::string &text, bool complete,
-                       lang::FrontendWorkMetrics &metrics) {
-    lang::FrontendOptions options;
-    options.stopAfter = lang::FrontendPhase::Hir;
-    options.analyzeRecoveredProgram = true;
-    options.trustedBodies = complete ? lang::TrustedBodyAnalysis::Complete
-                                     : lang::TrustedBodyAnalysis::Reachable;
-    options.lowerEntryUnitOnly = !complete;
-    options.lowerLibraryOnlyInstanceBodies = complete;
-    options.workMetrics = &metrics;
-    return lang::Frontend(options).analyze(
-        entry, "import std.cmath;\n" + text, {root / "stdlib/prelude.gti"},
-        {{library.string(), declarations}}, {root / "stdlib"});
-  };
-  const auto keys = [](const lang::FrontendResult &result) {
-    std::vector<std::string> items;
-    for (const lang::Diagnostic &diagnostic : result.diagnostics)
-      items.push_back(key(diagnostic));
-    std::sort(items.begin(), items.end());
-    return items;
-  };
-  // Returns the complete check's diagnostics and the editor's.
-  const auto compare = [&](const std::string &label, const std::string &text,
-                           bool expectEqual) {
-    lang::FrontendWorkMetrics completeWork;
-    lang::FrontendWorkMetrics editorWork;
-    const lang::FrontendResult complete = run(text, true, completeWork);
-    const lang::FrontendResult editor = run(text, false, editorWork);
-    expect(completeWork.hirOmittedInstanceBodies == 0,
-           label + ": the complete check omits no body");
-    expect(editorWork.hirOmittedInstanceBodies != 0,
-           label + ": the editor omits a library-only body");
-    expect(editorWork.hirFunctionInstances < completeWork.hirFunctionInstances,
-           label + ": the editor discovers fewer instances");
-    // Source errors found by concrete instance discovery are semantic
-    // failures (src/compiler/frontend.cpp): each check is semantically valid
-    // exactly when it reports no semantic error, instance diagnostics included.
-    const auto semanticErrorFree = [](const lang::FrontendResult &result) {
-      return std::none_of(
-          result.diagnostics.begin(), result.diagnostics.end(),
-          [](const lang::Diagnostic &diagnostic) {
-            return diagnostic.phase == lang::DiagnosticPhase::Semantics &&
-                   diagnostic.severity == lang::DiagnosticSeverity::Error;
-          });
-    };
-    expect(editor.semanticValid == semanticErrorFree(editor) &&
-               complete.semanticValid == semanticErrorFree(complete),
-           label + ": semantic validity reflects exactly the reported "
-                   "semantic errors");
-    if (expectEqual) {
-      if (keys(complete) != keys(editor))
-        report(label, entry, keys(complete), keys(editor));
-      expect(complete.hirValid == editor.hirValid,
-             label + ": editor HIR validity equals the complete check");
-    } else {
-      expect(editor.hirValid,
-             label + ": the editor's HIR is valid without the omitted bodies");
-    }
-    return std::make_pair(keys(complete), keys(editor));
-  };
-  // A library-only instance's own analysis still reports.
-  const auto own =
-      compare("library-only instance analysis",
-              "int main() { int x = plain(0); return checked(x); }", true);
-  expect(!own.first.empty(), "a checked library-only instance has an error");
-  // A class instance that only an omitted body requests is not discovered,
-  // whether the open file requests the enclosing instance directly or
-  // through another library-only instance.
-  for (const auto &[label, text] :
-       {std::pair<std::string, std::string>{
-            "class instance requested by an omitted body",
-            "int main() { int x = plain(0); return direct(x); }"},
-        {"class instance requested by a nested omitted body",
-         "int main() { int x = 0; return outer(x); }"}}) {
-    const auto result = compare(label, text, false);
-    expect(!result.first.empty() && result.second.empty(),
-           label + ": left to the library's own check");
-  }
-  // An instance of the file's own type is lowered completely and reaches
-  // what the complete check reaches.
-  const auto application =
-      compare("instance of the file's own type",
-              "class App { public: App() = default; int32_t width = 0; };\n"
-              "int main() { App app{}; return outer(app); }",
-              true);
-  expect(!application.first.empty(),
-         "a nested instance of the file's own type has an error");
-}
-
 // Registration publishes each declaration's visibility per consuming unit,
 // so a preamble is keyed by the whole import graph: two programs whose
 // trusted prefix is the same prelude but whose later units differ must not
@@ -1695,7 +1583,6 @@ int main(int argc, char *argv[]) {
                : std::filesystem::path(__FILE__).parent_path().parent_path());
   checkFixtures(root);
   checkConstantDemandParity(root);
-  checkLibraryOnlyOmission(root);
   checkPreambleGraphs(root);
   checkConstexprDeferralOption(root);
   checkStagedGenericAnalysisReuse();

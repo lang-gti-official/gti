@@ -86,7 +86,7 @@ void testPublication() {
   const std::string source{std::istreambuf_iterator<char>(input), {}};
   const auto frontend = analyzeWithStandardLibrary(path.string(), source);
   expect(frontend.canGenerateCode() &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "passive expected publication has valid frontend MIR");
   if (!frontend.canGenerateCode())
     return;
@@ -158,7 +158,7 @@ void testPublication() {
             }
             expect(hit, "call publication mutation hits the intended record");
             expect(
-                !gti_test::verifyMir(malformed).valid(),
+                !lang::verifyMirProgram(malformed).valid(),
                 "MIR rejects mismatched call staging or payload return type");
           }
           if (!call.lifecycle.empty()) {
@@ -179,7 +179,7 @@ void testPublication() {
                       candidate.lifecycle.push_back(
                           candidate.lifecycle.front());
                   }
-              expect(!gti_test::verifyMir(malformed).valid(),
+              expect(!lang::verifyMirProgram(malformed).valid(),
                      "MIR rejects missing, conditional, mismatched or "
                      "duplicate prepared input handoff");
             }
@@ -200,7 +200,7 @@ void testPublication() {
                     if (mutation == 1)
                       candidate.lifecycle.front().failureCleanup = true;
                   }
-              expect(!gti_test::verifyMir(malformed).valid(),
+              expect(!lang::verifyMirProgram(malformed).valid(),
                      "MIR rejects malformed passive local retirement before "
                      "Return");
             }
@@ -313,7 +313,7 @@ void testPublication() {
           // cpp_mir_expected_passive_publication). Lifecycle and
           // failure-edge corruption must be rejected by MIR verification.
           if (mutation != 0 && mutation != 5)
-            expect(!gti_test::verifyMir(malformed).valid(),
+            expect(!lang::verifyMirProgram(malformed).valid(),
                    "MIR rejects malformed checked payload publication: " +
                        std::to_string(mutation));
         }
@@ -338,7 +338,7 @@ void testPassiveErrorCleanup() {
   const std::string source{std::istreambuf_iterator<char>(input), {}};
   const auto frontend = analyzeWithStandardLibrary(path.string(), source);
   expect(frontend.canGenerateCode() &&
-             gti_test::verifyMir(frontend.mir).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "passive errors cross surrounding fallible cleanup in verified MIR");
   if (!frontend.canGenerateCode())
     return;
@@ -376,7 +376,7 @@ void testPassiveErrorCleanup() {
               else
                 candidate.lifecycle.clear();
             }
-        expect(!gti_test::verifyMir(malformed).valid(),
+        expect(!lang::verifyMirProgram(malformed).valid(),
                "passive return cannot erase payload identity or surrounding "
                "cleanup");
       }

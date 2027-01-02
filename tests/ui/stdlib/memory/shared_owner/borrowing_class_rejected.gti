@@ -1,0 +1,14 @@
+// A shared block cannot hold an object with a borrow, whatever its lifetime is.
+// So the release of a pointer to such a class never has one to destroy.
+import std.memory;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+int one = 1;
+int main() {
+  int local = 1;
+  auto first = std::make_shared<View<_>>(View<_>(local));  //~ ERROR GTI-S2029
+  auto second = std::make_shared<View<static>>(View<static>(one));  //~ ERROR GTI-S2029
+  return 0;
+}

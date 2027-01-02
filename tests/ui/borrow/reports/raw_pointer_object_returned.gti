@@ -5,7 +5,7 @@ public:
   int&<a> value;
   View(int&<a> value) : value(value) {}
 };
-View<_> at(const View<_>* item) { unsafe { return View<_>((*item).value); } }  //~ ERROR GTI-S2127
+View<_> at(const View<_>* item) { unsafe { return View<_>((*item).value); } }
 int main() {
   int first = 1;
   mut View<_> out = View<_>(first);
@@ -14,5 +14,5 @@ int main() {
     View<_> v = View<_>(own);
     unsafe { out = at(&v); }  //~ WARN GTI-S2100
   }
-  return out.value - 2;
+  return out.value - 2;  //~ ERROR GTI-S2017
 }

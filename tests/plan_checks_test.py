@@ -63,7 +63,7 @@ class Patterns(unittest.TestCase):
                                ("mir_census", True), ("not_mir_x", False)):
             self.assertEqual(bool(compiled.search(name)), expected, name)
         self.assertEqual(plan_checks.ctest_command(["compiler_pipeline"]),
-                         "ctest --test-dir build --output-on-failure -R '^(compiler_pipeline)$'")
+                         "ctest --test-dir build --output-on-failure --no-tests=error -R '^(compiler_pipeline)$'")
 
 
 class Schema(unittest.TestCase):
@@ -145,16 +145,16 @@ class Checks(unittest.TestCase):
     def test_implementation_change_gets_baseline_and_tiers(self):
         checks = self.names(["src/compiler/parser.cpp"])
         self.assertEqual(checks["baseline"].command,
-                         "ctest --test-dir build --output-on-failure -R '^(gti_test_ui)$'")
+                         "ctest --test-dir build --output-on-failure --no-tests=error -R '^(gti_test_ui)$'")
         self.assertEqual(checks["native-smoke"].command,
                          "python3 scripts/validation_checks.py smoke --build build")
         self.assertIn("format", checks)
         self.assertIn("build", checks)
         self.assertEqual(checks["T1"].command,
-                         "ctest --test-dir build --output-on-failure -R '^(parser_tests)$'")
+                         "ctest --test-dir build --output-on-failure --no-tests=error -R '^(parser_tests)$'")
         self.assertIn("parser", checks["T1"].reason)
         self.assertEqual(checks["T2"].command,
-                         "ctest --test-dir build --output-on-failure -R '^(corpus|lsp_protocol)$'")
+                         "ctest --test-dir build --output-on-failure --no-tests=error -R '^(corpus|lsp_protocol)$'")
 
     def test_automation_change_skips_build_and_baseline(self):
         checks = self.names(["scripts/agent_workflow.py"])
@@ -186,7 +186,7 @@ class Checks(unittest.TestCase):
             {"widget": ["tests/widget_tests.cpp"], "widget_runtime": ["tests/fixtures/widget.gti"]})
         checks = self.names(["tests/fixtures/widget.gti"], {"widget_runtime": ["tests/fixtures/widget.gti"]})
         self.assertEqual(checks["T0"].command,
-                         "ctest --test-dir build --output-on-failure -R '^(widget_runtime)$'")
+                         "ctest --test-dir build --output-on-failure --no-tests=error -R '^(widget_runtime)$'")
 
 
 class Inventory(unittest.TestCase):
@@ -236,7 +236,7 @@ class RepositoryMap(unittest.TestCase):
                                  "no/such/path.cpp"], cwd=ROOT, check=True, capture_output=True,
                                 text=True)
         self.assertIn("lsp (1):", result.stdout)
-        self.assertIn("[T1] ctest --test-dir build --output-on-failure -R ", result.stdout)
+        self.assertIn("[T1] ctest --test-dir build --output-on-failure --no-tests=error -R ", result.stdout)
         self.assertIn("Uncovered (no ownership-map area", result.stdout)
         self.assertIn("  - no/such/path.cpp", result.stdout)
         self.assertIn("[native-smoke]", result.stdout)

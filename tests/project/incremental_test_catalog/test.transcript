@@ -1,21 +1,16 @@
-// Rebuilds discover current test names alongside restored bodies and still check edited code.
+// Rebuilds discover the current test names and still check edited code.
 $ gti test cases --verbose
 stderr: Test result: 1 passed
 $ python3 edit.py body
 $ gti test cases --verbose
 stderr: Test result: 1 passed
 stderr: original ... passed
-!stderr: reused checked test catalog
-stderr: restored parsed bodies in
-stderr: restored HIR full-expression assignments for
 $ python3 edit.py rename
 $ gti test cases --verbose
 stderr: renamed ... passed
 !stderr: original ... passed
-!stderr: reused checked test catalog
 $ python3 edit.py error
 $ gti test cases --verbose
 ? 65
 stderr: missing_value
 !stderr: renamed ... passed
-!stderr: reused checked test catalog

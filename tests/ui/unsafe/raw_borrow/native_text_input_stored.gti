@@ -20,7 +20,7 @@ int main() {
   mut Slot slot{};
   {
     std::string title{"text"};
-    keep(slot, title.view());  //~ ERROR GTI-S2017
+    keep(slot, title.view());
   }
-  return int(slot.label.size());
+  return int(slot.label.size());  //~ ERROR GTI-S2017
 }

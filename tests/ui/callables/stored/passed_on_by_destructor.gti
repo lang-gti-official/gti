@@ -1,0 +1,53 @@
+// A destructor and a field initializer pass a callable on to a generic function.
+//@ run-pass
+//@ stdout: by value
+//@ stdout: inferred
+//@ stdout: a moved copy
+//@ stdout: called 3
+//@ stdout: by reference 4
+//@ stdout: field 1
+import std.format;
+import std.io;
+import std.utility;
+void take<F>(F operation, std::string_view name) { std::println(name); }
+void call<F>(F operation) {
+  int result = operation(1);
+  std::println("called {}", result);
+}
+void borrow<F>(F& operation) {
+  int result = operation(2);
+  std::println("by reference {}", result);
+}
+int count<F>(F operation) { return 1; }
+class Guard<F> {
+  F operation;
+public:
+  Guard(F operation) : operation(std::move(operation)) {}
+  ~Guard() {
+    take<F>(this.operation, "by value");
+    take(this.operation, "inferred");
+    F copy = this.operation;
+    take<F>(std::move(copy), "a moved copy");
+    call<F>(this.operation);
+    borrow<F>(this.operation);
+  }
+};
+class Counted<F> {
+  F operation;
+  int number = count<F*>(nullptr);
+public:
+  Counted(F operation) : operation(std::move(operation)) {}
+  int get() { return this.number; }
+};
+void guard<F>(F operation) { Guard<F> guard{std::move(operation)}; }
+void counted<F>(F operation) {
+  Counted<F> counted{std::move(operation)};
+  std::println("field {}", counted.get());
+}
+int main() {
+  auto first = [](int value) -> int { return value + 2; };
+  guard(std::move(first));
+  auto second = [](int value) -> int { return value; };
+  counted(std::move(second));
+  return 0;
+}

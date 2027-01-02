@@ -7,6 +7,7 @@
 #include "gti/ast.h"
 #include "gti/semantic_model.h"
 
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -42,5 +43,16 @@ namespace lang::semantic_spelling {
 // The diagnostic spelling of a resolved semantic type.
 [[nodiscard]] std::string typeSpelling(const SemanticModel &semantics,
                                        const SemanticType &type);
+
+// The same for a type that may be too large to print: `Node<Two<Two<...>>>`.
+[[nodiscard]] std::string typeOutline(const SemanticModel &semantics,
+                                      const SemanticType &type,
+                                      std::size_t levels = 3);
+
+// Names an instance whose arguments nest deeply, for an error about a limit
+// that its growth ran into. Empty for other arguments.
+[[nodiscard]] std::string
+growingInstance(const SemanticModel &semantics, std::string_view name,
+                std::span<const SemanticType> arguments);
 
 } // namespace lang::semantic_spelling

@@ -69,7 +69,7 @@ int main() {
         }
       }
     }
-    expect(found && !gti_test::verifyMir(forged).valid(),
+    expect(found && !lang::verifyMirProgram(forged).valid(),
            "forged storage failure family rejected");
   }
   for (const char *operation : {"owner.destroy(uint64_t(0));", "owner.clear();",

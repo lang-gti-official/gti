@@ -128,7 +128,7 @@ set_tests_properties(gti_test_slow PROPERTIES PROCESSORS ${gti_test_workers} TIM
   ENVIRONMENT "GTI_TEST_TIME_SCALE=${gti_test_time_scale};GTI_TEST_LAST_RUN=${CMAKE_CURRENT_BINARY_DIR}/gti-test-slow.last-run")
 # - gti_unit_tests_slow: the RFC 0003 retained-storage unit cases over about
 #   2 s each (forged and structural MIR checks over std-importing programs)
-#   and the every-budget GTI_TRACE_MACRO_STEPS replay; gti_unit_tests skips
+#   and the every-budget GTI_TRACE_MACRO_STEPS replay; gti_unit_tests_<i> skip
 #   them unless GTI_UNIT_SLOW=1.
 add_test(NAME gti_unit_tests_slow
   COMMAND gti_unit_tests --timeout 900
@@ -145,8 +145,6 @@ add_test(NAME gti_unit_tests_slow
     --test ownerless_owned_storage_receiver_write
     --test ownerless_owned_storage_reference_argument
     --test ownerless_owned_storage_reference_receiver
-    --test ownerless_replacement_dependency_verification
-    --test ownerless_retaining_call_conditional_cleanup_proof
     --test ownerless_retaining_explicit_cleanup
     --test ownerless_retaining_local_cleanup
     --test ownerless_retaining_local_construction
@@ -219,13 +217,27 @@ endif()
 if(gti_test_workers LESS gti_unit_workers)
   set(gti_unit_workers ${gti_test_workers})
 endif()
-add_test(NAME gti_unit_tests COMMAND gti_unit_tests --jobs ${gti_unit_workers})
-set_tests_properties(gti_unit_tests PROPERTIES PROCESSORS ${gti_unit_workers})
-# The instrumented library job needs a larger aggregate limit. Individual
+# gti_unit_tests_<i>: shard i of the cases (`gti_unit_tests --shard i/N`, by a
+# stable hash of the name). All of them together needed 760 s on an idle
+# development machine and 1030 s on a hosted Linux runner, against one limit of
+# 900 s (1800 s there); a shard has that limit for a fifth of the cases. No
+# entry is called gti_unit_tests: a pattern for that name must fail instead of
+# running a part. A changed number
+# of shards needs the names in tests/ci_darwin_tests.json and
+# tests/ci_test_durations.json, which tests/ci_release_test.py compares.
+set(gti_unit_test_shards 5)
+# The instrumented library job needs a larger limit for each shard. Individual
 # case limits still cover a stuck or excessively slow test.
-set(GTI_UNIT_TEST_TIMEOUT "900" CACHE STRING "Unscaled time limit for the unit test aggregate")
+set(GTI_UNIT_TEST_TIMEOUT "900" CACHE STRING "Unscaled time limit for each unit test shard")
 if(NOT GTI_UNIT_TEST_TIMEOUT MATCHES "^[1-9][0-9]*$")
   message(FATAL_ERROR "GTI_UNIT_TEST_TIMEOUT must be a positive integer")
 endif()
-set_tests_properties(gti_unit_tests PROPERTIES TIMEOUT "${GTI_UNIT_TEST_TIMEOUT}"
-  ENVIRONMENT "GTI_TEST_TIME_SCALE=${gti_test_time_scale}")
+foreach(gti_unit_test_shard RANGE 1 ${gti_unit_test_shards})
+  set(gti_unit_test_name gti_unit_tests_${gti_unit_test_shard})
+  add_test(NAME ${gti_unit_test_name}
+    COMMAND gti_unit_tests --shard ${gti_unit_test_shard}/${gti_unit_test_shards}
+      --jobs ${gti_unit_workers})
+  set_tests_properties(${gti_unit_test_name} PROPERTIES
+    PROCESSORS ${gti_unit_workers} TIMEOUT "${GTI_UNIT_TEST_TIMEOUT}"
+    ENVIRONMENT "GTI_TEST_TIME_SCALE=${gti_test_time_scale}")
+endforeach()

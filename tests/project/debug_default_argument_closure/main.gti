@@ -1,0 +1,17 @@
+int fixed = 3;
+int take(int x = [](int& y) -> int { return y + 1; }(fixed)) { return x; }
+int nested(int x = []() -> int {
+  auto inner = []() -> int { return 2; };
+  return inner() * 2;
+}()) { return x; }
+int sized<T>(T y, int x = []() -> int { int n = 5; return n; }()) { return x; }
+class Kept {
+public:
+  int x;
+  Kept(int x = []() -> int { return 6; }()) : x(x) {}
+  int more(int by = []() -> int { return 1; }()) { return this.x + by; }
+};
+int main() {
+  Kept kept{};
+  return take() + take() + nested() + sized<bool>(true) + sized(1) + kept.more() - 29;
+}

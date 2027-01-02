@@ -36,7 +36,7 @@ int main() {
          "abstract-only generic virtual calls must verify");
   if (!frontend.canGenerateCode())
     return 1;
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "abstract-only generic virtual calls must produce verified MIR");
 
   std::size_t contracts = 0;

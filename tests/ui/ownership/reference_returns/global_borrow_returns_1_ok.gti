@@ -1,0 +1,48 @@
+// Global borrow returns: an accessor contains the dereference of a global raw
+// pointer in `unsafe`, and a function changes a global.
+//@ check-pass
+class LayerStack {
+public:
+  void Update() mut {}
+public:
+  LayerStack() = default;
+};
+
+class Application {
+public:
+  static mut Application& Get() {
+    unsafe {
+      return *Application::app;
+    }
+  }
+
+  mut LayerStack& GetLayerStack() mut { return this.layers; }
+
+private:
+  mut LayerStack layers = LayerStack();
+  static mut Application* app = nullptr;
+public:
+  Application() = default;
+};
+
+mut int global_value = 1;
+void add(int amount) { global_value += amount; }
+
+void update_application() {
+  Application::Get().GetLayerStack().Update();
+  Application::Get().GetLayerStack().Update();
+}
+
+void update_application_in_scopes() {
+  {
+    mut Application& first = Application::Get();
+    first.GetLayerStack().Update();
+  }
+  mut Application& second = Application::Get();
+  second.GetLayerStack().Update();
+}
+
+int main() {
+  add(1);
+  return global_value - 2;
+}

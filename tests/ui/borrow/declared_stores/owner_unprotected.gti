@@ -1,21 +1,23 @@
-// A call that may keep a borrow needs an owner that can be kept borrowed.
+// A call may keep a borrow of any owner that outlives the last use of the list.
+// Nothing here reads a list after its owner changed or ended.
+//@ run-pass
 import std.string;
 import std.vector;
 void keep<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string&<a> owner) { list.push_back(owner.view()); }
 
 void temporary(mut std::vector<std::string_view>& unused) {
   mut std::vector<std::string_view> list{};
-  keep(list, std::string("text")); //~ ERROR GTI-S2045
+  keep(list, std::string("text"));
 }
 void element() {
   mut std::vector<std::string> owners{};
   owners.push_back(std::string("text"));
   mut std::vector<std::string_view> list{};
-  keep(list, owners[0u64]); //~ ERROR GTI-S2045
+  keep(list, owners[0u64]);
 }
 void mutable_reference(mut std::string& owner) {
   mut std::vector<std::string_view> list{};
-  keep(list, owner); //~ ERROR GTI-S2045
+  keep(list, owner);
 }
 class Pair {
   mut std::string owner;
@@ -23,7 +25,7 @@ class Pair {
 public:
   Pair() : owner("text"), list(std::vector<std::string_view>()) {}
   void own_field() mut {
-    keep(this.list, this.owner); //~ ERROR GTI-S2045
+    keep(this.list, this.owner);
   }
 };
 int main() { return 0; }

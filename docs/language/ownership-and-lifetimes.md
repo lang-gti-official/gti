@@ -1038,7 +1038,7 @@ refused (`GTI-S2045`), because the retention it may perform is not
 represented. Literal text and text the caller supplied (a parameter's) are
 exempt; a callee with declared lifetimes is checked by its lifetimes.
 
-MIR checks every body against signature contracts only, so some programs Rust
+Every body is checked against signature contracts only, so some programs Rust
 accepts are still rejected. GTI is never more lenient than Rust about memory: a
 borrow that ends too early or conflicts in Rust is rejected here too. GTI may
 accept a signature for which Rust wants a lifetime written out. These programs
@@ -1047,46 +1047,35 @@ are rejected here only:
 - A region cannot travel through a type argument: `transform` with a mapper
   returning `int&<static>` is rejected (GTI-S2022), unlike Rust's
   `Result::map` over a `U` that carries a lifetime.
-- A relay through more than one stored reference of a by-value carrier
-  (`c.referent.next`) is a GTI-S2085 supplier rejection.
 - A carrier from a virtual call cannot serve as a temporary receiver
   (GTI-S2081), and a binding that borrows a temporary receiver holding no
   borrowed state is rejected even when unused (GTI-S2045). A temporary
   receiver relays a class-region result only from a read-only method.
-- Passing a whole multi-region carrier to a function keeps every one of its
-  owners borrowed for the result, even when the result names only one region
-  (`int&<b> f(Pair<a, b> p)`); a temporary receiver keeps only the selected
-  region's owner.
-- A result naming several regions is rejected when it is relayed through a
-  recursive call or a virtual call (`return m.make(x, y);`, GTI-S2127): MIR
-  has no summary of the self-call or of the dispatched call to check the
-  result's parts against. The virtual method itself is accepted, as is a
-  pure virtual one in an interface; each override's body is checked against
-  its own result regions. Each part of an override's result must borrow
-  only from the parameters its base borrows that part from, and the parts
-  together from all of the base's: `Pair<b, a>` for `Pair<a, b>`, or `b`
-  moved to another parameter, is GTI-S2042. `Pair<b, a>` over `int&<a> x,
-  int&<b> y` overrides `Pair<a, a>` over `int&<a> x, int&<a> y`. A virtual
-  method's elided result borrows its receiver, so an override may elide the
-  `this` its base writes (`std::vector<View>` for `std::vector<View<this>>`)
-  or write the `this` its base elides. An
-  override that leaves one of the base's suppliers unborrowed is rejected
-  too, though Rust accepts it. Relaying
-  it through a generic by-value function (`return id(Pair<a, b>(x, y));`)
-  or wrapping it in another constructor (`Wrap<a, b>(Pair<a, b>(x, y))`) is
-  accepted: MIR follows each part through the callee's own shown flow. A method result naming its class's region
-  beside one of its own (`Pair<a, b> both<lifetime b>(int&<b> y)` in `C<a>`)
-  is rejected too (GTI-S2085), and so is a result whose `mut` reference
-  fields have different regions (`MutPair<a, b>`).
-- A carrier whose second part borrows a container element keeps the
-  container borrowed while the carrier's binding is in scope, even when the
-  carrier is not used again: `Pair<_, _> p = make(x, ys[0]);` or
-  `Pair<_, _> p{x, ys[0]};` followed by `ys.push_back(3);` is GTI-S2017.
-  With the element in the first part (`make(ys[0], x)`) it is accepted.
-- A reference taken from one part of a local carrier with several regions
-  (`int& f = pair.first_ref();`) keeps all of the carrier's owners borrowed.
 - A borrow conflict inside a generic body is reported for each concrete
   instance, not at the definition.
+
+The lifetimes of a carrier are followed one by one:
+
+- A result that names one of them (`int&<b> f<lifetime a, lifetime b>(Pair<a, b> p)`)
+  keeps only that owner borrowed, and so does a reference taken from one part
+  of a local carrier (`int& f = pair.first_ref();`).
+- A reference behind the reference that a by-value carrier stores can be
+  returned (`c.referent.next`).
+- A result may name several lifetimes through a direct, recursive or virtual
+  call, name its class's lifetime beside one of its own (`Pair<a, b>
+  both<lifetime b>(int&<b> y)` in `C<a>`), and hold `mut` references of
+  different lifetimes (`MutPair<a, b>`).
+- A borrow ends after its last use, in every part of a carrier. After
+  `Pair<_, _> p = make(x, ys[0]);` and the last use of `p`, `ys.push_back(3);`
+  is accepted.
+
+An override is checked against its base. Each part of its result must borrow
+only from the parameters its base borrows that part from: `Pair<b, a>` for
+`Pair<a, b>`, or `b` moved to another parameter, is GTI-S2042. `Pair<b, a>` over
+`int&<a> x, int&<b> y` overrides `Pair<a, a>` over `int&<a> x, int&<a> y`. A
+virtual method's elided result borrows its receiver, so an override may elide
+the `this` its base writes (`std::vector<View>` for `std::vector<View<this>>`)
+or write the `this` its base elides.
 
 #### Static text fields
 
@@ -1322,13 +1311,12 @@ existing dependency; it does not create a new runtime borrow. Concrete generic
 instances are checked by the same rule, but the declaration must name the
 carrier shape: an unconstrained `T` parameter does not gain this capability
 from an eventual view substitution. A carrier value return must transfer that
-same carrier dependency. A reference return may name only the carrier's one
-designated stored referent, with the exact referent type. An ordinary field of
-the by-value carrier, a projection rooted in the carrier shell, a projection
-beyond the stored referent, or a referent of another type is not evidence of
-the external owner and is rejected with `GTI-S2085`. The selected parameter
-index is part of resolved call metadata, so callers attach the result to the
-argument's owner instead of treating the returned value as independent:
+same carrier dependency. A reference return may name what the carrier's stored
+reference refers to, or a part of that. An ordinary field of the by-value
+carrier ends with the call, so a reference to it is rejected with `GTI-S2017`.
+The selected parameter index is part of resolved call metadata, so callers
+attach the result to the argument's owner instead of treating the returned value
+as independent:
 
 ```gti
 T& identity<T>(T& value) {
@@ -2115,8 +2103,8 @@ view cannot call its mutable methods. Copying a copyable shared view through a
 reference creates a distinct object retaining the original external
 dependencies, not a reference to the source object's shell. Such a copy may be
 returned by value under the existing return-origin rules. Returning a reference
-to a local copy or by-value parameter remains invalid; `GTI-S2017` or the
-existing by-value-carrier `GTI-S2085` diagnoses the escaping storage.
+to a local copy or by-value parameter remains invalid; `GTI-S2017` diagnoses the
+escaping storage.
 
 Named lifetime contracts coexist with constructor parameter bindings and
 unambiguous direct return expressions that establish field-wise origin maps.
@@ -2897,26 +2885,24 @@ elements borrow into another argument, or swapping two such containers. The
 thunk forwards its arguments as one pack, and a store through any of the
 pack's reference lanes counts as a store into the caller's storage.
 
-A signature whose result is `std::string_view` or `c_string` names no origin,
-so an invocation through the pointer or view returns ownerless text and keeps
-no argument's owner borrowed. Owner decision (2026-10-27): invocation pointers
-are ownerless-only for text. Forming one, as `std::function_ptr` construction
-does, from a namespace function whose text result depends on a parameter
-reports `GTI-S2045` where the pointer is formed, related to that parameter. A
-target that returns a literal-backed view or other ownerless text is accepted.
-A lambda never relays a parameter's text, and the view a callable class's
-`std::function_ref` invokes through a captureless thunk follows the same rule:
+A signature whose result is `std::string_view` or `c_string` and writes no
+lifetime follows the elision rule of a function: the result borrows from the
+text arguments. An invocation through the pointer keeps the owner of each of
+them borrowed while the result is used, whatever the target returns. A target
+that returns literal-backed text, or a null `c_string`, can say so with
+`<static>` in its own result and in the pointer's type. The result then keeps no
+argument's owner borrowed:
 
 ```gti
 std::string_view same(std::string_view s) { return s; }
-std::string_view tag(std::string_view s) { return s.empty() ? "empty" : "full"; }
+std::string_view<static> tag(std::string_view s) { return s.empty() ? "empty" : "full"; }
 std::function_ptr<std::string_view(std::string_view)> bad{same};  // GTI-S2045
-std::function_ptr<std::string_view(std::string_view)> good{tag};  // ownerless
+std::function_ptr<std::string_view<static>(std::string_view)> good{tag};
 ```
 
-Carrying the signature's one text parameter as an origin, as reference
-results do, was the alternative not taken; a direct call of `same` still keeps
-its argument's owner borrowed.
+Forming a pointer from a target that returns its parameter's text, like `same`,
+is still refused with `GTI-S2045`, related to that parameter. Rust accepts it. A
+direct call of `same` keeps its argument's owner borrowed.
 
 #### Lambda Reference Results
 
@@ -3210,11 +3196,10 @@ It contains no lifetimes. So every lifetime of the requested type must be
 parameter `D` needs `requires outlives<D, static>`. A type argument with a
 callable that takes or returns a borrow, such as
 `Handler<std::function_ptr<void(std::string_view)>>`, has no identity and is
-rejected; a class of its own with that callable as a field has one. With
-`GTI_NATIVE_BORROW_CHECK=1` a callable that a closure captures is rejected as
-well. Without it the closure keeps its identity, and a downcast can confuse one
-that captured a callable for `static` text with one for any text
-([#1762](https://github.com/lang-gti-official/gti/issues/1762)).
+rejected; a class of its own with that callable as a field has one. A
+closure that captures such a callable keeps its identity. That callable has to
+be for `static` or for any lifetime, and a value has to show it: an empty
+`Tag<F>()` or the computed `std::meta::field_type<Held<F>, 0>` does not.
 
 Shared handles can cross threads only when `T` is both transfer-capable and
 share-capable: another thread can perform the last release. Atomic reference
@@ -4612,14 +4597,21 @@ whose type mentions `T`, supplies the result, so `count` may change while the
 result is live. A method such as `std::vector<T> make<T>()` does not borrow its
 receiver either. Rust reads these signatures in the same way.
 
-A function with a parameter pack takes its suppliers from each call's
-concrete lanes. Such a function skips the ambiguity check, as a pack function
-returning a borrowing record does, so the result borrows every eligible input
-of the call. `std::vector<Plain> collect<Args...>(int& x, Args... args)`
-called as `collect(n, Plain(m))` keeps both `n` and `m` borrowed, whichever
-of them its body returns. A method's elided result follows the receiver
-instead, so a method with a pack cannot return what its lanes hold without a
-named region (GTI-S2085).
+A function with a parameter pack names a lifetime for what its lanes hold if
+the result borrows from them, or its body is rejected (GTI-S2127):
+
+```gti
+std::vector<Plain<a>> collect<lifetime a, Args...>(int& x, Args<a>... args) {
+  mut std::vector<Plain<a>> items{};
+  items.emplace_back(args...);
+  return items;
+}
+```
+
+`collect(n, Plain(m))` then keeps `m` borrowed, and `n` may change. Without
+written lifetimes, as in `std::vector<Plain> collect<Args...>(int& x, Args...
+args)`, the call keeps `n` borrowed but not `m`, and the body cannot return what
+a lane holds. A method with a pack names the lifetime in the same way.
 
 A result may also carry what a method's receiver, or the referent of a
 reference parameter, already holds without borrowing that receiver or
@@ -4634,7 +4626,7 @@ holds.
 
 Such contents are relayed only when the result's type cannot refer to the
 receiver's or referent's own storage. If it can, the body must name that input
-as a supplier, or the return is rejected (GTI-S2017 or GTI-S2085).
+as a supplier, or the return is rejected (GTI-S2017 or GTI-S2127).
 
 A reference parameter that the result region names, as in
 `std::vector<Plain<a>> copy<lifetime a>(std::vector<Plain<a>>& items)`,
@@ -4645,23 +4637,21 @@ parameter. When it returns nothing from it, the caller keeps the referent
 borrowed, as the signature says. When the result's type can refer to the
 referent's storage, the caller keeps the referent borrowed too.
 
-Sometimes the callee's body does not show which input the result came from.
-The body
-`std::vector<Plain<a>> take<lifetime a>(mut std::vector<std::vector<Plain<a>>>& v)`
-returning `std::exchange(v[0], std::vector<Plain<a>>())` is one example. The
-caller then keeps every supplier borrowed. The result also carries what each
-reference supplier's referent holds, so after `auto r = take(v);` the owners of
-`v`'s elements stay borrowed while `r`, or anything `r` moves into, is live.
-An unknown origin never counts as an empty one. The callee may relay a
-reference parameter's contents in this way only when its result region names
-that parameter's contents. In the elided
-`std::vector<Plain> take(mut std::vector<std::vector<Plain>>& v)` the
-reference itself is the only eligible input, so the same body is rejected
-(GTI-S2085). Rust rejects the elided form too (E0106). A method with no
-other input relays what its receiver holds in the same way: after
-`auto r = h.take();`, where `take() mut` in `Holder<lifetime a>` returns
-`std::exchange(this.items[0], std::vector<View<a>>())`, `r` keeps the owners
-of the taken elements borrowed and `h` may change.
+Sometimes the callee's body does not show which input the result came from. The
+body `std::vector<Plain<a>> take<lifetime a>(mut
+std::vector<std::vector<Plain<a>>>& v)` returning `std::exchange(v[0],
+std::vector<Plain<a>>())` is one example. The caller then keeps every supplier
+borrowed. The result also carries what each reference supplier's referent holds,
+so after `auto r = take(v);` the owners of `v`'s elements stay borrowed while
+`r`, or anything `r` moves into, is live. An unknown origin never counts as an
+empty one. The elided `std::vector<Plain> take(mut
+std::vector<std::vector<Plain>>& v)` with the same body is accepted too. Its
+result borrows `v`, so the caller keeps `v` borrowed while the result is live.
+Rust wants the lifetime written there (E0106). A method with no other input
+relays what its receiver holds in the same way: after `auto r = h.take();`,
+where `take() mut` in `Holder<lifetime a>` returns `std::exchange(this.items[0],
+std::vector<View<a>>())`, `r` keeps the owners of the taken elements borrowed
+and `h` may change.
 
 A function may forward a borrowing input to another function that returns
 such a container. The input may be a by-value carrier parameter, as in

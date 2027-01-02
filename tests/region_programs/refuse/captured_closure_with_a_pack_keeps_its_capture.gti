@@ -1,0 +1,19 @@
+// What the closure inside captured and stores ends before the list.
+//! main: the end of its storage
+import std.string;
+import std.string_view;
+import std.vector;
+int keep<Ts...>(mut std::vector<std::string_view>& list, std::string_view held, Ts... xs) {
+  auto f = [held](mut std::vector<std::string_view>& into, Ts... ys) -> int { into.push_back(held); return 0; };
+  auto g = [f](mut std::vector<std::string_view>& into, Ts... ys) -> int { return f(into, ys...); };
+  return g(list, xs...);
+}
+int main() {
+  int a = 1;
+  mut std::vector<std::string_view> list{};
+  {
+    std::string text{"a text that is long enough for the heap"};
+    [[discard]] keep<int&, int>(list, text.view(), a, 2);
+  }
+  return int(list[0].size());
+}

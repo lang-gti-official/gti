@@ -11,11 +11,11 @@ public:
   std::size_t position() { return this.limit; }
 };
 
-class MutableElementProxy {
-  mut MutableOwnerRange& owner;
+class MutableElementProxy<lifetime a> {
+  mut MutableOwnerRange&<a> owner;
   mut std::size_t coordinate;
 public:
-  MutableElementProxy(mut MutableOwnerRange& owner, std::size_t coordinate)
+  MutableElementProxy(mut MutableOwnerRange&<a> owner, std::size_t coordinate)
       : owner(owner), coordinate(coordinate) {}
   int& value() { return this.owner.at(this.coordinate); }
   mut int& mapped() mut { return this.owner.at(this.coordinate); }
@@ -25,11 +25,11 @@ public:
   void finish() mut { this.owner.at(std::size_t(0)) += 100; }
 };
 
-class MutableOwnerCursor {
-  mut MutableElementProxy projection;
+class MutableOwnerCursor<lifetime a> {
+  mut MutableElementProxy<a> projection;
 public:
-  MutableOwnerCursor(mut MutableOwnerRange& owner, std::size_t coordinate)
-      : projection(MutableElementProxy(owner,coordinate)) {
+  MutableOwnerCursor(mut MutableOwnerRange&<a> owner, std::size_t coordinate)
+      : projection(MutableElementProxy<a>(owner,coordinate)) {
     if (this.projection.failure_mode() == 4) { std::panic("mutable cursor construction failure"); }
   }
   ~MutableOwnerCursor() {
@@ -40,7 +40,7 @@ public:
     }
   }
   MutableElementProxy& operator*() { return this.projection; }
-  mut MutableElementProxy& operator*() mut { return this.projection; }
+  mut MutableElementProxy<a>&<this> operator*() mut { return this.projection; }
   bool operator!=(MutableEnd end) { return !this.projection.finished(end); }
   void operator++() mut { this.projection.next(); }
 };

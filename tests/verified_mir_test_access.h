@@ -1,45 +1,27 @@
-// Verifies MIR in tests by the rules under which it was lowered.
-//
-// The public entry points refuse MIR that the native borrow judgment lowered,
-// because only its proof answers for the lifetimes. A test of any other rule
-// must not pass or fail for that reason alone.
+// Helpers for tests that look at what the compiler made of a program.
 #pragma once
 
 #include "../src/compiler/mir_native_verification.h"
+#include "../src/compiler/mir_verification_queries.h"
 #include "../src/compiler/mir_verification_support.h"
 #include "gti/frontend.h"
+#include "gti/mir_editor.h"
 #include "gti/mir_lowering.h"
+#include "gti/optimization/pass.h"
 
+#include <span>
 #include <vector>
 
 namespace lang {
 struct MirNativeVerificationTestAccess {
-  static MirLoweringResult
-  lower(const HirProgram &hir, const FailureMetadata &metadata, int jobs = 1) {
-    const mir_detail::NativeBorrowVerification native;
-    MirLowerer lowerer;
-    lowerer.nativeVerification = &native;
+  // As each build does for the lifetime check.
+  static void recordScopeEnds(MirLowerer &lowerer) {
+    lowerer.recordScopeEnds = true;
+  }
+  static void useWorkers(MirLowerer &lowerer, unsigned jobs,
+                         std::size_t &peak) {
     lowerer.functionJobs = jobs;
-    return lowerer.lower(hir, metadata);
-  }
-  static MirVerificationResult check(const MirProgram &program) {
-    const mir_detail::NativeBorrowVerification native;
-    return mir_detail::verifyMirProgramWithVerifiedBodies(program, nullptr,
-                                                          nullptr, &native);
-  }
-  static MirVerificationResult check(const MirBody &body, std::size_t owner,
-                                     const MirProgram &program,
-                                     MirCarrierAnalysis *analysis = nullptr) {
-    const mir_detail::NativeBorrowVerification native;
-    return mir_detail::verifyMirBodyWithContext(body, owner, &program, analysis,
-                                                nullptr, &native);
-  }
-  static MirVerificationResult
-  check(const MirProgram &source, const MirProgram &optimized,
-        const std::vector<MirTransformRecord> &records) {
-    const mir_detail::NativeBorrowVerification native;
-    return mir_detail::verifyVerifiedMirOptimizationCoherence(
-        source, optimized, records, false, false, &native);
+    lowerer.peakFunctionWorkers = &peak;
   }
 };
 } // namespace lang
@@ -52,20 +34,17 @@ namespace gti_test {
          result.hirValid && result.failureMetadataValid && result.mirValid;
 }
 
-[[nodiscard]] inline lang::MirVerificationResult
-verifyMir(const lang::MirProgram &program) {
-  return program.requiresNativeBorrowProof()
-             ? lang::MirNativeVerificationTestAccess::check(program)
-             : lang::verifyMirProgram(program);
-}
-
-[[nodiscard]] inline lang::MirVerificationResult
-verifyMirRewrites(const lang::MirProgram &source,
-                  const lang::MirProgram &optimized,
-                  const std::vector<lang::MirTransformRecord> &records) {
-  return source.requiresNativeBorrowProof()
-             ? lang::MirNativeVerificationTestAccess::check(source, optimized,
-                                                            records)
-             : lang::verifyMirOptimizationCoherence(source, optimized, records);
+// What a build makes of a program, lowered once more from its HIR. The
+// relations of its bodies come from the lifetime check, which does not run
+// here, so they are taken over.
+[[nodiscard]] inline lang::MirLoweringResult
+lowerAgain(const lang::FrontendResult &built,
+           lang::MirLowerer lowerer = lang::MirLowerer()) {
+  lang::MirNativeVerificationTestAccess::recordScopeEnds(lowerer);
+  auto again = lowerer.lower(built.hir, built.failureMetadata);
+  for (const auto address : lang::enumerateMirBodyAddresses(built.mir))
+    if (const auto *row = built.mir.regionRelations(address))
+      again.program.recordRegionRelations(address, *row);
+  return again;
 }
 } // namespace gti_test

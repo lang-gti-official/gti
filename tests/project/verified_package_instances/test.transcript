@@ -2,8 +2,9 @@
 $ cd app
 $ gti run --verbose
 ? 24
-stderr: imported 2 checked package instances
 stderr: Diagnostics: 0 errors, 0 warnings
 $ gti run --no-cache
 ? 24
 stderr: Diagnostics: 0 errors, 0 warnings
+$ gti run
+? 24

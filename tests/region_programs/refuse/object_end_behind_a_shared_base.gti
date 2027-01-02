@@ -1,0 +1,33 @@
+// The base names both lifetimes, and the release runs the destructor through a
+// pointer. That `a` outlives `z` was proven when the Keeper was made.
+//! owner or retained dependency has become unavailable
+//! native
+import std.io;
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Slot<lifetime z> { public: mut std::string_view<z> text; Slot(std::string_view<z> text) : text(text) {} };
+using Out<lifetime z> = std::shared_ptr<std::ref_cell<Slot<z>>>;
+class Ref<T, lifetime z> { T&<z> target; public: Ref(T&<z> target) : target(target) {} };
+class Base<lifetime a, lifetime z> { mut int* tag = nullptr; std::string_view<a> n_a; std::string_view<z> n_z; public: Base(std::string_view<a> n_a, std::string_view<z> n_z) : n_a(n_a), n_z(n_z) {} virtual int id() { return 0; } };
+// `seen` can only exist while `a` outlives `z`.
+class Keeper<lifetime a, lifetime z> : public Base<a, z> {
+  std::vector<Ref<std::string_view<a>, z>> seen; Out<z> out; std::string_view<a> text;
+public:
+  Keeper(Out<z> out, std::string_view<a> text) : Base(text, "z"), seen(std::vector<Ref<std::string_view<a>, z>>()), out(std::move(out)), text(text) {}
+  ~Keeper() { mut auto slot = this.out->borrow_mut(); (*slot).text = this.text; }
+  int id() override { return 1; }
+};
+int main() {
+  auto out = std::make_shared<std::ref_cell<Slot<_>>>(Slot("first"));
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    std::shared_ptr<Base<_, _>> base = std::upcast_shared<Base<_, _>, Keeper<_, _>>(std::make_shared<Keeper<_, _>>(Keeper(out.clone(), local.view())));
+    std::println(base->id());
+  }
+  std::string other{"ANOTHER TEXT THAT IS LONG ENOUGH TO BE THERE"};
+  auto last = out->borrow(); std::println((*last).text); return 0;
+}

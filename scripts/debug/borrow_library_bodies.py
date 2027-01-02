@@ -12,12 +12,12 @@ a scanner of its own, and compares them with the verdicts:
   `main` added. Then the compiler lowers each function that isn't generic. They are counted by
   name: a file with three functions `at` with code needs verdicts on three declarations.
 - A generic function has a body only where something uses it. The programs of
-  `borrow_gate/library/` do, and those that the list names under `tests`. They are compiled
+  `borrow_library/library/` do, and those that the list names under `tests`. They are compiled
   with `records`, which reports exact source locations and actual instantiated generic
   type arguments. Lifetime coverage comes from the compiler's slot counts for those
   arguments, including an enclosing class's arguments; filenames carry no evidence.
 
-`borrow_gate/library.json` lists by name what has no proof, what only the compiler runs, and
+`borrow_library/library.json` lists by name what has no proof, what only the compiler runs, and
 what nothing uses. Anything else without a verdict fails the run, and so does an entry that is
 no longer true. `--record` writes the file anew, for a person to read the difference and to
 give each new entry its reason.
@@ -42,7 +42,7 @@ from debug import borrow_reports, region_check
 from debug.rust_borrow_comparison import GTI_ICE, invoke
 
 ROOT = Path(__file__).resolve().parents[2]
-DATA = Path(__file__).parent / "borrow_gate"
+DATA = Path(__file__).parent / "borrow_library"
 LISTED = DATA / "library.json"
 NO_REASON = "no reason written yet"
 QUIET = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)

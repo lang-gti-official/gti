@@ -1,0 +1,31 @@
+// A list is captured by a closure, and the text changes before the closure ends.
+//@ check-fail
+//@ slow
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+std::vector<Note> filled(Note note) {
+  mut std::vector<Note> values{};
+  values.push_back(std::move(note));
+  return std::move(values);
+}
+
+int main() {
+  mut std::string text{"a text that is long enough for the heap"};
+  std::vector<Note> owner = filled(Note(text.view()));
+  auto closure = [kept = std::move(owner)]() -> int32_t { return 0; };
+  text = std::string("another text that is long enough for the heap");  //~ ERROR GTI-S2017
+  int32_t result = closure();
+  return 0;
+}

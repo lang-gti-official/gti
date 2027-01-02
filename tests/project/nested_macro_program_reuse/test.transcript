@@ -1,58 +1,24 @@
-// Nested macros reuse only verified programs, with fresh caller bindings and inputs.
-// What a later build reuses is the subject. A build that enforces the lifetime
-// check reuses none of it, so the earlier checker makes these builds. The other
-// one makes the same program after each edit.
-env GTI_NATIVE_BORROW_CHECK=0
+// Nested macros expand with fresh caller bindings and inputs after each edit.
 $ cd app
 $ gti run --verbose
 ? 2
-!stderr: dependency macro program
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 2
-env GTI_NATIVE_BORROW_CHECK=0
 $ python3 ../edit.py many
 unset GTI_COMPILER_VALIDATION
 $ gti run --verbose
 ? 9
-// The edited entry can force a second frontend pass. It too must execute
-// the dependency programs again. RFC 0020 keeps no unverified program
-// between calls: every use is decoded and verified against the current
-// analysis, so only a verified store hit followed by a run of the same
-// entry counts as a rerun (main's in-memory replay counted 5 here).
-stderr: reran 2 dependency macro programs
 !stderr: dependency macro expansion
-env GTI_NATIVE_BORROW_CHECK=1
 $ gti run
 ? 9
-env GTI_NATIVE_BORROW_CHECK=0
 $ python3 ../edit.py again
 $ gti run --verbose
 ? 16
-stderr: restored 2 compiled procedural macro programs
-stderr: reran 2 dependency macro programs
-!stderr: dependency macro expansion
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 16
-env GTI_NATIVE_BORROW_CHECK=0
-// A body edit that skips wrap must leave its program available for a later edit.
+// A body edit that skips wrap must not change a later edit.
 $ python3 ../edit.py pause
 $ gti run --verbose
 ? 6
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 6
-env GTI_NATIVE_BORROW_CHECK=0
 $ python3 ../edit.py resume
 $ gti run --verbose
 ? 16
-stderr: restored 3 compiled procedural macro programs
-stderr: reran 3 dependency macro programs
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 16
-env GTI_NATIVE_BORROW_CHECK=0
 env GTI_COMPILER_VALIDATION=1
 $ gti run --no-cache
 ? 16
@@ -65,20 +31,11 @@ env GTI_COMPILER_VALIDATION=1
 $ gti build --no-cache
 ? 65
 stderr: $DIR/app/src/main.gti:5:17: error[GTI-S2001]: Undefined name 'local'.
-// The final macro's program must survive even when earlier results fill the syntax cache.
+// The final macro expands rightly even when earlier results fill the syntax cache.
 $ python3 ../edit.py fill
 $ gti run --verbose
 ? 7
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 7
-env GTI_NATIVE_BORROW_CHECK=0
 $ python3 ../edit.py last
 unset GTI_COMPILER_VALIDATION
 $ gti run --verbose
 ? 8
-stderr: reran 2 dependency macro programs
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 8
-env GTI_NATIVE_BORROW_CHECK=0

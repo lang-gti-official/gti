@@ -11,9 +11,9 @@ public:
   Label(Pay pay) : pay(pay) {}
   bool check() override { return good(this.pay); }
 };
-std::unique_ptr<Label> make() {  //~ ERROR GTI-S2017
+std::unique_ptr<Label> make() {
   std::string owner{"text"};
-  return std::make_unique<Label>(Pay::text(owner.view()));
+  return std::make_unique<Label>(Pay::text(owner.view()));  //~ ERROR GTI-S2017
 }
 int main() {
   auto shape = make();

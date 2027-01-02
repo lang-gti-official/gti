@@ -1,7 +1,5 @@
-// A cached executable cannot stand in for a judgment on an uncalled body.
-// The legacy checker accepts a constructor whose outlives proof runs backwards.
-$ gti build
-env GTI_REQUIRE_REGIONS=1
+// A constructor whose outlives proof runs backwards is an error, also in a body
+// that nothing calls.
 $ gti build
 ? 65
 stderr: GTI-S2127

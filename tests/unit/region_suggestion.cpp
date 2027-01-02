@@ -708,10 +708,8 @@ int main() { return 0; }
 
 namespace {
 
-std::vector<Diagnostic> errorsUnderTheCheck(const std::string &source,
-                                            bool enforce = true) {
+std::vector<Diagnostic> errorsUnderTheCheck(const std::string &source) {
   FrontendOptions options;
-  options.borrowCheck.enforce = enforce;
   const auto root = std::filesystem::path(__FILE__)
                         .parent_path()
                         .parent_path()
@@ -803,11 +801,9 @@ int judgeMessages(const std::vector<MessageCase> &cases) {
     std::string corrected;
     for (const std::string &line : lines)
       corrected += line + '\n';
-    for (const bool enforce : {true, false})
-      for (const Diagnostic &error : errorsUnderTheCheck(corrected, enforce))
-        fail(enforce ? "the declarations are refused"
-                     : "the default mode refuses the declarations",
-             error.code + ' ' + error.message + '\n' + corrected);
+    for (const Diagnostic &error : errorsUnderTheCheck(corrected))
+      fail("the declarations are refused",
+           error.code + ' ' + error.message + '\n' + corrected);
   }
   return failures;
 }
@@ -895,7 +891,6 @@ GTI_UNIT_TEST(region_suggestion_in_another_package) {
          "  Session(mut int& v) : value(v) {}\n"
          "};\n";
   FrontendOptions options;
-  options.borrowCheck.enforce = true;
   const auto library = std::filesystem::path(__FILE__)
                            .parent_path()
                            .parent_path()

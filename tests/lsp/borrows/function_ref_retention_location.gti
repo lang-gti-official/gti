@@ -1,4 +1,5 @@
-// An erased retention diagnostic appears in the application file which constructs the callable.
+// A function_ref may refer to a target that keeps its input. The editor reports no
+// error where the callable is made: each caller of it answers for what it passes.
 // --- main.gti
 import std.functional;
 import std.vector;
@@ -14,6 +15,6 @@ int main() {
   auto store = [](mut std::vector<std::vector<View>>& out, std::vector<View> input) -> void {
     out.push_back(std::move(input));
   };
-  Callback callback{store}; //~ ERROR GTI-S2017
+  Callback callback{store};
   return 0;
 }

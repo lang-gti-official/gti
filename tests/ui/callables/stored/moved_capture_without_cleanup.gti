@@ -1,0 +1,80 @@
+// A closure is stored after it took over a value with a payload whose destruction does nothing, such as a
+// `std::optional<int>`. What it captures beside it is destroyed once.
+//@ run-pass
+//@ stdout: optional 7
+//@ stdout: enum 8
+//@ stdout: class 5
+//@ stdout: drop 1
+//@ stdout: beside 4
+//@ stdout: drop 2
+//@ stdout: nested 9
+//@ stdout: drop 3
+//@ stdout: left
+//@ stdout: drop 4
+//@ stdout: payload 3
+import std.format;
+import std.io;
+import std.memory;
+import std.optional;
+import std.utility;
+class Noisy {
+  int id;
+public:
+  Noisy(int id) : id(id) {}
+  Noisy(Noisy& other) = delete;
+  Noisy(Noisy&& other) = default;
+  ~Noisy() { std::println("drop {}", this.id); }
+  int get() { return this.id; }
+};
+class Number {
+  std::optional<int> value;
+public:
+  Number(int value) : value(std::optional<int>(value)) {}
+  Number(Number& other) = delete;
+  Number(Number&& other) = default;
+  int get() { return this.value.value(); }
+};
+enum class Mixed { None, Count(int value), Object(Noisy value) };
+enum class Counts { None, One(int value) };
+class Keep<F> {
+  F f;
+public:
+  Keep(F f) : f(std::move(f)) {}
+  int run() { return this.f(3); }
+};
+int keep<F>(F f) {
+  Keep<F> first{std::move(f)};
+  Keep<F> second = std::move(first);
+  return second.run();
+}
+int keep_or_leave<F>(F f, bool leave) {
+  if (leave) {
+    return 0;
+  }
+  return keep(std::move(f));
+}
+int main() {
+  std::optional<int> a{4};
+  std::println("optional {}", keep([a = std::move(a)](int n) -> int { return n + a.value(); }));
+  Counts b = Counts::One(1);
+  std::println("enum {}", keep([b = std::move(b)](int n) -> int { return n + 5; }));
+  Number c{2};
+  std::println("class {}", keep([c = std::move(c)](int n) -> int { return n + c.get(); }));
+  std::optional<int> d{0};
+  Noisy e{1};
+  int beside = keep([d = std::move(d), e = std::move(e)](int n) -> int { return n + d.value() + e.get(); });
+  std::println("beside {}", beside);
+  std::optional<int> f{4};
+  Noisy g{2};
+  auto inner = [f = std::move(f), g = std::move(g)](int n) -> int { return n + f.value() + g.get(); };
+  int nested = keep([inner = std::move(inner)](int n) -> int { return inner(n); });
+  std::println("nested {}", nested);
+  std::optional<int> h{4};
+  auto i = std::make_unique<Noisy>(3);
+  int left = keep_or_leave([h = std::move(h), i = std::move(i)](int n) -> int { return n + i->get(); }, true);
+  std::println("left");
+  Mixed j = Mixed::Object(Noisy(4));
+  int payload = keep([j = std::move(j)](int n) -> int { return n; });
+  std::println("payload {}", payload);
+  return left;
+}

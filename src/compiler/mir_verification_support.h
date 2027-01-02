@@ -10,7 +10,6 @@
 #include <vector>
 
 namespace lang::mir_detail {
-class NativeBorrowVerification;
 
 // Consume an exact cached proof, or verify the original input in full on a
 // miss. Retire the thread's old snapshots before optimization allocates its
@@ -25,10 +24,10 @@ void discardRecentMirVerifications();
 // Runs every program check. Body-local structure may be reused only for equal
 // bodies at the same address in a verified immutable input. Carrier loan flow
 // is rechecked against the current program because callee effects may change.
-[[nodiscard]] MirVerificationResult verifyMirProgramWithVerifiedBodies(
-    const MirProgram &program, const MirProgram *verifiedInput,
-    VerificationSession *reuse = nullptr,
-    const NativeBorrowVerification *native = nullptr);
+[[nodiscard]] MirVerificationResult
+verifyMirProgramWithVerifiedBodies(const MirProgram &program,
+                                   const MirProgram *verifiedInput,
+                                   VerificationSession *reuse = nullptr);
 
 // Whole-program verification depends only on program content, and callers
 // often hold a program they have just verified. These entry points skip only
@@ -55,7 +54,7 @@ canRewriteVerifiedMirDeadInstruction(const MirProgram &program,
 [[nodiscard]] MirVerificationResult verifyVerifiedMirOptimizationCoherence(
     const MirProgram &source, const MirProgram &optimized,
     const std::vector<MirTransformRecord> &records, bool sourceVerified,
-    bool optimizedVerified, const NativeBorrowVerification *native = nullptr);
+    bool optimizedVerified);
 
 // Draft RFC 0015: every lowered async function's frame table against its
 // resume body, including an independent re-derivation of frame residency.

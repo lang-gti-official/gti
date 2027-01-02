@@ -1,4 +1,6 @@
-// Exact whole object virtual effects: under-construction this does not establish a complete dynamic class or erase the unresolved virtual boundary.
+// Virtual effects under construction: no implementation that the call can reach
+// in the complete program touches the borrowed thread-local.
+//@ run-pass
 //@ execution-profile: concurrent
 //@ require-function-definitions
 thread_local mut int guarded = 1; thread_local mut int other = 2;
@@ -7,7 +9,7 @@ class Reader : public Base {
 public:
   Reader() {
     int& held = guarded;
-    int result = this.read();  //~ ERROR GTI-S2045
+    int result = this.read();
     if (result == held) {}
   }
   int read() override { return 2; }

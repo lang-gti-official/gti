@@ -9,6 +9,6 @@ void publish(std::string_view values[2]) { escaped = values[0]; }
 int main() {
   std::string owner{"dynamic"};
   std::string_view values[2] = {owner.view(), "literal"};
-  publish(values);  //~ ERROR GTI-S2045 This stores text in something that outlives this function
+  publish(values);  //~ ERROR GTI-S2045 This call can keep the borrow for the whole program, but the borrowed value does not live that long.
   return 0;
 }

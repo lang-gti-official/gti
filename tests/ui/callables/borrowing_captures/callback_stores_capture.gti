@@ -57,9 +57,9 @@ int captured_owner() {
   mut std::vector<std::string_view> texts{};
   {
     std::string title{"text"};
-    apply([mut &texts, &title](std::string_view text) -> void { texts.push_back(title.view()); }, "literal");  //~ ERROR GTI-S2017
+    apply([mut &texts, &title](std::string_view text) -> void { texts.push_back(title.view()); }, "literal");
   }
-  return int(texts[0].size());
+  return int(texts[0].size());  //~ ERROR GTI-S2017
 }
 
 int argument_beside_captures() {

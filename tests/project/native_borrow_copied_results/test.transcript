@@ -1,6 +1,5 @@
 // Today's checker cannot settle most of these functions; the lifetime checker
 // can, and the check of the loan records has to follow it.
-env GTI_NATIVE_BORROW_CHECK=1
 $ gti main.gti -O0 -o app
 !stderr: GTI-
 $ ./app

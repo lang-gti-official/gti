@@ -1,0 +1,15 @@
+// A text that the callee can replace has exactly the lifetime `b`.
+//! a requirement on a callable that nothing shows
+import std.functional;
+import std.string;
+import std.string_view;
+using Look = std::function_ptr<void(std::string_view)>;
+class Tag<F> { public: Tag() {} };
+void show(std::string_view text) {}
+int tied<F, lifetime b>(Tag<F> tag, mut std::string_view<b>& text)
+    requires outlives<F, b> { return 0; }
+int go<F>(F f) {
+  mut std::string_view<static> text = "x";
+  return tied(Tag<F>(), text);
+}
+int main() { return go<Look>(Look(show)); }

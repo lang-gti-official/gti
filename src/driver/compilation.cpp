@@ -61,7 +61,7 @@ analyzeOnce(const CompilationRequest &request, CompilationInputs inputs,
       .requireFunctionDefinitions = request.requiresFunctionDefinitions(),
       .progress = progress};
   options.borrowCheck = request.borrowCheck();
-  options.retainNativeProof = artifact && options.borrowCheck.needsProof();
+  options.retainNativeProof = artifact;
   options.recordWrittenUses = inputs.recordWrittenUses;
   options.rawPointerAudit = request.rawPointerAudit();
   options.reportLibraryAuditFindings = request.rawPointerAuditLibraryFindings();
@@ -82,9 +82,9 @@ analyzeOnce(const CompilationRequest &request, CompilationInputs inputs,
   options.lowerLibraryReachableOnly = artifact;
   options.retainApplicationBodies = artifact && request.applicationBodies();
   options.lowerExecutableRootsOnly = reachedCodeOnly;
-  const bool sourceBodies = !artifact || request.borrowCheck().needsProof() ||
-                            request.program().testSuite ||
-                            options.rawPointerAudit != RawPointerAuditMode::Off;
+  // The lifetime check judges every body from its source. No saved body says
+  // that it was judged.
+  constexpr bool sourceBodies = true;
   // Imported package tables have source IDs scoped to this graph. Detach
   // them before include-fix trials and on exceptional exit. Producers use
   // a fresh, write-only table on their private verification cache.
@@ -210,12 +210,6 @@ analyzeOnce(const CompilationRequest &request, CompilationInputs inputs,
     options.rawPointerAudit = RawPointerAuditMode::Off;
     options.reportLibraryAuditFindings = false;
   }
-  // Test artifacts clear imported receipts before installing the proof for
-  // this edit. A complete application-body request or audit still uses source.
-  if (application && !request.borrowCheck().needsProof() &&
-      !request.applicationBodies() &&
-      request.rawPointerAudit() == RawPointerAuditMode::Off)
-    inputs.sourceGraph.attachApplicationEntries(std::move(application));
   // If a previous complete verification required package sources, try
   // them first. Preserve the loaded graph for a normal diagnostic pass
   // if that scheduling hint no longer applies. An edited program relies
@@ -298,14 +292,13 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   // Only an analysis that may lack definitions is repeated. It needs the same
   // inputs, because an interface of a compiled library is in no file.
   std::optional<CompilationInputs> again;
-  if (artifact && request.borrowCheck().needsProof() &&
-      !request.requiresFunctionDefinitions() && !request.requiresEntryPoint() &&
-      !request.applicationBodies())
+  if (artifact && !request.requiresFunctionDefinitions() &&
+      !request.requiresEntryPoint() && !request.applicationBodies())
     again = inputs;
   auto result = analyzeOnce(request, std::move(inputs), progress, artifact,
                             reachedCodeOnly, std::move(application));
-  if (!request.borrowCheck().needsProof() || result.cancelled ||
-      result.canGenerateCode() || hasErrorDiagnostics(result.diagnostics))
+  if (result.cancelled || result.canGenerateCode() ||
+      hasErrorDiagnostics(result.diagnostics))
     return result;
   if (again) {
     auto explained =
@@ -352,8 +345,7 @@ FrontendResult detail::analyzeForArtifact(
   // A library has to prove each of its bodies, and no program that uses it can
   // define a function for it. Ask for the definitions at once, so that the
   // error names the missing function and not the body that calls it.
-  if (request.borrowCheck().needsProof() && request.applicationBodies() &&
-      !request.requiresFunctionDefinitions())
+  if (request.applicationBodies() && !request.requiresFunctionDefinitions())
     return analyzeForArtifact(request.withDefinitionClosure(),
                               std::move(inputs), progress,
                               std::move(application));
@@ -1050,11 +1042,6 @@ compileToSelectedBackend(const CompilationRequest &request,
   if (records) {
     // The region check judges every body from its source, so nothing is taken
     // from the records and such an analysis could not match them.
-    if (!request.borrowCheck().needsProof() && records->load(inputs)) {
-      if (auto result =
-              detail::compileEdited(compile, inputs, progress, *records))
-        return std::move(*result);
-    }
     inputs.recordWrittenUses = records->canSave();
     std::optional<std::string> writtenEntry;
     if (compile.program().testSuite) {

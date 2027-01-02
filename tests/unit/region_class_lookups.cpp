@@ -4,6 +4,7 @@
 #include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/region_check.h"
+#include "region_observed.h"
 #include "unit_test.h"
 
 #include <filesystem>
@@ -155,21 +156,12 @@ int main() {
 // function changes. Compare the earlier report with the newly linked
 // class inventory without installing any rows from that report.
 GTI_UNIT_TEST(region_check_class_lookups_across_analyses) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   const auto root = std::filesystem::path(__FILE__)
                         .parent_path()
                         .parent_path()
                         .parent_path() /
                     "stdlib";
   const auto build = [&](std::string stmt, RegionCheckReport &report) {
-    FrontendOptions options;
-    options.inspectMir = [&](RegionSchemeProvider &schemes,
-                             const HirProgram &hir, const MirProgram &mir) {
-      report = checkRegions(hir, mir, schemes, true);
-      settleRegionBodies(hir, mir, schemes, report);
-    };
     const auto source = declarations + R"(
 interface Observer { void use(Simple<int(V<_>)>& boxed); };
 class Empty : public Observer {
@@ -177,7 +169,7 @@ public:
   Empty() {}
   void use(Simple<int(V<_>)>& boxed) override {}
 };
-int apply<T>(Simple<int(T)>& s, T x) { return 1; }
+int apply(Simple<int(V<_>)>& s, V<_> x) { return 1; }
 int unchanged<lifetime a>(Simple<int(V<_>)>& s, V<a> x) {
   return apply(s, x);
 }
@@ -192,9 +184,12 @@ int main() {
   return unchanged(value, V<_>(here)) - 1 + extra();
 }
 )";
-    return Frontend(options).analyze(
-        std::filesystem::current_path() / "observer.gti", source,
-        {root / "prelude.gti"}, {}, {root});
+    auto built = Frontend(region_observed::options())
+                     .analyze(std::filesystem::current_path() / "observer.gti",
+                              source, {root / "prelude.gti"}, {}, {root});
+    if (const auto *checked = region_observed::report(built))
+      report = *checked;
+    return built;
   };
   RegionCheckReport first, other, added;
   auto original = build("", first);
@@ -202,8 +197,11 @@ int main() {
   auto target = build("Indirect<V<_>> item{};", added);
   const auto check = [](FrontendResult &program,
                         const RegionCheckReport &report, bool incomplete) {
-    if (!gti_test::accepted(program))
+    if (!gti_test::accepted(program)) {
+      for (const auto &diagnostic : program.diagnostics)
+        std::cerr << diagnostic.code << ' ' << diagnostic.message << '\n';
       return false;
+    }
     const auto log =
         recordRegionRows(program, report, false, RegionRecordMode::CompareOnly);
     for (const auto *name : {"unchanged", "use"}) {

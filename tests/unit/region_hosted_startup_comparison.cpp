@@ -4,33 +4,23 @@
 #include "gti/mir_verifier.h"
 #include "gti/region_check.h"
 #include "gti/region_link_records.h"
+#include "region_observed.h"
 #include "unit_test.h"
 
 #include <filesystem>
-#include <optional>
 
 GTI_UNIT_TEST(region_global_hosted_startup_comparison) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   using namespace lang;
-  std::optional<RegionCheckReport> checked;
-  FrontendOptions options;
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
-                           const MirProgram &mir) {
-    checked = checkRegions(hir, mir, schemes, true);
-    settleRegionBodies(hir, mir, schemes, *checked);
-  };
+  const FrontendOptions options = region_observed::options();
   auto built =
       Frontend(options).analyze("startup.gti", "int main() { return 0; }");
-  if (!gti_test::accepted(built) || !checked ||
+  if (!gti_test::accepted(built) || !built.nativeRegionProof() ||
       !built.mir.hostedStartupPlan() || !built.mir.hostedStartup() ||
-      !gti_test::verifyMir(built.mir).valid())
+      !lang::verifyMirProgram(built.mir).valid())
     return 1;
-  // Provider was only borrowed inside inspectMir, not retained by the test.
   if (hostedStartupRegionComparison(built))
     return 2; // No exported private judgments yet.
-  (void)recordRegionRows(built, *checked, false, RegionRecordMode::Store);
+  region_observed::judgeForLink(built);
   const auto baseline = hostedStartupRegionComparison(built);
   if (!baseline || !baseline->determined || !baseline->globals.known ||
       !baseline->pairs.empty() || !baseline->globals.outputs.empty() ||
@@ -109,7 +99,7 @@ GTI_UNIT_TEST(region_global_hosted_startup_comparison) {
       plan.operations.front().instruction = 0;
     // Keep mirValid unchanged to prove a stale producer boolean is
     // insufficient.
-    if (gti_test::verifyMir(built.mir).valid() ||
+    if (lang::verifyMirProgram(built.mir).valid() ||
         hostedStartupRegionComparison(built))
       return 12 + kind;
     plan = savedPlan;
@@ -127,19 +117,10 @@ GTI_UNIT_TEST(region_global_hosted_startup_comparison) {
 // all their private rows are available it remains incomplete, even with main's
 // row.
 GTI_UNIT_TEST(region_global_hosted_startup_argument_gap) {
-  gti_unit::useEarlierBorrowCheck(
-      "the report of the native check beside the earlier one");
-
   using namespace lang;
   const auto root =
       std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
-  std::optional<RegionCheckReport> checked;
-  FrontendOptions options;
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
-                           const MirProgram &mir) {
-    checked = checkRegions(hir, mir, schemes, true);
-    settleRegionBodies(hir, mir, schemes, *checked);
-  };
+  const FrontendOptions options = region_observed::options();
   auto built = Frontend(options).analyze("startup-args.gti", R"(
 import std.vector;
 import std.string;
@@ -148,15 +129,16 @@ int main(int count, std::vector<std::string> arguments) { return count; }
                                          {root / "stdlib" / "prelude.gti"}, {},
                                          {root / "stdlib"});
   if (!gti_test::accepted(built) || !built.mir.hostedStartupPlan() ||
-      !gti_test::verifyMir(built.mir).valid())
+      !lang::verifyMirProgram(built.mir).valid())
     return 1;
   const auto &plan = *built.mir.hostedStartupPlan();
   if (!plan.vectorConstructor || !plan.stringConstructor ||
       !plan.appendFunction)
     return 2;
+  const auto *checked = region_observed::report(built);
   if (!checked)
     return 4;
-  (void)recordRegionRows(built, *checked, false, RegionRecordMode::Store);
+  region_observed::judgeForLink(built);
   const auto identity =
       checked->names.at({MirBodyKind::Function, plan.entry}).instance;
   if (!built.regionLinkJudgments ||

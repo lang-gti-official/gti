@@ -1,0 +1,12 @@
+// A reference read from a field of an object passed by value through a method is passed on.
+//@ run-pass
+//@ opt: O3
+//@ reason: The address of a slot in place of the reference reads differently when optimized.
+struct Pair<lifetime b> { int&<b> second; Pair(int&<b> y) : second(y) {} int&<b> get() { return this.second; } };
+struct Hold<lifetime b> { Pair<b> p; Hold(int&<b> y) : p(Pair<b>(y)) {} };
+int idr(int& n) { return n; }
+int run<lifetime b>(Hold<b> h, int&<b> o) { Pair<b>& p = h.p; return idr(p.get()); }
+int main() {
+  int y = 2; int o = 7;
+  return run(Hold<_>(y), o) == 2 ? 0 : 1;
+}

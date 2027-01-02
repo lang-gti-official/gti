@@ -3,7 +3,7 @@
 import std.span;
 import std.vector;
 void keep(mut std::vector<std::span<int>>& list, std::vector<int>& values) {
-  list.push_back(values.as_span());  //~ ERROR GTI-S2045
+  list.push_back(values.as_span());
 }
 int main() {
   mut std::vector<std::span<int>> list{};
@@ -12,5 +12,5 @@ int main() {
     values.push_back(0);
     keep(list, values);
   }
-  return list[0u64][0u64];
+  return list[0u64][0u64];  //~ ERROR GTI-S2017
 }

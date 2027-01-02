@@ -13,8 +13,6 @@
 #include <iterator>
 
 GTI_UNIT_TEST(native_caller_store_admission) {
-  gti_unit::useEarlierBorrowCheck("both checks, chosen by its own options");
-
   using namespace lang;
   int failures = 0;
   const auto require = [&](bool condition, const char *message) {
@@ -31,11 +29,9 @@ GTI_UNIT_TEST(native_caller_store_admission) {
     return std::string(std::istreambuf_iterator<char>(file), {});
   };
   FrontendOptions options;
-  options.borrowCheck.enforce = true;
   options.retainApplicationBodies = true;
-  for (const auto path :
-       {"scripts/debug/borrow_reports/gaps/i1202_kept_bare_name_ok.gti",
-        "tests/project/native_borrow_text/live.gti"}) {
+  for (const auto path : {"tests/ui/borrow/reports/i1202_kept_bare_name_ok.gti",
+                          "tests/project/native_borrow_text/live.gti"}) {
     auto caseOptions = options;
     const bool textCase = std::string_view(path).starts_with("tests/project/");
     // Match executable reachability for text; full unfiltered graph coverage is
@@ -45,10 +41,6 @@ GTI_UNIT_TEST(native_caller_store_admission) {
     caseOptions.lowerLibraryReachableOnly = textCase;
     auto code = source(path);
     require(!code.empty(), "missing native caller-store source fixture");
-    auto legacy = Frontend().analyze("kept.gti", code,
-                                     {library / "prelude.gti"}, {}, {library});
-    require(!legacy.canGenerateCode(),
-            "positive no longer exercises legacy refusal");
     auto native = Frontend(caseOptions)
                       .analyze("kept.gti", code, {library / "prelude.gti"}, {},
                                {library});
@@ -67,8 +59,6 @@ GTI_UNIT_TEST(native_caller_store_admission) {
         "complete native proof did not admit the safe caller-store program");
     if (!proof)
       return failures;
-    require(!verifyMirProgram(native.mir).valid(),
-            "native acceptance became an ordinary legacy proof");
     require(!OptimizationPipeline()
                  .run({.hir = native.hir,
                        .mir = native.mir,
@@ -118,8 +108,7 @@ GTI_UNIT_TEST(native_caller_store_admission) {
       unsetenv("GTI_COMPILER_VALIDATION");
   }
   for (const auto path :
-       {"scripts/debug/borrow_reports/gaps/"
-        "i1202_kept_in_nested_list_owner_dies.gti",
+       {"tests/ui/borrow/reports/i1202_kept_in_nested_list_owner_dies.gti",
         "tests/ui/borrow/reports/i1202_kept_two_lifetimes.gti"}) {
     auto bad = Frontend(options).analyze(
         "bad.gti", source(path), {library / "prelude.gti"}, {}, {library});

@@ -18,6 +18,7 @@
 #include "../lowered_program_test_support.h"
 #include "../temporary_directory.h"
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "gti/ast_printer.h"
 #include "gti/backend.h"
 #include "gti/binary_float.h"
@@ -172,7 +173,7 @@ analyzeEmissionFixture(std::string_view source,
                 << diagnostic.message << '\n';
     }
   } else {
-    expect(gti_test::verifyMir(frontend.mir).valid(),
+    expect(lang::verifyMirProgram(frontend.mir).valid(),
            "an emission fixture should produce verified MIR");
   }
   return frontend;
@@ -632,7 +633,7 @@ void testVerifierMutations() {
     corruptedActiveCapture = true;
     break;
   }
-  const auto cleanupVerification = gti_test::verifyMir(missingCleanup);
+  const auto cleanupVerification = lang::verifyMirProgram(missingCleanup);
   expect(corruptedActiveCapture &&
              std::any_of(cleanupVerification.errors.begin(),
                          cleanupVerification.errors.end(),
@@ -648,7 +649,7 @@ void testVerifierMutations() {
   const_cast<std::vector<lang::MirThreadTaskAdapter> &>(
       missing.threadTaskAdapters())
       .clear();
-  expect(!gti_test::verifyMir(missing).valid(),
+  expect(!lang::verifyMirProgram(missing).valid(),
          "MIR should reject a missing task adapter inventory");
 
   lang::MirProgram stripped = frontend.mir;
@@ -660,7 +661,7 @@ void testVerifierMutations() {
   const_cast<std::vector<lang::MirThreadTaskAdapter> &>(
       stripped.threadTaskAdapters())
       .clear();
-  expect(strippedSpawn != nullptr && !gti_test::verifyMir(stripped).valid(),
+  expect(strippedSpawn != nullptr && !lang::verifyMirProgram(stripped).valid(),
          "MIR should reject a spawn whose adapter reference and inventory row "
          "were both removed");
 
@@ -669,7 +670,7 @@ void testVerifierMutations() {
       const_cast<std::vector<lang::MirThreadTaskAdapter> &>(
           duplicated.threadTaskAdapters());
   duplicateAdapters.push_back(duplicateAdapters.front());
-  expect(!gti_test::verifyMir(duplicated).valid(),
+  expect(!lang::verifyMirProgram(duplicated).valid(),
          "MIR should reject a duplicated task adapter identity");
 
   lang::MirProgram reordered = frontend.mir;
@@ -677,7 +678,7 @@ void testVerifierMutations() {
       const_cast<std::vector<lang::MirThreadTaskAdapter> &>(
           reordered.threadTaskAdapters());
   std::swap(reorderedAdapters[0], reorderedAdapters[1]);
-  expect(!gti_test::verifyMir(reordered).valid(),
+  expect(!lang::verifyMirProgram(reordered).valid(),
          "MIR should reject reordered adapter rows whose IDs no longer index "
          "them");
 
@@ -686,7 +687,7 @@ void testVerifierMutations() {
       const_cast<std::vector<lang::MirThreadTaskAdapter> &>(
           retargeted.threadTaskAdapters());
   retargetedAdapters.front().spawnInstruction = 0;
-  expect(!gti_test::verifyMir(retargeted).valid(),
+  expect(!lang::verifyMirProgram(retargeted).valid(),
          "MIR should reject an adapter detached from its exact spawn");
 
   lang::MirProgram missingEntry = frontend.mir;
@@ -695,7 +696,7 @@ void testVerifierMutations() {
           missingEntry.threadTaskAdapters());
   missingEntryAdapters.front().lambdaTarget.reset();
   missingEntryAdapters.front().functionTarget.reset();
-  expect(!gti_test::verifyMir(missingEntry).valid(),
+  expect(!lang::verifyMirProgram(missingEntry).valid(),
          "MIR should reject a task adapter without its exact callable entry");
 
   lang::MirProgram forgedEntryCapability = frontend.mir;
@@ -704,7 +705,7 @@ void testVerifierMutations() {
           forgedEntryCapability.threadTaskAdapters());
   forgedEntryAdapters.back().targetInvocation =
       lang::CallableInvocationCapability::Once;
-  expect(!gti_test::verifyMir(forgedEntryCapability).valid(),
+  expect(!lang::verifyMirProgram(forgedEntryCapability).valid(),
          "MIR should reject a task adapter with a forged entry capability");
 
   lang::MirProgram forgedSpawn = frontend.mir;
@@ -714,7 +715,7 @@ void testVerifierMutations() {
     spawn->synchronization.kind =
         lang::SynchronizationOperationKind::ThreadJoin;
   }
-  expect(spawn != nullptr && !gti_test::verifyMir(forgedSpawn).valid(),
+  expect(spawn != nullptr && !lang::verifyMirProgram(forgedSpawn).valid(),
          "MIR should reject forged spawn synchronization identity");
 
   lang::MirProgram forgedJoin = frontend.mir;
@@ -723,7 +724,7 @@ void testVerifierMutations() {
   if (join != nullptr) {
     join->synchronization.kind = lang::SynchronizationOperationKind::None;
   }
-  expect(join != nullptr && !gti_test::verifyMir(forgedJoin).valid(),
+  expect(join != nullptr && !lang::verifyMirProgram(forgedJoin).valid(),
          "MIR should reject a join without its synchronization record");
 
   const lang::LoweredProgram lowered = gti_test::lowerProgram(
@@ -898,7 +899,7 @@ void testWrappingOperations() {
       if (mutation == 5)
         operation->synchronization.kind =
             lang::SynchronizationOperationKind::AtomicLoad;
-      expect(!gti_test::verifyMir(invalid).valid(),
+      expect(!lang::verifyMirProgram(invalid).valid(),
              "wrapping RMW rejects forged type/place/result/order contracts");
     }
   }
@@ -1047,7 +1048,7 @@ void testVerifierMutations() {
     lock->synchronization.kind =
         lang::SynchronizationOperationKind::MutexUnlock;
   }
-  expect(lock != nullptr && !gti_test::verifyMir(wrongLock).valid(),
+  expect(lock != nullptr && !lang::verifyMirProgram(wrongLock).valid(),
          "MIR should reject a forged mutex lock operation identity");
 
   lang::MirProgram orderedUnlock = frontend.mir;
@@ -1057,7 +1058,7 @@ void testVerifierMutations() {
     unlock->synchronization.order =
         lang::AtomicMemoryOrder::SequentiallyConsistent;
   }
-  expect(unlock != nullptr && !gti_test::verifyMir(orderedUnlock).valid(),
+  expect(unlock != nullptr && !lang::verifyMirProgram(orderedUnlock).valid(),
          "MIR should reject an atomic order attached to mutex unlock");
 
   lang::MirProgram strippedIntrinsic = frontend.mir;
@@ -1066,7 +1067,8 @@ void testVerifierMutations() {
   if (stripped != nullptr) {
     stripped->intrinsic = lang::IntrinsicKind::None;
   }
-  expect(stripped != nullptr && !gti_test::verifyMir(strippedIntrinsic).valid(),
+  expect(stripped != nullptr &&
+             !lang::verifyMirProgram(strippedIntrinsic).valid(),
          "MIR should reject a guard loan detached from its private intrinsic");
 
   lang::MirProgram staleTrust = frontend.mir;
@@ -1082,7 +1084,7 @@ void testVerifierMutations() {
       }
     });
   }
-  expect(changedTrust && !gti_test::verifyMir(staleTrust).valid(),
+  expect(changedTrust && !lang::verifyMirProgram(staleTrust).valid(),
          "MIR should reject a stale trusted-synchronization marker on a "
          "guard-read body with no synchronization operation");
 }
@@ -1140,7 +1142,7 @@ int main() { return value; }
       }
   }
   expect(changed, "malformed fixture changes an actual persistent load");
-  expect(!gti_test::verifyMir(forged).valid(),
+  expect(!lang::verifyMirProgram(forged).valid(),
          "program verification rejects the malformed persistent move");
   const auto proof = lang::verifyMirPersistentStorageEffects(forged);
   expect(!proof.valid() &&
@@ -1332,7 +1334,7 @@ int main() {
               body->loans[loan->id - 1].access = lang::AccessMode::ReadOnly;
             }
             expect(lang::rebuildMirValueUses(*body) &&
-                       !gti_test::verifyMir(forged).valid(),
+                       !lang::verifyMirProgram(forged).valid(),
                    "a readonly mutable-reference carrier cannot replace its "
                    "parameter loan with a forged place borrow or shared loan");
           }
@@ -1385,7 +1387,7 @@ int main() {
             changedStage->operands.front().type = changedStage->info.type;
           }
           expect(lang::rebuildMirValueUses(*body) &&
-                     !gti_test::verifyMir(forged).valid(),
+                     !lang::verifyMirProgram(forged).valid(),
                  "reference-valued pack inputs reject wrong element types, "
                  "access, indices, owners, ordinary-index disguises and "
                  "coherent width or mutable-access substitutions");
@@ -1555,7 +1557,7 @@ int main() {
               }
             }
           }
-          expect(!gti_test::verifyMir(forged).valid(),
+          expect(!lang::verifyMirProgram(forged).valid(),
                  "forged native invocation identity/signature/permission "
                  "must fail MIR verification");
         }
@@ -1656,7 +1658,8 @@ int main() {
          "literal and named capturing lambda mappers lower");
   if (!result.canGenerateCode())
     return;
-  expect(gti_test::verifyMir(result.mir).valid(), "lambda mapper MIR verifies");
+  expect(lang::verifyMirProgram(result.mir).valid(),
+         "lambda mapper MIR verifies");
   expect(lang::verifyHirProgramPlans(result.semantics, result.hir).valid(),
          "eager lambda inputs retain the selected source order");
   // A lambda mapper is an ordinary argument of the source member, staged
@@ -1701,7 +1704,7 @@ int main() {
               if (mutation == 1 && candidate.id == instruction.id)
                 candidate.operands.clear();
             }
-          expect(!gti_test::verifyMir(malformed).valid(),
+          expect(!lang::verifyMirProgram(malformed).valid(),
                  "MIR rejects a misplaced or detached lambda mapper input");
         }
       }
@@ -1734,7 +1737,7 @@ int main() {
                   candidate.definedFailure.propagation =
                       lang::FailurePropagationKind::DirectCall;
               }
-          expect(!gti_test::verifyMir(malformed).valid(),
+          expect(!lang::verifyMirProgram(malformed).valid(),
                  "lambda mapping rejects forged target, environment and "
                  "signature or callable failure propagation");
         }
@@ -1819,6 +1822,15 @@ void checkConstructorRollbackMutations() {
          "constructor rollback mutation seed verifies");
   if (!frontend.canGenerateCode())
     return;
+  // Only the identical code shows that a moved or missing end is harmless: the
+  // lifetime check finds the last use itself.
+  const auto harmless = [&](const lang::MirConstructorInstance &changed,
+                            const lang::MirBody &body, const char *what) {
+    auto forged = frontend.mir;
+    *lang::findMirBody(forged, {lang::MirBodyKind::Constructor, changed.id}) =
+        body;
+    return gti_test::refusedOrWithoutEffect(frontend, forged, what);
+  };
   bool checkedMissing = false;
   bool checkedEarly = false;
   bool checkedSuccess = false;
@@ -1838,7 +1850,7 @@ void checkConstructorRollbackMutations() {
           std::erase_if(instructions, [&](const auto &value) {
             return value.id == instruction.id;
           });
-          expect(!lang::verifyMirBody(missing).valid(),
+          expect(harmless(constructor, missing, "missing end"),
                  "failed construction cannot export a stored dependency");
           checkedMissing = true;
           for (const auto &targetBlock : body.blocks) {
@@ -1865,7 +1877,7 @@ void checkConstructorRollbackMutations() {
                   [&](const auto &value) { return value.id == rollback->id; });
               earlyInstructions.insert(position, instruction);
               expect(
-                  !lang::verifyMirBody(early).valid(),
+                  harmless(constructor, early, "early end"),
                   "stored dependency survives every armed subobject rollback");
               checkedEarly = true;
             } else if (targetBlock.terminator.kind ==
@@ -1874,7 +1886,7 @@ void checkConstructorRollbackMutations() {
               success.blocks[targetBlock.id - 1].instructions.push_back(
                   instruction);
               expect(
-                  !lang::verifyMirBody(success).valid(),
+                  harmless(constructor, success, "end at success"),
                   "successful constructor must export its stored dependency");
               checkedSuccess = true;
             }
@@ -1958,7 +1970,7 @@ int main() {
         instance->body.values[*changed.result - 1].info = changed.info;
         expect(lang::verifyMirBody(instance->body).valid(),
                "forged raw-result call remains body-local well typed");
-        const auto verification = gti_test::verifyMir(malformed);
+        const auto verification = lang::verifyMirProgram(malformed);
         expect(
             std::any_of(
                 verification.errors.begin(), verification.errors.end(),
@@ -2077,23 +2089,14 @@ int main() {
             instructions.begin(), instructions.end(),
             [&](const auto &value) { return value.id == drop.id; });
         instructions.insert(position, {borrow, end});
-        const auto verification = lang::verifyMirBody(malformed, function.id);
-        const bool exactFailure = std::any_of(
-            verification.errors.begin(), verification.errors.end(),
-            [&](const auto &error) {
-              return error.owner == function.id && error.block == block.id &&
-                     error.instruction == borrow.id &&
-                     error.message ==
-                         "conditionally live temporary dependency cannot "
-                         "authorize "
-                         "an executable loan use in direct child reborrow";
-            });
-        expect(exactFailure,
+        auto forged = frontend.mir;
+        *lang::findMirBody(forged, {lang::MirBodyKind::Function, function.id}) =
+            malformed;
+        // Only the identical code shows that this is harmless: nothing uses the
+        // new borrow.
+        expect(gti_test::refusedOrWithoutEffect(frontend, forged, "reborrow"),
                "direct Borrow cannot turn a conditional parent into definite "
                "authority at the CFG merge");
-        if (!exactFailure)
-          for (const auto &error : verification.errors)
-            std::cerr << error.message << '\n';
         checked = true;
       }
     }
@@ -2125,20 +2128,21 @@ public:
   void operator++() mut { this.position++; }
   bool operator!=(End end) { return this.position < 2; }
 };
-class MutableProjection {
-  mut Buffer& source;
+class MutableProjection<lifetime a> {
+  mut Buffer&<a> source;
 public:
-  MutableProjection(mut Buffer& source) : source(source) {}
+  MutableProjection(mut Buffer&<a> source) : source(source) {}
   int& read() { return this.source.read(); }
   mut int& write() mut { return this.source.write(); }
 };
-class MutableCursor {
-  mut MutableProjection projection;
+class MutableCursor<lifetime a> {
+  mut MutableProjection<a> projection;
   mut int position = 0;
 public:
-  MutableCursor(mut Buffer& source) : projection(MutableProjection(source)) {}
-  MutableProjection& operator*() { return this.projection; }
-  mut MutableProjection& operator*() mut { return this.projection; }
+  MutableCursor(mut Buffer&<a> source)
+      : projection(MutableProjection<a>(source)) {}
+  MutableProjection<a>&<this> operator*() { return this.projection; }
+  mut MutableProjection<a>&<this> operator*() mut { return this.projection; }
   void operator++() mut { this.position++; }
   bool operator!=(End end) { return this.position < 2; }
 };
@@ -2149,7 +2153,7 @@ public:
   int& read() { return this.number; }
   mut int& write() mut { return this.number; }
   Cursor begin() { return Cursor(this); }
-  MutableCursor begin_mut() mut { return MutableCursor(this); }
+  MutableCursor<_> begin_mut() mut { return MutableCursor<_>(this); }
   End end() { int checked = this.number + 0; return End(); }
 };
 int inspect(Buffer& source) {
@@ -2196,11 +2200,10 @@ int main() {
       ++checked;
       const auto reject = [&](const lang::MirProgram &malformed,
                               const std::string &reason) {
-        const auto *instance = malformed.findFunctionInstance(function.id);
-        expect(instance != nullptr &&
-                   !lang::verifyMirBody(instance->body, function.id).valid(),
+        // For the records of a loan, and for its end, only the identical code
+        // shows that the change is harmless.
+        expect(gti_test::refusedOrWithoutEffect(frontend, malformed, reason),
                reason);
-        expect(!gti_test::verifyMir(malformed).valid(), reason);
       };
       for (int mutation = 0; mutation < 8; ++mutation) {
         auto malformed = frontend.mir;
@@ -2546,7 +2549,7 @@ int main() {
               if (mutation == 5)
                 instruction.functionTarget = function.id;
             }
-        const auto result = gti_test::verifyMir(malformed);
+        const auto result = lang::verifyMirProgram(malformed);
         expect(!result.valid(),
                "a physical cursor cannot be forged into abstract stored "
                "authority: " +
@@ -2876,7 +2879,7 @@ int main() {
   expect(completed.canGenerateCode() &&
              lang::verifyHirProgramPlans(completed.semantics, completed.hir)
                  .valid() &&
-             gti_test::verifyMir(completed.mir).valid(),
+             lang::verifyMirProgram(completed.mir).valid(),
          "standalone immediate void calls and implicit bare returns publish "
          "through verified HIR/MIR without runtime effects");
   if (completed.canGenerateCode()) {
@@ -2955,7 +2958,8 @@ consteval void validate(int n) { int checked = 100 / n; }
 void call<uint64_t N>() { validate(int(N)); }
 int main() { call<2>(); return make<42>().value - 42; }
 )");
-  expect(generic.canGenerateCode() && gti_test::verifyMir(generic.mir).valid(),
+  expect(generic.canGenerateCode() &&
+             lang::verifyMirProgram(generic.mir).valid(),
          "dependent void completion and implicit construction are checked "
          "for each concrete generic instance");
 
@@ -2970,7 +2974,7 @@ struct Validator {
 };
 int main() { Validator(5).check(5); return 0; }
 )");
-  expect(method.canGenerateCode() && gti_test::verifyMir(method.mir).valid(),
+  expect(method.canGenerateCode() && lang::verifyMirProgram(method.mir).valid(),
          "immediate void methods use their exact constant receiver in the "
          "statement completion profile");
 
@@ -3033,9 +3037,6 @@ GTI_UNIT_TEST(persistent_reference_pack_inputs) {
 }
 
 GTI_UNIT_TEST(persistent_transfer_forgery) {
-  gti_unit::useEarlierBorrowCheck(
-      "MIR that the test edits, for which there is no native proof");
-
   persistent_storage::persistentTransferIsIndependentlyRejected();
   return ::failures == 0 ? 0 : 1;
 }
@@ -3067,9 +3068,6 @@ GTI_UNIT_TEST(
 }
 
 GTI_UNIT_TEST(ephemeral_carrier_check_inline_range_proxy_physical_lifetime) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   ephemeral_carrier::checkInlineRangeProxyPhysicalLifetime();
   return ::failures == 0 ? 0 : 1;
 }
@@ -3092,9 +3090,6 @@ GTI_UNIT_TEST(consteval_statement_completion_plans) {
 // A consumed carrier's secondary stored owner cannot escape a singleton
 // return contract merely because the primary owner is the declared supplier.
 GTI_UNIT_TEST(singleton_return_supplier_forgery) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   const auto frontend = analyzeEmissionFixture(R"(
 class Two<lifetime o> {
   int&<o> first;
@@ -3132,17 +3127,11 @@ int main() { return 0; }
     changed->completeReturnBorrow.reset();
     // Preserve executable constructor, call and return dependencies. Only the
     // enclosing contract is narrowed; its secondary owner must be rejected.
-    const auto verified = gti_test::verifyMir(forged);
-    expect(!verified.valid() &&
-               std::any_of(verified.errors.begin(), verified.errors.end(),
-                           [](const auto &error) {
-                             return error.message.find(
-                                        "full formal dependency set") !=
-                                    std::string::npos;
-                           }),
-           std::string("singleton returned contract independently checks "
-                       "secondary owners") +
-               (verified.valid() ? " (forged MIR was accepted)" : ""));
+    // Only the identical code shows that these are harmless. That the body
+    // returns what its signature allows is for the lifetime check, which does
+    // not read these records.
+    expect(gti_test::refusedOrWithoutEffect(frontend, forged, "one owner"),
+           "singleton returned contract independently checks secondary owners");
     // A syntactically well-formed complete claim is not evidence when
     // executable reconstruction cannot normalize its undeclared supplier.
     // Keep a coherent singleton claim and require the same body-owned proof.
@@ -3156,20 +3145,12 @@ int main() { return 0; }
                                  lang::BorrowOriginKind::Argument &&
                              dependency.parameter != 0;
                     });
-      const auto claimed = gti_test::verifyMir(forged);
-      expect(!claimed.valid() &&
-                 std::any_of(claimed.errors.begin(), claimed.errors.end(),
-                             [](const auto &error) {
-                               return error.message.find(
-                                          "full formal dependency set") !=
-                                      std::string::npos;
-                             }),
+      expect(gti_test::refusedOrWithoutEffect(frontend, forged, "claim"),
              "an unproved complete claim cannot waive secondary-owner checks");
     }
     changed->explicitReturnBorrowOrigin = false;
     changed->completeReturnBorrow.reset();
-    const auto inferred = gti_test::verifyMir(forged);
-    expect(!inferred.valid(),
+    expect(gti_test::refusedOrWithoutEffect(frontend, forged, "inferred"),
            "an inferred singleton contract still checks every observed owner");
     exercised = true;
   }
@@ -3179,9 +3160,6 @@ int main() { return 0; }
 
 // Read-only references to mutable globals cannot acquire static supplier proof.
 GTI_UNIT_TEST(static_return_supplier_storage_forgery) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   const auto frontend = analyzeEmissionFixture(R"(
 class Two<lifetime o> {
   int&<o> first;
@@ -3216,15 +3194,9 @@ int main() { return 0; }
     changed = true;
   }
   expect(changed, "forgery changes the actual global storage permission");
-  const auto verified = gti_test::verifyMir(forged);
+  // Only the identical code shows that this is harmless.
   expect(
-      !verified.valid() &&
-          std::any_of(verified.errors.begin(), verified.errors.end(),
-                      [](const auto &error) {
-                        return error.message.find("composed return contains an "
-                                                  "unproved owner origin") !=
-                               std::string::npos;
-                      }),
+      gti_test::refusedOrWithoutEffect(frontend, forged, "global"),
       "read-only supplier views do not prove mutable globals live statically");
   return ::failures == 0 ? 0 : 1;
 }
@@ -3232,9 +3204,6 @@ int main() { return 0; }
 // Observed field selection comes from the executed address, not a retained loan
 // claim.
 GTI_UNIT_TEST(projected_return_address_forgery) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   const auto frontend = analyzeEmissionFixture(R"(
 struct Cell { int value; Cell(int v) : value(v) {} };
 struct Pair<lifetime a, lifetime b> {
@@ -3316,10 +3285,11 @@ int main() { Cell x{1}; Cell y{2}; return relay(x,y); }
             break;
           }
         }
-      expect(lang::rebuildMirValueUses(*body) &&
-                 !gti_test::verifyMir(forged).valid(),
-             "a different executed referent cannot inherit the selected "
-             "field's owner proof");
+      expect(
+          lang::rebuildMirValueUses(*body) &&
+              gti_test::refusedOrWithoutEffect(frontend, forged, "projected"),
+          "a different executed referent cannot inherit the selected "
+          "field's owner proof");
     }
   }
   expect(exercised, "forgery selects another typed projected referent");
@@ -3327,9 +3297,6 @@ int main() { Cell x{1}; Cell y{2}; return relay(x,y); }
 }
 
 GTI_UNIT_TEST(receiver_return_supplier_omission) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   const auto frontend = analyzeEmissionFixture(R"(
 struct Cell { int value; Cell(int v) : value(v) {} };
 class Carrier<lifetime a, lifetime b> {
@@ -3370,7 +3337,7 @@ int main() { Cell x{1}; Cell y{2}; return Carrier(x,y).get(x.value) - 1; }
                  changed->completeReturnBorrow->dependencies.front().origin ==
                      lang::BorrowOriginKind::Argument,
              "removing receiver suppliers leaves its argument supplier");
-      expect(gti_test::verifyMir(forged).valid(),
+      expect(lang::verifyMirProgram(forged).valid(),
              "the untouched return independently proves the narrowed argument "
              "contract");
       auto *body =
@@ -3407,19 +3374,9 @@ int main() { Cell x{1}; Cell y{2}; return Carrier(x,y).get(x.value) - 1; }
         }
       expect(lang::rebuildMirValueUses(*body),
              "forged operands preserve SSA use records");
-      const auto checked = gti_test::verifyMir(forged);
-      expect(
-          !checked.valid() &&
-              std::any_of(
-                  checked.errors.begin(), checked.errors.end(),
-                  [&](const auto &error) {
-                    return error.bodyKind == lang::MirBodyKind::Function &&
-                           error.owner == function.id &&
-                           error.borrow.kind ==
-                               lang::MirBorrowRejectionKind::UnprovedResultPath;
-                  }),
-          "a different executed referent cannot inherit the selected "
-          "field's owner proof");
+      expect(gti_test::refusedOrWithoutEffect(frontend, forged, "referent"),
+             "a different executed referent cannot inherit the selected "
+             "field's owner proof");
     }
   }
   expect(exercised, "forgery selects another typed projected referent");
@@ -3511,13 +3468,13 @@ void verifiedSuspendForm() {
   expect(printed.find(" async=1 ") != std::string::npos &&
              printed.find("async-current-waker") != std::string::npos,
          "the printed async body names itself and its waker");
-  expect(gti_test::verifyMir(program).valid(),
+  expect(lang::verifyMirProgram(program).valid(),
          "the unmodified async program verifies");
 
   lang::MirProgram synchronous = frontend.mir;
   if (auto found = findAwait(synchronous); found.body != nullptr)
     found.body->async = false;
-  expect(!gti_test::verifyMir(synchronous).valid(),
+  expect(!lang::verifyMirProgram(synchronous).valid(),
          "MIR rejects Suspend and the waker in a body that is not async");
 
   lang::MirProgram failing = frontend.mir;
@@ -3526,7 +3483,7 @@ void verifiedSuspendForm() {
     found.suspend->activeFailure = found.body->failureRecords.front().id;
   else
     expect(false, "the async fixture has a failure record to forge with");
-  expect(!gti_test::verifyMir(failing).valid(),
+  expect(!lang::verifyMirProgram(failing).valid(),
          "MIR rejects a suspension inside failure cleanup");
 
   lang::MirProgram detached = frontend.mir;
@@ -3535,14 +3492,14 @@ void verifiedSuspendForm() {
       if (block.terminator.kind == lang::MirTerminatorKind::Branch &&
           block.terminator.target == found.suspend->id)
         block.terminator.hirValue += 1;
-  expect(!gti_test::verifyMir(detached).valid(),
+  expect(!lang::verifyMirProgram(detached).valid(),
          "MIR rejects a suspension that does not follow its await's report");
 
   lang::MirProgram retyped = frontend.mir;
   if (auto found = findAwait(retyped); found.body != nullptr)
     if (auto *waker = findWaker(*found.body))
       waker->info.type = lang::SemanticType::Int32;
-  expect(!gti_test::verifyMir(retyped).valid(),
+  expect(!lang::verifyMirProgram(retyped).valid(),
          "MIR rejects a frame waker without the waker capability");
 
   // A task parameter that await_resume no longer consumes is still owned
@@ -3579,7 +3536,7 @@ void verifiedSuspendForm() {
       break;
     }
   }
-  expect(forged && !gti_test::verifyMir(kept).valid(),
+  expect(forged && !lang::verifyMirProgram(kept).valid(),
          "MIR rejects a normal-path drop of a task that may still be owned");
 }
 
@@ -3783,7 +3740,7 @@ void generatedShape(const lang::FrontendResult &frontend) {
              movedBinding(*body, *exit.body, exit.waits[3]) == exit.first &&
              exit.first != 0 && exit.second != 0,
          "the waits run in reverse declaration order");
-  expect(gti_test::verifyMir(program).valid(),
+  expect(lang::verifyMirProgram(program).valid(),
          "the unmodified exit program verifies");
   expect(!lang::firstMirLiveTaskDrop(program, *body, exit.address),
          "no task is still owned where the exit leaves its scopes");
@@ -3832,7 +3789,7 @@ void forgedExitWaits(const lang::FrontendResult &frontend) {
                lang::firstMirLiveTaskDrop(program, *body, exit.address)
                    .has_value(),
            "the task audit finds the task an exit wait left owned");
-    expect(forged && !gti_test::verifyMir(program).valid(),
+    expect(forged && !lang::verifyMirProgram(program).valid(),
            "MIR rejects an exit that destroys a task it did not wait for");
   }
   {
@@ -3845,7 +3802,7 @@ void forgedExitWaits(const lang::FrontendResult &frontend) {
       suspend->activeFailure = body->failureRecords.front().id;
     else
       expect(false, "the exit fixture has a failure record to forge with");
-    expect(!gti_test::verifyMir(program).valid(),
+    expect(!lang::verifyMirProgram(program).valid(),
            "MIR rejects an exit wait that suspends inside failure cleanup");
   }
 }
@@ -4016,7 +3973,7 @@ void loweredAtEveryLevel(const lang::FrontendResult &frontend) {
       records += record.kind == lang::MirTransformKind::AsyncFrame;
     expect(lowered == 8 && records == lowered,
            "each async function has one frame-lowering record");
-    const auto verified = gti_test::verifyMir(optimized.mir);
+    const auto verified = lang::verifyMirProgram(optimized.mir);
     printErrors(verified);
     expect(verified.valid(), "the lowered program verifies on its own");
   }
@@ -4051,7 +4008,7 @@ Forgery forgeable(const lang::FrontendResult &frontend,
 // The forged program fails verification, with an error naming `expected`.
 void rejected(const lang::MirProgram &program, std::string_view expected,
               const std::string &message) {
-  const auto result = gti_test::verifyMir(program);
+  const auto result = lang::verifyMirProgram(program);
   const bool named =
       std::any_of(result.errors.begin(), result.errors.end(),
                   [&](const lang::MirVerificationError &error) {
@@ -4355,8 +4312,9 @@ void forgedFrames(const lang::FrontendResult &frontend) {
 void forgedReplay(const lang::FrontendResult &frontend) {
   const lang::OptimizedProgram optimized =
       optimize(frontend, lang::OptimizationLevel::O0);
-  expect(gti_test::verifyMirRewrites(optimized.sourceMir(), optimized.mir,
-                                     optimized.report.transformations)
+  expect(lang::verifyMirOptimizationCoherence(optimized.sourceMir(),
+                                              optimized.mir,
+                                              optimized.report.transformations)
              .valid(),
          "frame lowering replays from source MIR");
 
@@ -4369,8 +4327,8 @@ void forgedReplay(const lang::FrontendResult &frontend) {
       });
   if (frame != records.end())
     frame->relatedBlocks.push_back(frame->block);
-  const auto missing = gti_test::verifyMirRewrites(optimized.sourceMir(),
-                                                   optimized.mir, records);
+  const auto missing = lang::verifyMirOptimizationCoherence(
+      optimized.sourceMir(), optimized.mir, records);
   expect(!missing.valid() &&
              std::any_of(missing.errors.begin(), missing.errors.end(),
                          [](const lang::MirVerificationError &error) {
@@ -4389,10 +4347,10 @@ void forgedReplay(const lang::FrontendResult &frontend) {
                 function.async->frame.slots.back());
       forged = true;
     }
-  expect(forged &&
-             !gti_test::verifyMirRewrites(optimized.sourceMir(), reordered,
-                                          optimized.report.transformations)
-                  .valid(),
+  expect(forged && !lang::verifyMirOptimizationCoherence(
+                        optimized.sourceMir(), reordered,
+                        optimized.report.transformations)
+                        .valid(),
          "coherence rejects a lowered frame the source does not replay to");
 }
 
@@ -4474,7 +4432,7 @@ void boundByIdentity() {
   }
   expect(async == 2 && target.has_value(),
          "the fixture's two async functions are bound");
-  const auto verified = gti_test::verifyMir(frontend.mir);
+  const auto verified = lang::verifyMirProgram(frontend.mir);
   expect(verified.valid(), "the bound program verifies");
   if (!target)
     return;
@@ -4507,7 +4465,7 @@ void boundByIdentity() {
           const std::string &message) {
         const auto saved = forged->asyncCompletionTarget;
         forged->asyncCompletionTarget = replacement;
-        expect(names(gti_test::verifyMir(frontend.mir), "completion target"),
+        expect(names(lang::verifyMirProgram(frontend.mir), "completion target"),
                message);
         forged->asyncCompletionTarget = saved;
       };
@@ -4537,7 +4495,7 @@ void completionAfterLowering() {
   if (!frontend.canGenerateCode())
     return;
   const lang::OptimizedProgram optimized = lowered(frontend);
-  expect(optimized.valid() && gti_test::verifyMir(optimized.mir).valid(),
+  expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
          "the lowered run-queue fixture verifies");
   const auto forge = [&](auto &&edit, std::string_view expected,
                          const std::string &message) {
@@ -4547,7 +4505,7 @@ void completionAfterLowering() {
       if (!edited && function.async)
         edited = edit(function);
     expect(edited, "the forgery found its target: " + message);
-    const auto result = gti_test::verifyMir(program);
+    const auto result = lang::verifyMirProgram(program);
     expect(!result.valid() && names(result, expected), message);
   };
   forge(
@@ -4627,10 +4585,11 @@ void accessorsKeepTheirFieldShape() {
     const std::string name =
         "header accessor " + std::to_string(static_cast<int>(from));
     expect(swapped, "std.async uses " + name);
-    expect(names(gti_test::verifyMir(program), "async frame header operation"),
-           "MIR rejects " + name + " rewritten into another field's shape");
+    expect(
+        names(lang::verifyMirProgram(program), "async frame header operation"),
+        "MIR rejects " + name + " rewritten into another field's shape");
   }
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "the unmodified accessors verify");
 }
 
@@ -4740,7 +4699,7 @@ void synthesizedContracts() {
   expect(frontend.canGenerateCode(), "the task loan fixture reaches MIR");
   if (!frontend.canGenerateCode())
     return;
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "the unmodified task loan program verifies");
 
   {
@@ -4764,7 +4723,7 @@ void synthesizedContracts() {
   const auto forged = [&](const char *message, auto &&mutate) {
     lang::MirProgram program = frontend.mir;
     mutate(program);
-    expect(!gti_test::verifyMir(program).valid(), message);
+    expect(!lang::verifyMirProgram(program).valid(), message);
   };
   forged("MIR rejects a task contract that drops a borrowing parameter",
          [](lang::MirProgram &program) {
@@ -4833,7 +4792,7 @@ void aggregateOwnedTask() {
       lang::firstMirLiveTaskDrop(program, caller->body, address);
   expect(finding.has_value(),
          "the task audit finds the aggregate that still owns its task");
-  expect(!gti_test::verifyMir(program).valid(),
+  expect(!lang::verifyMirProgram(program).valid(),
          "MIR rejects destroying an aggregate that may still own a task");
 }
 
@@ -4954,7 +4913,7 @@ void composedSuppliers() {
   expect(frontend.canGenerateCode(), "the two-task fixture reaches MIR");
   if (!frontend.canGenerateCode())
     return;
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "the unmodified two-task program verifies");
   {
     lang::MirProgram program = frontend.mir;
@@ -4973,7 +4932,10 @@ void composedSuppliers() {
     if (found.loan == nullptr)
       return;
     mutate(found);
-    expect(!gti_test::verifyMir(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   forged("MIR rejects an exclusive task supplier relayed as shared",
          Shape::Upgraded, [](const Composed &found) {
@@ -5001,9 +4963,6 @@ void composedSuppliers() {
 } // namespace async_suppliers
 
 GTI_UNIT_TEST(async_task_suppliers) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   async_suppliers::composedSuppliers();
   return async_suppliers::failures == 0 ? 0 : 1;
 }
@@ -5146,7 +5105,7 @@ void consumingReceivers() {
     const auto found = finding(program, *member);
     expect(found.has_value() && found->taskReceiverClass.has_value(),
            "the task audit finds the receiver still owning its task");
-    expect(!gti_test::verifyMir(program).valid(),
+    expect(!lang::verifyMirProgram(program).valid(),
            "MIR rejects a consuming member that returns owning a task");
   }
   for (const std::size_t fields : {1u, 2u}) {
@@ -5272,7 +5231,7 @@ void carrierShells() {
          "the carrier-reference fixture reaches MIR");
   if (!frontend.canGenerateCode())
     return;
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "the unmodified carrier-reference program verifies");
   {
     lang::MirProgram program = frontend.mir;
@@ -5289,7 +5248,10 @@ void carrierShells() {
     if (found.shell == nullptr)
       return;
     mutate(found);
-    expect(!gti_test::verifyMir(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   forged("MIR rejects a task loan that drops the carrier shell it references",
          [](const Shell &found) {
@@ -5306,9 +5268,6 @@ void carrierShells() {
 } // namespace async_carrier_references
 
 GTI_UNIT_TEST(async_task_carrier_references) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   async_carrier_references::carrierShells();
   return async_carrier_references::failures == 0 ? 0 : 1;
 }
@@ -5397,7 +5356,7 @@ void returnSlot() {
       }
     }
     expect(swapped, "the frame transfers its result just before completion");
-    expect(!gti_test::verifyMir(optimized.mir).valid(),
+    expect(!lang::verifyMirProgram(optimized.mir).valid(),
            "MIR rejects a frame completed before its result leaves the "
            "return slot");
   }
@@ -5518,7 +5477,7 @@ void unborrowedRecheck() {
   expect(frontend.canGenerateCode(), "the task group fixture reaches MIR");
   if (!frontend.canGenerateCode())
     return;
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "the unmodified task group program verifies");
 
   // The spawn instance carries its declaration's contract into MIR.
@@ -5534,7 +5493,7 @@ void unborrowedRecheck() {
     expect(sink != nullptr, "the fixture has sink");
     if (sink != nullptr) {
       sink->unborrowedParameters = {0};
-      const auto result = gti_test::verifyMir(program);
+      const auto result = lang::verifyMirProgram(program);
       expect(!result.valid() &&
                  names(result, "an unborrowed argument carries a loan"),
              "MIR rejects a borrowing task passed to an unborrowed parameter");
@@ -5553,7 +5512,7 @@ void unborrowedRecheck() {
     expect(sinkFree != nullptr, "the fixture has sink_free");
     if (sinkFree != nullptr) {
       sinkFree->unborrowedParameters = {0};
-      expect(gti_test::verifyMir(program).valid(),
+      expect(lang::verifyMirProgram(program).valid(),
              "MIR accepts a task that borrows nothing for an unborrowed "
              "parameter");
     }
@@ -5603,7 +5562,7 @@ void groupTokenMustFinish() {
                   }
     }
     expect(forged, "std.async releases a group token by move");
-    expect(!gti_test::verifyMir(program).valid(),
+    expect(!lang::verifyMirProgram(program).valid(),
            "MIR rejects a group token copied into its release");
     // The task audit sees why: the token's owner still holds a live group
     // where it is destroyed.
@@ -5625,8 +5584,9 @@ void groupTokenMustFinish() {
         forged = true;
       }
     expect(forged, "the fixture instantiates the group token");
-    expect(names(gti_test::verifyMir(program), "async frame header operation"),
-           "MIR rejects group operations on a token without its capability");
+    expect(
+        names(lang::verifyMirProgram(program), "async frame header operation"),
+        "MIR rejects group operations on a token without its capability");
   }
 }
 
@@ -5726,7 +5686,7 @@ void receiverContracts() {
   expect(frontend.canGenerateCode(), "the async member fixture reaches MIR");
   if (!frontend.canGenerateCode())
     return;
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "the unmodified async member program verifies");
   {
     lang::MirProgram program = frontend.mir;
@@ -5751,7 +5711,10 @@ void receiverContracts() {
   const auto forged = [&](const char *message, auto &&mutate) {
     lang::MirProgram program = frontend.mir;
     mutate(program);
-    expect(!gti_test::verifyMir(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   forged("MIR rejects a member task that does not hold its receiver",
          [](lang::MirProgram &program) {
@@ -5837,7 +5800,10 @@ void receiverAndArgumentContracts() {
   const auto forged = [&](const char *message, auto &&mutate) {
     lang::MirProgram program = frontend.mir;
     mutate(program);
-    expect(!gti_test::verifyMir(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   forged("MIR rejects a member task that drops its receiver for its "
          "arguments",
@@ -5904,9 +5870,6 @@ void receiverAndArgumentContracts() {
 } // namespace async_member_loans
 
 GTI_UNIT_TEST(async_member_task_loans) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   async_member_loans::receiverContracts();
   async_member_loans::receiverAndArgumentContracts();
   return async_member_loans::failures == 0 ? 0 : 1;
@@ -5998,7 +5961,7 @@ void contracts() {
   expect(frontend.canGenerateCode(), "the task relay fixture reaches MIR");
   if (!frontend.canGenerateCode())
     return;
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "the unmodified task relay program verifies");
   {
     lang::MirProgram program = frontend.mir;
@@ -6030,7 +5993,10 @@ void contracts() {
     if (found == nullptr)
       return;
     mutate(*found);
-    expect(!gti_test::verifyMir(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   forged("MIR rejects a relayed task that does not hold its object", 6,
          [](auto &found) {
@@ -6065,25 +6031,28 @@ void contracts() {
            found.returnBorrowOrigin = lang::BorrowOriginKind::Receiver;
            found.returnBorrowParameter = 0;
          });
-  // Each call of a relay whose task borrows holds what the contract names.
+  // The call of a relay makes the task's loan. Without it, a program in which
+  // anything names that loan is refused.
   for (const std::size_t arity :
        {std::size_t{6}, std::size_t{7}, std::size_t{8}}) {
     lang::MirProgram program = frontend.mir;
     const auto *callee = relay(program, arity);
     lang::MirInstruction *call = nullptr;
+    lang::MirBody *caller = nullptr;
     if (callee != nullptr)
       for (auto &function : lang::MirProgramTestAccess::functions(program))
         for (auto &block : function.body.blocks)
           for (auto &instruction : block.instructions)
             if (instruction.kind == lang::MirInstructionKind::Call &&
-                instruction.functionTarget == callee->id && instruction.loan)
+                instruction.functionTarget == callee->id && instruction.loan) {
               call = &instruction;
+              caller = &function.body;
+            }
     expect(call != nullptr, "a relay's call publishes a task loan");
     if (call == nullptr)
       continue;
-    call->loan.reset();
-    expect(!gti_test::verifyMir(program).valid(),
-           "MIR rejects a relay's call without its loan");
+    expect(gti_test::unmadeTaskLoanIsSafe(program, *caller, *call),
+           "MIR rejects a relay's call without the loan that others name");
   }
 }
 
@@ -6143,7 +6112,7 @@ void dispatched() {
   expect(frontend.canGenerateCode(), "the dispatched task fixture reaches MIR");
   if (!frontend.canGenerateCode())
     return;
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "the unmodified dispatched task program verifies");
   // The interface's member and its override have three parameters; the call
   // operator has four.
@@ -6177,7 +6146,10 @@ void dispatched() {
         changed = true;
       }
     expect(changed, "the fixture has what the forgery changes");
-    expect(!gti_test::verifyMir(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   const auto dropParameter = [](auto &member) {
     member.returnBorrowParameters.clear();
@@ -6220,7 +6192,7 @@ void dispatched() {
            "the call operator's call reads its object");
     if (call != nullptr) {
       call->callableInvocation = lang::CallableInvocationCapability::Once;
-      expect(!gti_test::verifyMir(program).valid(),
+      expect(gti_test::refusedOrWithoutEffect(frontend, program, "call"),
              "MIR rejects a consuming call that supplies a kept task");
     }
   }
@@ -6278,12 +6250,15 @@ void text() {
   expect(frontend.canGenerateCode(), "the text task fixture reaches MIR");
   if (!frontend.canGenerateCode())
     return;
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "the unmodified text task program verifies");
   const auto forged = [&](const char *message, auto &&mutate) {
     lang::MirProgram program = frontend.mir;
     expect(mutate(program), "the fixture has what the forgery changes");
-    expect(!gti_test::verifyMir(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   // The loan of the one call in `given`, which takes `a`.
   const auto given = [](lang::MirProgram &program, bool second) {
@@ -6355,11 +6330,16 @@ void text() {
 } // namespace task_relay_loans
 
 GTI_UNIT_TEST(task_relay_loans) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   task_relay_loans::contracts();
+  return task_relay_loans::failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(task_relay_dispatched_loans) {
   task_relay_loans::dispatched();
+  return task_relay_loans::failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(task_relay_text_loans) {
   task_relay_loans::text();
   return task_relay_loans::failures == 0 ? 0 : 1;
 }
@@ -6461,7 +6441,7 @@ void contracts() {
   expect(frontend.canGenerateCode(), "the async lambda fixture reaches MIR");
   if (!frontend.canGenerateCode())
     return;
-  expect(gti_test::verifyMir(frontend.mir).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "the unmodified async lambda program verifies");
   {
     lang::MirProgram program = frontend.mir;
@@ -6488,7 +6468,10 @@ void contracts() {
   const auto forged = [&](const char *message, auto &&mutate) {
     lang::MirProgram program = frontend.mir;
     expect(mutate(program), "the fixture has what the forgery changes");
-    expect(!gti_test::verifyMir(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   const auto contract = [&](const char *message, std::size_t arity,
                             auto &&mutate) {
@@ -6526,9 +6509,21 @@ void contracts() {
   contract("MIR rejects an async lambda whose call does not return a task", 0,
            [](auto &found) { found.returnType = found.body.returnType; });
   for (const std::size_t arity :
-       {std::size_t{0}, std::size_t{1}, std::size_t{2}})
-    call("MIR rejects a lambda task call without its loan", arity,
-         [](const TaskCall &found) { found.call->loan.reset(); });
+       {std::size_t{0}, std::size_t{1}, std::size_t{2}}) {
+    lang::MirProgram program = frontend.mir;
+    const auto found = taskCall(program, arity);
+    lang::MirBody *caller = nullptr;
+    for (auto &function : lang::MirProgramTestAccess::functions(program))
+      for (auto &block : function.body.blocks)
+        for (const auto &instruction : block.instructions)
+          if (&instruction == found.call)
+            caller = &function.body;
+    expect(caller != nullptr, "a function calls the lambda");
+    if (caller == nullptr)
+      continue;
+    expect(gti_test::unmadeTaskLoanIsSafe(program, *caller, *found.call),
+           "MIR rejects a lambda task call without the loan that others name");
+  }
   call("MIR rejects a lambda task call that names no origin", 0,
        [](const TaskCall &found) {
          found.call->borrowOrigin = lang::BorrowOriginKind::None;
@@ -6572,7 +6567,7 @@ void frames() {
                                   .level = lang::OptimizationLevel::O0,
                                   .target = lang::TargetInfo::host(),
                                   .nativeProof = frontend.nativeRegionProof()});
-    expect(optimized.valid() && gti_test::verifyMir(optimized.mir).valid(),
+    expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
            "async lambdas lower to verified frames");
     auto *found = lambda(optimized.mir, 0);
     if (found == nullptr)
@@ -6583,7 +6578,7 @@ void frames() {
     if (found == nullptr || !found->async)
       return;
     mutate(*found);
-    expect(!gti_test::verifyMir(optimized.mir).valid(), message);
+    expect(!lang::verifyMirProgram(optimized.mir).valid(), message);
   };
   forged("MIR rejects an async lambda that lost its frame",
          [](auto &found) { found.async.reset(); });
@@ -6597,9 +6592,6 @@ void frames() {
 } // namespace async_lambda_loans
 
 GTI_UNIT_TEST(async_lambda_task_loans) {
-  gti_unit::useEarlierBorrowCheck(
-      "loan records, which the native check does not read");
-
   async_lambda_loans::contracts();
   async_lambda_loans::frames();
   return async_lambda_loans::failures == 0 ? 0 : 1;

@@ -1,0 +1,34 @@
+// What a class of the user's own hides is decided by its fields, as in Rust. This
+// one only calls through a function pointer, which has a direction.
+//! native
+import std.functional;
+import std.memory;
+import std.string_view;
+class Call<R, Args...> {
+public:
+  std::function_ptr<R(std::erased_object&, Args...)> invoke;
+  Call(std::function_ptr<R(std::erased_object&, Args...)> invoke) : invoke(invoke) {}
+};
+class View<R(Args...)> {
+  std::erased_object& object;
+  Call<R, Args...> call;
+
+public:
+  View<F>(F& target)
+      : object(std::erase_ref(target)),
+        call(Call<R, Args...>(std::function_ptr<R(std::erased_object&, Args...)>([](std::erased_object& object, Args... args) -> R {
+          unsafe {
+            F& callable = std::restore_ref<F>(object);
+            return callable(args...);
+          }
+        }))) {}
+  R operator()(Args... args) { return this.call.invoke(this.object, args...); }
+};
+uint64_t size<lifetime a>(View<std::string_view<a>()> view, std::string_view<a> other) {
+  return view().size() + other.size();
+}
+int main() {
+  auto name = []() -> std::string_view<static> { return "four"; };
+  View<std::string_view<static>()> view{name};
+  return size(view, "") == 4u64 ? 0 : 1;
+}

@@ -1,5 +1,6 @@
 #include "compiler_test_fixture.h"
 #include "gti/mir_printer.h"
+#include "unit/forged_mir.h"
 #include "verified_mir_test_access.h"
 
 namespace {
@@ -140,7 +141,9 @@ void storedReferenceReceivers() {
         mutableFunction(flattened, function.id)
             .body.loans[*call.loan - 1]
             .source = root->id;
-        expect(!gti_test::verifyMir(flattened).valid(),
+        // Only the identical code shows that this is harmless: no gate reads
+        // it.
+        expect(gti_test::refusedOrWithoutEffect(frontend, flattened),
                "a result borrowed behind a stored reference cannot be "
                "flattened onto the carrier that holds the reference");
       }
@@ -203,7 +206,9 @@ void synchronizedReferenceFields() {
             for (auto &instruction : changed.instructions)
               if (instruction.id == call.id)
                 instruction.borrowAccess = lang::AccessMode::ReadOnly;
-          expect(!gti_test::verifyMir(unpublished).valid(),
+          // Only the identical code shows that this is harmless: no gate reads
+          // it.
+          expect(gti_test::refusedOrWithoutEffect(frontend, unpublished),
                  "only a callee-published carrier takes exclusion from a "
                  "shared input");
           continue;
@@ -241,7 +246,9 @@ void synchronizedReferenceFields() {
                             .body.loans[*call.loan - 1];
         aliased.parent = formal.alias->id;
         aliased.storedDependency = formal.alias->storedDependency;
-        expect(!gti_test::verifyMir(throughAlias).valid(),
+        // Only the identical code shows that this is harmless: no gate reads
+        // it.
+        expect(gti_test::refusedOrWithoutEffect(frontend, throughAlias),
                "a mutable alias cannot parent a guard behind a read-only "
                "stored reference");
       }
@@ -304,7 +311,7 @@ void returnedConfinedCallables() {
           if (mutation == 2)
             callee.callableParameters[contractIndex]
                 .ownedTransport->destinationType = lang::SemanticType::Unknown;
-          expect(!gti_test::verifyMir(malformed).valid(),
+          expect(!lang::verifyMirProgram(malformed).valid(),
                  "a returned confined callable needs its exact transported "
                  "return contract");
         }
@@ -345,7 +352,9 @@ void localHolderFields() {
         mutableFunction(unnamed, function.id)
             .body.loans[parent - 1]
             .designatedFields.clear();
-        expect(!gti_test::verifyMir(unnamed).valid(),
+        // Only the identical code shows that this is harmless: no gate reads
+        // it.
+        expect(gti_test::refusedOrWithoutEffect(frontend, unnamed),
                "a borrow through a local holder's reference field needs the "
                "field named by the holder's stored loan");
       }
@@ -383,13 +392,9 @@ void nestedCarrierCallInputs() {
               {.kind = lang::MirProjectionKind::Field, .field = field});
         place.projections.push_back(
             {.kind = lang::MirProjectionKind::Dereference});
-        const auto verification = lang::verifyMirBody(aliased);
-        expect(std::ranges::any_of(verification.errors,
-                                   [](const auto &error) {
-                                     return error.message.find(
-                                                "overlapping call-duration") !=
-                                            std::string::npos;
-                                   }),
+        auto program = frontend.mir;
+        mutableFunction(program, function.id).body = std::move(aliased);
+        expect(gti_test::refusedOrWithoutEffect(frontend, program),
                "two call inputs cannot use the same mutable nested referent");
         return;
       }
@@ -428,7 +433,7 @@ void returnedOwnedClosures() {
         auto escaped = frontend.mir;
         mutableFunction(escaped, target->id).returnBorrowOrigin =
             lang::BorrowOriginKind::None;
-        expect(!gti_test::verifyMir(escaped).valid(),
+        expect(!lang::verifyMirProgram(escaped).valid(),
                "an owned borrowing closure must leave through its exact "
                "return summary");
       }

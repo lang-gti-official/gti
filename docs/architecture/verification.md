@@ -40,7 +40,7 @@ integration campaign.
 | --- | --- |
 | Language diagnostics, verified MIR, LLVM execution, snapshots and formatting | `tests/ui/`, run with `build-release/gti-test <path-or-substring>` |
 | Editor protocol and project behavior | `tests/lsp/` and `tests/project/`, included in the `gti_test_ui` baseline |
-| C++ library and runtime internals | `tests/unit/`, run with `gti_unit_tests` |
+| C++ library and runtime internals | `tests/unit/`, run with the `gti_unit_tests_<i>` shards |
 | Single-file examples | `gti_test_examples` |
 | Expensive source and project regressions | `tests/slow/` and the slow tier |
 | Source tests across a package boundary | `gti_test_package` in the daily slow tier and changed run cases in Linux PR CI |
@@ -71,10 +71,12 @@ records the individual assertions.
 
 C++ tests of library code that need no GTI program (runtime ABI boundaries,
 driver helpers, LLVM pass units, formatter checks) live in `tests/unit/` and
-link into one executable, `gti_unit_tests`, registered once in
-`tests/gti_test.cmake`. A file declares `GTI_UNIT_TEST(name)` cases
+link into one executable, `gti_unit_tests`. `tests/gti_test.cmake` registers it
+as the shards `gti_unit_tests_<i>`, each `--shard i/N` by a stable hash of the
+case name; run them all with `ctest --no-tests=error -R '^gti_unit_tests_[0-9]+$'`.
+No test has the plain name, so that a pattern for it cannot pass with a part. A file declares `GTI_UNIT_TEST(name)` cases
 (`tests/unit/unit_test.h`); each case runs in its own child process, and 77
-skips. CTest reserves up to two workers within the configured test budget.
+skips. CTest reserves up to two workers for each shard within the configured test budget.
 Each child has its own output pipe, process group and elapsed time limit.
 Direct runs are serial unless given `--jobs N`. The cases keep the names of the CTest entries they replaced, so a name
 below such as `runtime_failure_boundary` or `test_runner` is now
@@ -471,43 +473,11 @@ model covers only the shapes it builds. "No unsafe program accepted" says nothin
   caller and not for this one, so only the verdicts are compared. `python3 scripts/debug/selftest.py` checks
 the tool's own decisions with stand-in compilers and needs no Rust.
 
-`scripts/debug/borrow_gate.py` separates exploratory comparison from qualification.
-The exploratory run retains `known.json` to show progress; its success does not
-qualify a checker for the default. `--strict` runs the complete generated key
-inventory as well as the hand-written sets, past reports, examples, projects,
-library and retained-rule checks. Every missing, duplicated, skipped,
-unsupported, unconfirmed or wrong result fails, including documented exceptions.
-The exit status and structured result of each downstream comparison must agree.
-Optional `--decisions FILE` records reviewed language differences separately:
-each entry pins an exact generated key, `gti_sha256`, `rust_sha256`, actual
-`outcomes` (`gti` and `rust`, each exactly `accept` or `reject`), a written
-`rationale` and a completed `review` reference. There are no built-in entries.
-The source hashes cover the exact UTF-8 generated text. A decision cannot waive
-an incomplete verdict, a rejection elsewhere, failed normal compilation proof,
-or downstream process failure. Its review remains a human approval gate, not
-something the presence of a reference proves. Uninstantiated library generics
-are counted separately; every reached instance still needs a judgment.
-Per-route counts and source-qualified body evidence are retained in
-`--output/qualification.json`; `gate_qualified` describes this gate alone, not
-performance, mutation evidence, independent review or release readiness.
-
-A strict run pins a clean `--source-commit`, its `--library` directory, and
-`--compiler-sha256`. The coordinated build record must establish that this
-binary was built from that source; comparing a supplied hash alone cannot
-establish its origin. The selected stdlib is applied to every subprocess.
-`--strict` rejects subset selection, recording exemptions, inherited checker
-settings and an opt-in default setting. `--default-setting ''` tests ordinary
-native compilation. `--default-diagnostic CODE` identifies the native borrow
-error, and can be repeated; an unrelated diagnostic, an internal error, a
-mixed failure, timeout or unexpected exit status cannot prove a rejection.
-
-```sh
-python3 scripts/debug/rust_borrow_comparison.py rustc rustc.json
-python3 scripts/debug/borrow_gate.py --compiler build-release/gti --rust-verdicts rustc.json
-# Qualification additionally requires --strict --source-commit <full-commit>
-# --compiler-sha256 <binary-sha256> --source <clean-source> --library <clean-source>/stdlib
-# --output <evidence-directory> --default-setting '' --default-diagnostic <native-code>
-```
+`--decisions scripts/debug/rust_borrow_decisions.json` records reviewed language
+differences: each entry pins an exact generated key, `gti_sha256`, `rust_sha256`,
+the `outcomes` of both, a written `rationale` and a completed `review`. The
+hashes cover the exact UTF-8 generated text. A decision cannot waive an
+incomplete verdict or a rejection elsewhere.
 
 ### Source-qualified borrow proof identity
 
@@ -662,14 +632,6 @@ only their matching completed language disagreement, never a process error or
 unknown result. A required or previously compiling case additionally needs an
 explicit `compatibility_review` reference before a rejection can be approved.
 No decisions are manufactured by the tooling.
-
-`borrow_old_errors.py --source SOURCE/src/compiler --inventory FILE.json`
-emits a source-qualified inventory for S2017, S2045 and S2127. Rows pin the file,
-function, line, column and source hash and link historical purpose/fixture
-metadata. `candidate_for_regions` is a migration candidate, not a validated
-replacement. A mixed emission site needs classification at its semantic branch;
-production logic must not inspect the diagnostic message string. Fixture hashes
-and annotated lines are replay inputs, not proof of actual emission-site coverage.
 
 Strict report replay runs the two historical `only_today` cases instead of
 skipping them. Their original fault placements remain required; rejection of a

@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -1005,6 +1006,23 @@ def focused_use_probes(evidence: Path, root: Path, report: dict) -> dict[str, di
     return probes
 
 
+UNIT_SHARD = re.compile(r"gti_unit_tests_[0-9]+")
+
+
+def unit_family(root: Path, inventory: dict) -> set[str]:
+    """The family name of the unit shards, if the case that the ledger names exists.
+
+    The shards run every case together (the unit case unit_case_shards), so a
+    claim names the family and not the shard, which a new number would change.
+    """
+    sources = (root / "tests/unit").glob("*.cpp")
+    if any(UNIT_SHARD.fullmatch(name) for name in inventory) and any(
+            "GTI_UNIT_TEST(llvm_admission_ledger)" in path.read_text(encoding="utf-8")
+            for path in sources):
+        return {"gti_unit_tests"}
+    return set()
+
+
 def validate(report: dict, registered: set[str],
              observations: dict[tuple[str, str], set[str]]) -> list[str]:
     errors: list[str] = []
@@ -1411,7 +1429,7 @@ def main() -> None:
     report = ledger(evidence)
     observed_source = repository_source(root)
     inventory = ctest_inventory(ctest, build)
-    registered = set(inventory)
+    registered = set(inventory) | unit_family(root, inventory)
     modules = load_registry(registry, root, inventory)
     ui_sources = ui_profile_sources(report, root, inventory)
     baseline, providers, targets, gates = load_baseline(baseline_path, root)

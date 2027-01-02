@@ -10,7 +10,6 @@ $ gti run app --verbose
 stdout: middle 2
 !stdout: 97
 stderr: GTI-R0014
-stderr: compiled only 1 edited function;
 // A thread-local object's destructor can fail in code that was not edited.
 $ gti run local --verbose
 ? 70
@@ -19,4 +18,3 @@ $ python3 edit.py local.gti "!started) { return 1; }" "!started) { return 2; }"
 $ gti run local --verbose
 ? 70
 stderr: local.gti:9: runtime error[GTI-R0002]
-stderr: compiled only

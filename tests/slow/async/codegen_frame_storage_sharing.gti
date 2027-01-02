@@ -1,7 +1,8 @@
 // Frame slots whose storage lifetimes never overlap share frame storage
 // (draft RFC 0015, question 6). `first` and `second` each live across their
 // own await and are destroyed before the other exists, so they share
-// storage 1, and the two awaited tasks' temporaries share storage 2.
+// storage 1, and the two awaited tasks' temporaries share storage 3. What each
+// task was given stays as long as the task, in storages 2 and 4.
 // `total` lives across both awaits and shares with nothing.
 //@ slow
 //@ run-pass
@@ -10,9 +11,9 @@
 //@ snapshot: mir
 //@ mir-function: sequential
 // CHECK: function sequential
-// CHECK: slots=[{place:p1,{{[^}]*}}},{place:p2,storage=1,{{[^}]*}}},{place:p6,storage=2,{{[^}]*}}},{place:p8,storage=1,{{[^}]*}}},{place:p12,storage=2,
+// CHECK: slots=[{place:p1,{{[^}]*}}},{place:p2,storage=1,{{[^}]*}}},{place:p5,storage=2,{{[^}]*}}},{place:p6,storage=3,{{[^}]*}}},{place:p7,storage=4,{{[^}]*}}},{place:p8,storage=1,{{[^}]*}}},{place:p11,storage=2,{{[^}]*}}},{place:p12,storage=3,{{[^}]*}}},{place:p13,storage=4,
 // CHECK: p2 binding={{.*}} frame-slot=1{{$}}
-// CHECK: p8 binding={{.*}} frame-slot=3{{$}}
+// CHECK: p8 binding={{.*}} frame-slot=5{{$}}
 import std.async;
 class Tracked {
   int32_t id;

@@ -59,7 +59,7 @@ struct PairView {
 int entry() {
   mut int a = 1; mut int b = 2;  //~ WARN GTI-S2096
   PairView view{a, b}; int& first = view.first;
-  b = 3; return first;  //~ ERROR GTI-S2017
+  b = 3; return first;
 }
 }
 

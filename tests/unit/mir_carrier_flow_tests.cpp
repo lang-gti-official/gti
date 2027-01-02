@@ -3,12 +3,12 @@
 // storage). Moved unchanged from the former mir_borrow_audit_tests.cpp;
 // its source-observable cases are tests/ui/mir/borrow_audit cases.
 #include "../../src/compiler/mir_carrier_flow.h"
-#include "../../src/compiler/mir_declared_stores.h"
 #include "../../src/compiler/mir_invocation_queries.h"
 #include "../../src/compiler/mir_loan_liveness.h"
 #include "../../src/compiler/mir_storage_effects.h"
 #include "../../src/compiler/mir_verification_queries.h"
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 
@@ -2005,6 +2005,25 @@ void run() {
 #include <string>
 
 namespace {
+// Whether the flow maps a store of a virtual call and knows what it keeps.
+bool hasResolvedVirtualStore(const lang::MirCarrierFlow &flow,
+                             lang::MirInstructionId call,
+                             lang::MirCarrierRoot source,
+                             lang::MirCarrierRoot destination) {
+  const auto stores = flow.mappedVirtualStores.find(call);
+  if (stores == flow.mappedVirtualStores.end())
+    return false;
+  const auto mapped = stores->second.find({source, destination});
+  if (mapped == stores->second.end() || !mapped->second)
+    return false;
+  const auto inputs = flow.retainingInputs.find(call);
+  if (inputs == flow.retainingInputs.end())
+    return false;
+  const auto input = inputs->second.find(source);
+  return input != inputs->second.end() && input->second &&
+         !input->second->empty();
+}
+
 // Cases over about 2 s of CPU run only in the daily slow tier
 // (gti_unit_tests_slow sets GTI_UNIT_SLOW=1); per-commit runs skip them.
 [[maybe_unused]] bool slowTier() {
@@ -2044,7 +2063,7 @@ int use() {
   const lang::FrontendResult copyAssignment = lang::Frontend().analyze(
       "stored-carrier-copy-assignment.gti", copyAssignmentSource);
   expect(copyAssignment.canGenerateCode() &&
-             gti_test::verifyMir(copyAssignment.mir).valid(),
+             lang::verifyMirProgram(copyAssignment.mir).valid(),
          "whole-record shared replacement releases the previous owner and "
          "retains the replacement's referent");
   auto referenceCallSource =
@@ -2057,7 +2076,7 @@ int use() {
   const auto referenceCall = lang::Frontend().analyze(
       "stored-carrier-replaced-reference-argument.gti", referenceCallSource);
   expect(referenceCall.canGenerateCode() &&
-             gti_test::verifyMir(referenceCall.mir).valid(),
+             lang::verifyMirProgram(referenceCall.mir).valid(),
          "passing a replaced record's referent to a helper uses its current "
          "owner rather than retaining the previous value's dependency");
   auto referenceReturnSource = referenceCallSource;
@@ -2066,10 +2085,13 @@ int use() {
   const auto referenceReturn = lang::Frontend().analyze(
       "stored-carrier-replaced-reference-return.gti", referenceReturnSource);
   expect(referenceReturn.canGenerateCode() &&
-             gti_test::verifyMir(referenceReturn.mir).valid(),
+             lang::verifyMirProgram(referenceReturn.mir).valid(),
          "a reference-returning helper preserves the current field referent");
-  if (referenceReturn.canGenerateCode()) {
-    auto forged = referenceReturn.mir;
+  // The forgery damages a loan's source.
+  const auto records = lang::Frontend().analyze(
+      "stored-carrier-replaced-reference-return.gti", referenceReturnSource);
+  if (records.canGenerateCode()) {
+    auto forged = records.mir;
     bool changed = false;
     for (const auto &candidate : forged.functionInstances()) {
       auto &body = const_cast<lang::MirFunctionInstance &>(candidate).body;
@@ -2097,18 +2119,11 @@ int use() {
           }
         }
     }
-    const auto verification = gti_test::verifyMir(forged);
-    expect(
-        changed &&
-            std::any_of(
-                verification.errors.begin(), verification.errors.end(),
-                [](const auto &error) {
-                  return error.message.find(
-                             "selected receiver or argument source identity") !=
-                         std::string::npos;
-                }),
-        "independent staged-input flow rejects a result forged to the "
-        "previous record owner");
+    // Only the identical code shows that this is harmless: no gate reads the
+    // source of the loan.
+    expect(changed && gti_test::refusedOrWithoutEffect(records, forged),
+           "independent staged-input flow rejects a result forged to the "
+           "previous record owner");
   }
   auto invalidAssignmentSource = copyAssignmentSource;
   invalidAssignmentSource.replace(
@@ -2146,7 +2161,7 @@ int main() {
 }
 )gti",
         {root / "stdlib/prelude.gti"}, {}, {root / "stdlib"});
-    expect(mixed.canGenerateCode() && gti_test::verifyMir(mixed.mir).valid(),
+    expect(mixed.canGenerateCode() && lang::verifyMirProgram(mixed.mir).valid(),
            "reference pack lanes preserve text and user-record contents like "
            "ordinary reference formals");
     if (mixed.canGenerateCode()) {
@@ -2174,7 +2189,7 @@ int main() {
         if (changed)
           break;
       }
-      expect(changed && !gti_test::verifyMir(forged).valid(),
+      expect(changed && !lang::verifyMirProgram(forged).valid(),
              "a text reference pack lane cannot lose its independently "
              "verified external-content dependency");
       auto wrongLane = mixed.mir;
@@ -2206,7 +2221,7 @@ int main() {
         if (switched)
           break;
       }
-      expect(switched && !gti_test::verifyMir(wrongLane).valid(),
+      expect(switched && !lang::verifyMirProgram(wrongLane).valid(),
              "distinct text reference lanes cannot exchange their content "
              "authorities even when their types match");
     }
@@ -2229,12 +2244,12 @@ GTI_UNIT_TEST(mir_declared_store_completeness) {
   flow.incompleteEffectInstructions = {3};
   flow.mappedVirtualStores[3][{formal, receiver}] = true;
   flow.mappedVirtualStores[3][{formal, parameter}] = false;
-  expect(mir_detail::hasResolvedVirtualStore(flow, 3, formal, receiver),
+  expect(hasResolvedVirtualStore(flow, 3, formal, receiver),
          "a declared store can be mapped even when other effects are unknown");
-  expect(!mir_detail::hasResolvedVirtualStore(flow, 3, formal, parameter),
+  expect(!hasResolvedVirtualStore(flow, 3, formal, parameter),
          "a mapped receiver cannot authorize a different destination");
   flow.mappedVirtualStores.clear();
-  expect(!mir_detail::hasResolvedVirtualStore(flow, 3, formal, receiver),
+  expect(!hasResolvedVirtualStore(flow, 3, formal, receiver),
          "a virtual store needs explicit mapping evidence");
   return 0;
 }

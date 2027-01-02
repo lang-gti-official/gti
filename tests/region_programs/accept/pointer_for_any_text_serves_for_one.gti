@@ -1,0 +1,17 @@
+// A pointer for any text is also one for the text of `a`, and for `static` text.
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+void look(std::string_view text) {}
+void run<lifetime a>(std::function_ptr<void(std::string_view)> g, std::string_view<a> text) {
+  std::function_ptr<void(std::string_view<a>)> h = g;
+  h(text);
+  std::function_ptr<void(std::string_view<static>)> i = g;
+  i("t");
+}
+int main() {
+  std::string local{"a text that is long enough to live on the heap"};
+  run(std::function_ptr<void(std::string_view)>(look), local.view());
+  return 0;
+}

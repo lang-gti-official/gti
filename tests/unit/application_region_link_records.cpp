@@ -5,6 +5,7 @@
 #include "gti/region_check.h"
 #include "gti/region_link_records.h"
 #include "gti/source_loader.h"
+#include "region_observed.h"
 #include "unit_test.h"
 
 #include <chrono>
@@ -49,9 +50,6 @@ struct Scratch {
 } // namespace
 
 GTI_UNIT_TEST(application_region_link_records) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   Scratch scratch;
   const auto path = scratch.path / "main.gti";
   const auto recordPath = scratch.path / "application.record";
@@ -63,14 +61,8 @@ GTI_UNIT_TEST(application_region_link_records) {
   }
   const std::string imports = "import \"dependency.gti\"; ";
   const std::string source = imports + "int main() { return 0; }\n";
-  FrontendOptions options;
+  FrontendOptions options = region_observed::options();
   options.recordWrittenUses = true;
-  std::optional<RegionCheckReport> checked;
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
-                           const MirProgram &mir) {
-    checked = checkRegions(hir, mir, schemes, true);
-    settleRegionBodies(hir, mir, schemes, *checked);
-  };
   // Model a package dependency whose ordinary source text and parser
   // offsets are omitted from the edit tables. A grammar change must still
   // withhold link evidence even though the normal record loads successfully.
@@ -87,12 +79,12 @@ GTI_UNIT_TEST(application_region_link_records) {
     return 1;
   auto built = Frontend(options).analyzeLoaded(path, std::move(graph),
                                                producerLoader.sources());
-  if (!checked) {
+  if (!region_observed::report(built)) {
     for (const auto &d : built.diagnostics)
       std::cerr << d.message << std::endl;
     return 1;
   }
-  (void)recordRegionRows(built, *checked, false, RegionRecordMode::Store);
+  region_observed::judgeForLink(built);
   if (!built.canGenerateCode())
     return 1;
   ApplicationRecords producer(recordPath, "producer", false, {});

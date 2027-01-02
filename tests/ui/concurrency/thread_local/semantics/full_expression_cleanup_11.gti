@@ -1,9 +1,13 @@
-// Full expression cleanup: transferring a temporary into an owner does not execute its eventual destructor at the initializer boundary.
-//@ check-pass
+// Refused: a borrow of a changeable thread-local variable is held over a call
+// that can change it: the constructor takes an object whose
+// destructor writes the variable. That this path moves the object on is not
+// looked at, only what the call can reach. Rust reaches such a variable through
+// a `Cell` or `unsafe`. The `_ok` twin reads the value before the call.
+// `current` returns such a borrow as well.
 //@ execution-profile: concurrent
 thread_local mut int value = 1;
 void modify() { value = 2; }
 struct Cleanup { ~Cleanup() { modify(); }  public: Cleanup() = default; };
 bool inspect(Cleanup& input) { return true; }
-int& current(Cleanup& input) { return value; }
-struct Wrapper { Cleanup item; Wrapper(Cleanup source) : item(std::move(source)) {} }; int main() { int& borrowed = value; Wrapper held{Cleanup()}; int copied = borrowed; return copied; }
+int& current(Cleanup& input) { return value; }  //~ ERROR GTI-S2017 A borrow of a 'thread_local' variable cannot leave this function
+struct Wrapper { Cleanup item; Wrapper(Cleanup source) : item(std::move(source)) {} }; int main() { int& borrowed = value; Wrapper held{Cleanup()}; int copied = borrowed; return copied; }  //~ ERROR GTI-S2045 This call accesses persistent storage through an overlapping path

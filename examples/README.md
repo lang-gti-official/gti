@@ -332,7 +332,7 @@ the modules other examples import.
 | `059-default-parameters.gti` | caller-side defaults for functions, constructors, methods, and concrete generic calls |
 | `060-configuration-and-comments.gti` | configuration flags, ordinary comments, and `///` hover documentation |
 | `scoped-configuration/` | package, target and profile defines; run `gti run game`, `gti run game --release` and `gti test unit` in the directory |
-| `061-global-borrow-returns.gti` | checked mutable borrows returned from exact global and static storage |
+| `061-global-borrow-returns.gti` | borrows of immutable globals and static fields returned from functions, and mutable globals lent for one call |
 | `062-native-c-boundaries.gti` | fixed-array C records, link-name aliases, NUL-terminated strings, pointer-count results, and exact callbacks |
 | `063-random-engine.gti` | deterministic seeded pseudo-random sequences from `std.random` |
 | `064-restricted-arithmetic-operators.gti` | independently declared read-only arithmetic and mutable compound operators |

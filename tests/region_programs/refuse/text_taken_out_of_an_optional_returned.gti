@@ -1,0 +1,13 @@
+// The same text, returned from the function that owns it.
+//! GTI-S2017
+//! native
+import std.memory;
+import std.optional;
+import std.string;
+import std.string_view;
+std::optional<std::string_view> some(std::string_view text) { return text; }
+std::string_view bad() {
+  std::string owner{"abc"};
+  return some(owner.view()).value();
+}
+int main() { return int(bad().size()); }

@@ -1,3 +1,4 @@
+// Changing the subject of a regex match while the result is in use is refused.
 //@ slow
 // Hosted Darwin queue run 44712384359: 4.401 CPU seconds exceeded the
 // 4-second check budget; retain the borrow-rejection assertion in the slow tier.

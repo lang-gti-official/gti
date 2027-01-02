@@ -41,8 +41,8 @@ int main() {
   mut Outer s{};
   {
     std::string o = std::string("abcdefghijklmnopqrstuvwxyz0123456789");
-    s.set(o.view());
+    s.set(o.view());  //~ ERROR GTI-S2045
     }
-    int seen = read(s.b.get<Slot>());  //~ ERROR GTI-S2017
+    int seen = read(s.b.get<Slot>());
     return seen - 1;
 }

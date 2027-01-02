@@ -1,11 +1,6 @@
-// An edit build calls a function that cannot fail as the last whole build did, not through a copy from the package that compiled it too.
-env GTI_EDIT_COMPARE=1
-env GTI_TRACE_PACKAGE_SOURCE_RETRY=1
+// An edited call of a function that a package compiled, too, gives the new value.
 $ gti run
 ? 56
-stderr: gti package source retry: complete
 $ python3 edit.py "int base = 1;" "int base = 2;"
-$ gti run --verbose
+$ gti run
 ? 57
-stderr: compiled only 1 edited function
-stderr: equal a whole build

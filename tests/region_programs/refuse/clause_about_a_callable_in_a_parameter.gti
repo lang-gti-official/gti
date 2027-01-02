@@ -1,0 +1,9 @@
+// The lifetime is in the parameter of a parameter, so it can only get shorter.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.string_view;
+void need<T, lifetime a>() requires outlives<T, a> {}
+void ask<F>(F f) { need<F, static>(); }
+void go<lifetime a>(std::function_ptr<void(std::function_ptr<void(std::string_view<a>)>)> g, std::string_view<a> text) { ask(g); }
+int main() { return 0; }

@@ -35,9 +35,7 @@
 
 namespace lang {
 class NativeConstantCoverage;
-namespace mir_detail {
-class NativeBorrowVerification;
-}
+namespace mir_detail {}
 
 struct RegionCheckReport;
 struct RegionCheckObservation;
@@ -133,9 +131,6 @@ struct FrontendOptions {
     bool digests = false;
   } regionObservation;
 
-  [[nodiscard]] bool needsRegionFacts() const {
-    return borrowCheck.needsProof() || inspectMir;
-  }
   // For the same inspection only: an error for which this is true does not end
   // the analysis and is not in its result, which therefore says nothing about
   // the program. The errors that the RFC 0021 check replaces hide what it says
@@ -330,6 +325,12 @@ struct FrontendResult {
   // Without FrontendOptions::inspectionOnly: why `inspectMir` did not see the
   // constructors that nothing calls. Empty when it saw them or there are none.
   std::string inspectionGap;
+  // With FrontendOptions::lowerEntryUnitOnly: how many answers of the lifetime
+  // check depend on code that this analysis could not judge. Unless this is
+  // zero, that there is no error does not say that a build has none. It does
+  // not count what only the calls of an importing file bring: instances of a
+  // generic, and default arguments.
+  std::size_t leftToBuild = 0;
   // A library producer can publish rows only after the driver's final
   // warning policy. Retain the successful judgment until then.
   std::shared_ptr<const RegionCheckReport> qualifiedRegions;
@@ -508,9 +509,17 @@ private:
 
   HirLoweringResult
   lowerHir(const FrontendResult &result, SemanticVisitor &semantic,
-           bool includeLibraryBodies, bool bindPackages,
+           bool includeLibraryBodies,
            const std::unordered_set<const FunctionDecl *> &packageSources,
-           LoweringReuse *reuse) const;
+           LoweringReuse *reuse, bool importedBodies = false) const;
+  struct WholeJudgment;
+  // Judges the entry unit again with every body of the files that it imports,
+  // as a build does. Null if that is not possible: then only a build can say.
+  // Adds the library bodies that must be analysed first to `missing`.
+  [[nodiscard]] std::optional<WholeJudgment>
+  judgeWithImports(const std::filesystem::path &entryPath,
+                   const FrontendResult &result, SemanticVisitor &semantics,
+                   std::vector<const FunctionDecl *> &missing) const;
   void
   verifyLowering(const std::filesystem::path &entryPath, FrontendResult &result,
                  HirLoweringResult &hir, SemanticVisitor &semantics,
@@ -520,7 +529,6 @@ private:
   void
   retainNativeRegionProof(const std::filesystem::path &entryPath,
                           FrontendResult &result, SemanticVisitor &semantic,
-                          const mir_detail::NativeBorrowVerification *native,
                           const NativeConstantCoverage *constantCoverage) const;
 
   FrontendOptions options;

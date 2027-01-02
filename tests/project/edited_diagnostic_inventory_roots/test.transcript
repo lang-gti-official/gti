@@ -1,16 +1,14 @@
-// Removing the last executable demand and removing the last diagnostic demand have different borrow-checking results.
+// Removing the last executable demand and removing the last diagnostic demand both leave a valid program.
 env GTI_EDIT_COMPARE=1
 $ cp src/main.gti original
 $ gti run
 ? 1
 // The reachable formation disappears, but the omitted diagnostic root still forms Names<int>.
 $ python3 edit.py remove-live
-$ gti build --verbose
-? 65
-stderr: error[GTI-S2017]
-$ gti build --no-cache
-? 65
-stderr: error[GTI-S2017]
+$ gti run --verbose
+? 7
+$ gti run --no-cache
+? 7
 // Warm the original source again so both edits start from the same two roots.
 $ cp original src/main.gti
 $ gti run

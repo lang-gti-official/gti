@@ -87,10 +87,11 @@ this rule, not a library-name or hidden-range exception.
 
 Checked carrier returns must preserve the complete summarized origin set. The
 separately escaping reference-return rule for a by-value carrier still requires
-its one exact externally borrowed reference path. A shell field, unrelated
-referent or unsupported projection cannot substitute for that origin
-(`GTI-S2085`). The [stored-reference contract](ownership-and-lifetimes.md#references)
-states constructor, nested dependency, child-loan and escape boundaries.
+an externally borrowed reference path. A field of the carrier itself cannot
+substitute for that origin (`GTI-S2017`), and an unrelated referent needs the
+result's lifetime (`GTI-S2127`). The [stored-reference
+contract](ownership-and-lifetimes.md#references) states constructor, nested
+dependency, child-loan and escape boundaries.
 
 For a receiver- or argument-tied result, the stable place is the selected
 origin expression. The compiler preserves a caller-visible field path such as
@@ -493,7 +494,9 @@ constraint meaning in an alias and in an ordinary declaration.
 Concrete generic discovery has deterministic compilation-resource bounds: 64
 new-instance levels in a request chain and, by default, 32,768 distinct generic class, function,
 constructor and destructor instances per HIR request (including generic-owner
-members and empty packs, not ordinary declaration roots). Exact recursion reuses
+members and empty packs, not ordinary declaration roots). A type argument of an
+instance may name at most 32,768 types, counting repeats, because a type such as
+`Node<Both<T, T>>` doubles at each step. Exact recursion reuses
 one instance. Type- or value-changing recursion must terminate within those
 bounds through a selected compile-time branch or exact specialization; a
 runtime `if` does not prevent instantiation of the other branch. Exceeding a

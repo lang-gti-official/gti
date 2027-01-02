@@ -1,4 +1,6 @@
-// The temporary result of a dispatched call keeps its object borrowed until the full expression ends.
+// The result of a dispatched call keeps its object borrowed until its last use.
+// A temporary result that was read already does not stop a later write in the
+// same expression.
 //@ check-fail
 import std.vector;
 
@@ -32,16 +34,16 @@ public:
 int bump(mut Own& o) { return o.set(2); }
 
 int writeInSameExpression(mut Own& o) {
-  return o.all()[0u64].get() + o.set(1); //~ ERROR GTI-S2017
+  return o.all()[0u64].get() + o.set(1);
 }
 
 int writeThroughInterfaceInSameExpression(mut Own& o) {
   Named& s = o;
-  return s.all()[0u64].get() + bump(o); //~ ERROR GTI-S2017
+  return s.all()[0u64].get() + bump(o);
 }
 
 int assignInSameExpression(mut Own& o) {
-  return o.all()[0u64].get() + (o.n = 1); //~ ERROR GTI-S2017
+  return o.all()[0u64].get() + (o.n = 1);
 }
 
 int resultOutlivesObject() {

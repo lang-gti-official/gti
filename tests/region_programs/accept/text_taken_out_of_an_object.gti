@@ -1,0 +1,37 @@
+// A consuming method hands out text that its object held or reached.
+//! native
+import std.optional;
+import std.string;
+import std.string_view;
+import std.utility;
+class Box<lifetime a> {
+  std::string_view<a> text;
+
+public:
+  Box(std::string_view<a> text) : text(text) {}
+  std::string_view<a> take() && { return this.text; }
+};
+class Outer<lifetime a> {
+  mut Box<a> box;
+
+public:
+  Outer(Box<a> box) : box(std::move(box)) {}
+  std::string_view<a> take() && { return std::move(this.box).take(); }
+};
+class Ref<lifetime a> {
+  std::string&<a> owner;
+
+public:
+  Ref(std::string&<a> owner) : owner(owner) {}
+  std::string_view<a> text() && { return this.owner.view(); }
+};
+std::optional<std::string_view> some(std::string_view text) { return text; }
+int main() {
+  std::string owner{"abc"};
+  std::string_view a = Box<_>(owner.view()).take();
+  std::string_view b = Box<_>("abc").take();
+  std::string_view c = Outer<_>(Box<_>(owner.view())).take();
+  std::string_view d = Ref<_>(owner).text();
+  std::string_view e = some(some(owner.view()).value()).value();
+  return int(a.size() + b.size() + c.size() + d.size() + e.size()) - 15;
+}

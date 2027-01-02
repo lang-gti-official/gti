@@ -240,6 +240,26 @@ class ReplayTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     comparison.borrow_replay.load_reviews(file)
 
+    def test_reviewed_decision_pins_exact_sources_and_completed_outcomes(self):
+        source, rust = "gti source", "rust source"
+        decision = {"key": "a/b/route/c/d/e", "gti_sha256": comparison.borrow_replay.hashlib.sha256(source.encode()).hexdigest(),
+                    "rust_sha256": comparison.borrow_replay.hashlib.sha256(rust.encode()).hexdigest(),
+                    "outcomes": {"gti": "accept", "rust": "reject"}, "rationale": "different language rule", "review": "review-reference"}
+        result = {"key": decision["key"], "new": {"kind": "accept"}, "rust": {"kind": "reject"}}
+        self.assertTrue(comparison.borrow_replay.decision_matches(result, decision, source, rust))
+        for changed in (result | {"new": {"kind": "accepted, bodies not confirmed"}}, result | {"elsewhere": True},
+                        result | {"accepted_wrong": ["f"]}, result | {"key": "other"}):
+            self.assertFalse(comparison.borrow_replay.decision_matches(changed, decision, source, rust))
+        self.assertFalse(comparison.borrow_replay.decision_matches(result, decision, source + " changed", rust))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "decisions.json"
+            path.write_text(json.dumps([decision]))
+            self.assertEqual(comparison.borrow_replay.load_decisions(path), {decision["key"]: decision})
+            for invalid in ([decision, decision], [decision | {"review": ""}], [decision | {"outcomes": {"gti": "unsupported", "rust": "reject"}}]):
+                path.write_text(json.dumps(invalid))
+                with self.assertRaises(ValueError):
+                    comparison.borrow_replay.load_decisions(path)
+
 
 class VerdictTest(unittest.TestCase):
     def test_execution_audit_never_promotes_unknown_or_unreviewed_results(self):

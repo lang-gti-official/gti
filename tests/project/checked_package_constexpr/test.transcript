@@ -1,29 +1,10 @@
-// Archived checked constexpr code uses each caller's current arguments and follows library body changes.
-// What a later build reuses is the subject. A build that enforces the lifetime
-// check reuses none of it, so the earlier checker makes these builds. The other
-// one makes the same program after each edit.
-env GTI_NATIVE_BORROW_CHECK=0
+// A constant that a package computes uses each caller's current arguments and follows changes of the library.
 $ cd app
-$ gti run --verbose
-? 21
-$ python3 -c "from pathlib import Path; archive = next(Path('build').rglob('framework.gtilib')); assert b'GTI-STAGED-MIR-10' in archive.read_bytes()"
-env GTI_NATIVE_BORROW_CHECK=1
 $ gti run
 ? 21
-env GTI_NATIVE_BORROW_CHECK=0
 $ sh -c "sed 's/triple(5)/triple(6)/' src/main.gti > next && mv next src/main.gti"
-$ gti run --verbose
-? 24
-stderr: compiled package constexpr programs
-$ python3 -c "from pathlib import Path; assert any(Path('build').rglob('*.constexpr'))"
-env GTI_NATIVE_BORROW_CHECK=1
 $ gti run
 ? 24
-env GTI_NATIVE_BORROW_CHECK=0
 $ python3 -c "from pathlib import Path; p = Path('../dep/src/api.gti'); p.write_text(p.read_text().replace('n * 3', 'n * 4'))"
 $ gti run
 ? 32
-env GTI_NATIVE_BORROW_CHECK=1
-$ gti run
-? 32
-env GTI_NATIVE_BORROW_CHECK=0

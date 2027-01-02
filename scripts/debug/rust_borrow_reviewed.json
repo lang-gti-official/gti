@@ -89,16 +89,6 @@
     "reason": "A borrow of a field of a temporary is used after the statement."
   },
   {
-    "match": "*/global_state.read_in_function/*",
-    "outcome": "UNSOUND?",
-    "reason": "The function only reads the global. RFC 0021 counts every use as one of a `mut` parameter; today's checker allows reads, which is safe."
-  },
-  {
-    "match": "*/global_state.part_of_global/*",
-    "outcome": "UNSOUND?",
-    "reason": "The function changes another part of the global. RFC 0021 counts it as a change of the whole; today's checker looks at the part, which is safe."
-  },
-  {
     "match": "*/enum*/kept_unwritten/*",
     "outcome": "too strict",
     "issue": 1315,

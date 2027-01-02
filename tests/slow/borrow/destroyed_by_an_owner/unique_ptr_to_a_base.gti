@@ -1,0 +1,36 @@
+// A unique owner that knows only the base class destroys an object that reads a text. The text
+// changes before the owner ends.
+//@ check-fail
+//@ slow
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+[[no_transfer, no_share]] struct Shape {
+  Shape() = default;
+  virtual int32_t area() { return 0; }
+};
+
+[[no_transfer, no_share]] class Square : public Shape {
+  Note note;
+public:
+  Square(Note note) : Shape(), note(std::move(note)) {}
+  int32_t area() override { return 1; }
+};
+
+int main() {
+  mut std::string text{"a text that is long enough for the heap"};
+  std::unique_ptr<Shape> owner = std::upcast_unique<Shape, Square>(std::make_unique<Square>(Square(Note(text.view()))));  //~ ERROR GTI-S2045
+  text = std::string("another text that is long enough for the heap");  //~ ERROR GTI-S2017
+  return 0;
+}

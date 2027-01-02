@@ -1,0 +1,13 @@
+// A reference read from the payload of an enum that a branch replaces through a method is kept in an enum.
+//@ run-pass
+//@ opt: O3
+//@ reason: The address of a slot in place of the reference reads differently when optimized.
+struct Pair<lifetime b> { int&<b> second; Pair(int&<b> y) : second(y) {} int&<b> get() { return this.second; } };
+enum Choice<lifetime b> { none, some(Pair<b> value) };
+enum Direct<lifetime b> { none, some(int&<b> value) };
+int noise(int n) { int a = n * 3; int b = a + 11; int c = b * 5; return a + b + c - a - b - c; }
+int run<lifetime b>(Choice<b> q, Choice<b> q9, int&<b> o) { mut Choice<b> c = q9; if (o == 7) { c = q; } switch (c) { case Choice::none: return 9; case Choice::some(auto& p): { Direct<_> d = Direct<_>::some(p.get()); int n = noise(3); switch (d) { case Direct::none: return 8; case Direct::some(auto& r): return r + n; } } } }
+int main() {
+  int y = 2; int z = 5; int o = 7;
+  return run(Choice<_>::some(Pair<_>(y)), Choice<_>::some(Pair<_>(z)), o) == 2 ? 0 : 1;
+}

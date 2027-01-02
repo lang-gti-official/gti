@@ -1,7 +1,6 @@
-// Valid, and still rejected: an override called through an interface reference
-// may store any borrow it reaches, so the later read has no owner that is known
-// to be alive.
-//@ check-fail
+// An override called through an interface reference can store only what its
+// signature lets it reach, so the later read of another result is valid.
+//@ run-pass
 import std.utility;
 import std.vector;
 
@@ -40,5 +39,5 @@ int main() {
   int left = taker.other();
   mut Taker<_> second{views(x)};
   int count = taken(second);
-  return first[0u64].get() + left + count - 42;  //~ ERROR GTI-S2017
+  return first[0u64].get() + left + count - 42;
 }

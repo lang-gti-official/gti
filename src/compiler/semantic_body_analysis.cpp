@@ -124,6 +124,7 @@ void SemanticVisitor::Impl::validateCodegenAttributes(
 
 auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   regionSchemes.reset();
+  keptWrittenTypes.reset();
   reflectedMethodTargets.clear();
   macroLookup.clear();
   macroLookupBase = nullptr;
@@ -265,7 +266,6 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
   requestSession.stagedConstants->instances = constantInstances;
-  requestSession.stagedConstants->nativeBorrowCheck = nativeBorrowCheck;
   requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
   requestSession.stagedConstants->proceduralVerificationCache =
       proceduralVerificationCache;
@@ -954,6 +954,8 @@ auto SemanticVisitor::Impl::analyzeDestructorInstance(
   }
 
   prepareInstanceAnalysis();
+  instanceAnalysisActive = true;
+  instanceBaseModel = &scope.baseModel;
   if (!prepareClassInstanceContext(classId, classTypeArguments,
                                    classValueArguments)) {
     return scope.finish();
@@ -962,6 +964,8 @@ auto SemanticVisitor::Impl::analyzeDestructorInstance(
       classId, classTypeArguments, classValueArguments);
   beginAssertionTracking();
   lifecycle->declaredDestructor->declaration->accept(*this);
+  validateDefaultArgumentCycles(false);
+  semanticModel.finalizeCallableArguments();
   endAssertionTracking(ownerRejected);
   finishClassInstanceContext();
   return scope.finish();
@@ -982,6 +986,8 @@ auto SemanticVisitor::Impl::analyzeClassFieldInitializers(
   }
 
   prepareInstanceAnalysis();
+  instanceAnalysisActive = true;
+  instanceBaseModel = &scope.baseModel;
   if (!prepareClassInstanceContext(classId, classTypeArguments,
                                    classValueArguments)) {
     return scope.finish();
@@ -1095,6 +1101,8 @@ auto SemanticVisitor::Impl::analyzeClassFieldInitializers(
       field.declaration->accept(*this);
     }
   }
+  validateDefaultArgumentCycles(false);
+  semanticModel.finalizeCallableArguments();
   endAssertionTracking(false);
   finishClassInstanceContext();
   return scope.finish();
@@ -8454,20 +8462,6 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
     updated.traits = *dependentValueTraits;
     semanticModel.record(stmt, std::move(updated));
   }
-  // Only the native check follows what a static field borrows from a global.
-  // Without it a mutable global could be replaced while the field is read.
-  if (bindingKind == SemanticBindingKind::StaticField && !nativeConstants() &&
-      (ownerDependentText || ownerDependentValue) && !stmt.isThreadLocal() &&
-      classInfo(*currentClass).genericParameters.empty()) {
-    Diagnostic diagnostic = makeDiagnostic(
-        "GTI-S2045", DiagnosticPhase::Semantics, stmt.name(),
-        "A static field cannot be initialized with text that is borrowed "
-        "from another value yet.");
-    diagnostic.hints.emplace_back(
-        "Make the field an owning std::string, or declare a view of a global "
-        "as a global of the namespace.");
-    diagnostics.emplace_back(std::move(diagnostic));
-  }
 
   // A contextual construction or conversion is a fresh value of the declared
   // type.
@@ -8535,6 +8529,8 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
          declaredType.kind == SemanticType::CString) &&
         initializerType == declaredType &&
         ownerlessTextOrigin(initializer.get());
+    target->textWithoutOwner =
+        target->ownerlessText && textWithoutOwner(initializer.get());
     if (target->bindingKind == SemanticBindingKind::LocalVariable &&
         target->type.kind != SemanticType::Reference &&
         initializerType == declaredType) {
@@ -13344,14 +13340,16 @@ auto SemanticVisitor::Impl::checkLambda(
         !receiverCapture && source != nullptr && source->ownerlessText &&
         (mode == LambdaCaptureMode::Copy || mode == LambdaCaptureMode::Move);
     captureScope.emplace(
-        captureKey, Symbol{.type = captureType,
-                           .sourceUnit = sourceBinding.sourceUnit,
-                           .assignable = mutableCapture,
-                           .declaration = capture.name,
-                           .lambdaCapture = true,
-                           .ownerlessText = ownerlessCapture,
-                           .bindingKind = SemanticBindingKind::LambdaCapture,
-                           .toolingSymbol = bindingSymbol});
+        captureKey,
+        Symbol{.type = captureType,
+               .sourceUnit = sourceBinding.sourceUnit,
+               .assignable = mutableCapture,
+               .declaration = capture.name,
+               .lambdaCapture = true,
+               .ownerlessText = ownerlessCapture,
+               .textWithoutOwner = ownerlessCapture && source->textWithoutOwner,
+               .bindingKind = SemanticBindingKind::LambdaCapture,
+               .toolingSymbol = bindingSymbol});
   }
   // Capture initializers are evaluated in order, like call arguments, and the
   // closure keeps every borrow they make.

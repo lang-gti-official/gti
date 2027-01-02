@@ -1,2 +1,0 @@
-import "api.gti";
-int main() { return get() - 1; }

@@ -1,4 +1,5 @@
-// A lambda cannot leave a borrow it took in its caller's list.
+// A borrow that a lambda leaves in its caller's list cannot be used after its
+// owner ends.
 //@ check-fail
 import std.vector;
 
@@ -13,11 +14,11 @@ public:
 int main() {
   mut std::vector<Reading> kept{};
   auto append = [](mut std::vector<Reading>& to, int& value) -> void {
-    to.push_back(Reading(value));  //~ ERROR GTI-S2045
+    to.push_back(Reading(value));
   };
   {
     int inner = 1;
     append(kept, inner);
   }
-  return kept[0].read();
+  return kept[0].read();  //~ ERROR GTI-S2017
 }

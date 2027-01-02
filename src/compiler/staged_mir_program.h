@@ -21,21 +21,20 @@ struct StagedMirInput {
   mir_detail::VerificationSession *reuse = nullptr;
   MirVerificationCache *cache = nullptr;
   bool canRetryPending = false;
-  // With it the lifetime check of RFC 0021 judges the borrows, and no stored
-  // program is used: that one was judged by the other checker.
+  // Judges the borrows. Without it nothing is prepared.
   StagedRegionCheck *regions = nullptr;
 };
 
 // A closed, immutable program for the constant interpreter. Only a successful
-// whole-program lowering can construct it. If its MIR needs a native borrow
-// proof, the lifetime check has accepted exactly this MIR, and the object is
-// that proof for the interpreter alone. The caller can execute it repeatedly
+// whole-program lowering can construct it. The lifetime check has
+// accepted exactly this MIR, and the object is that proof for the interpreter
+// alone. The caller can execute it repeatedly
 // without storing a second copy of its MIR for equality-based verification.
 class StagedMirProgram final {
 public:
   [[nodiscard]] static std::unique_ptr<const StagedMirProgram>
   prepareConstant(const StagedMirInput &input) {
-    return prepare(input, nullptr);
+    return prepare(input);
   }
   StagedMirProgram(const StagedMirProgram &) = delete;
   StagedMirProgram &operator=(const StagedMirProgram &) = delete;
@@ -49,14 +48,9 @@ public:
 private:
   friend class VerifiedMacroUnit;
   [[nodiscard]] static std::unique_ptr<StagedMirProgram>
-  prepare(const StagedMirInput &, std::string *macroReference);
-  [[nodiscard]] static std::unique_ptr<StagedMirProgram>
-  lower(const HirProgram &source, const FailureMetadata &metadata,
-        mir_detail::VerificationSession *reuse,
-        std::vector<MirLoweringError> &errors);
+  prepare(const StagedMirInput &input);
   [[nodiscard]] static std::unique_ptr<StagedMirProgram>
   lowerNative(const StagedMirInput &input);
-  bool restored_ = false;
   explicit StagedMirProgram(MirProgram &&program)
       : program_(std::move(program)) {}
   MirProgram program_;

@@ -90,6 +90,6 @@ int indexed() {
   Near<_> kept = Plain()[0];  //~ ERROR GTI-S2045
   return kept.read();
 }
-Near<_> returned() { return Plain().near(); }  //~ ERROR GTI-S2045
+Near<_> returned() { return Plain().near(); }  //~ ERROR GTI-S2017
 
 int main() { return 0; }

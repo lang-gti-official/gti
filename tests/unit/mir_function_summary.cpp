@@ -9,9 +9,6 @@
 #include <iostream>
 
 GTI_UNIT_TEST(mir_function_summary) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
   using namespace lang;
   using namespace lang::mir_detail;
 
@@ -137,35 +134,6 @@ GTI_UNIT_TEST(mir_function_summary) {
     priorBody = body;
     priorSummary = summary;
     priorCaller = caller;
-  }
-  return 0;
-}
-
-GTI_UNIT_TEST(mir_recursive_component) {
-  gti_unit::useEarlierBorrowCheck(
-      "reuse of finished bodies, which the native check does not do yet");
-
-  using namespace lang;
-  // No user of the cycle, or independent function, should be retried.
-  FrontendWorkMetrics work;
-  FrontendOptions options;
-  options.workMetrics = &work;
-  options.mirVerificationCache = std::make_shared<MirVerificationCache>();
-  auto result = Frontend(options).analyze(
-      "cycle.gti",
-      "int even(int n) { if (n == 0) { return 1; } return odd(n - 1); } "
-      "int odd(int n) { if (n == 0) { return 0; } return even(n - 1); } "
-      "int start(int n) { return even(n); } int other() { return 3; } "
-      "int main() { return start(other()); }");
-  const auto bodies = result.hir.functionInstances().size() + 1;
-  if (!result.mirValid || !result.diagnostics.empty() ||
-      work.mirRoundBodyLowerings != bodies + 2) {
-    for (const auto &d : result.diagnostics)
-      std::cerr << d.message << '\n';
-    std::cerr << "Expected only two recursive retries, got "
-              << work.mirRoundBodyLowerings << " lowerings for " << bodies
-              << " bodies.\n";
-    return 1;
   }
   return 0;
 }

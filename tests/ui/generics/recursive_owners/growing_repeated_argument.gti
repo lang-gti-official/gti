@@ -1,0 +1,28 @@
+// A type argument that names the last one twice has twice the parts at each step. The limit must be reached without walking each of them.
+import std.memory; import std.optional;
+class Two<T> { public: T a; T b; Two(T a, T b) : a(a), b(b) {} };
+class Both<A, B> { public: A a; B b; Both(A a, B b) : a(a), b(b) {} };
+
+class Field<T> { public: T item; mut std::unique_ptr<Field<Two<T>>> next; Field(T item) : item(item), next(nullptr) {} };
+class Wide<T> { public: T item; mut std::unique_ptr<Wide<Both<T, T>>> next; Wide(T item) : item(item), next(nullptr) {} };
+class Named<T> { public: using Next = Named<Two<T>>; T item; mut std::unique_ptr<Next> next; Named(T item) : item(item), next(nullptr) {} };
+class Maybe<T> { public: T item; mut std::optional<std::unique_ptr<Maybe<Two<T>>>> next{}; Maybe(T item) : item(item) {} };
+class Hold<T> { public: mut std::unique_ptr<T> next; Hold() : next(nullptr) {} };
+class Derived<T> : public Hold<Derived<Two<T>>> { public: int n = 0; Derived() {} };
+enum Tree<T> { leaf(T value), more(std::unique_ptr<Tree<Both<T, T>>> next), };
+
+int main() {
+  mut Field<int> field = Field<int>(3);  //~ ERROR GTI-S2105
+//~| ERROR GTI-S2105
+  mut Wide<int> wide = Wide<int>(3);  //~ ERROR GTI-S2105
+//~| ERROR GTI-S2105
+  mut Named<int> named = Named<int>(3);  //~ ERROR GTI-S2105
+//~| ERROR GTI-S2105
+  mut Maybe<int> maybe = Maybe<int>(3);  //~ ERROR GTI-S2105
+//~| ERROR GTI-S2105
+  Derived<int> derived{};  //~ ERROR GTI-S2105
+//~| ERROR GTI-S2105
+  auto tree = Tree<int>::leaf(3);  //~ ERROR GTI-S2105
+//~| ERROR GTI-S2105
+  return 0;
+}
