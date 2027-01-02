@@ -1,6 +1,7 @@
 // A selected payload refers to the owner of the text that goes into a list. Only the
 // list is read later, and the text still needs the frame storage of its owner.
 //@ run-pass
+//@ slow
 import std.async;
 import std.memory;
 import std.string_view;

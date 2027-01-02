@@ -1,6 +1,7 @@
 // A prefix `?` takes text out of an `expected`. The text needs the frame storage of its
 // owner, also when the `?` itself can suspend because a task is unfinished.
 //@ run-pass
+//@ slow
 import std.async;
 import std.memory;
 import std.string_view;

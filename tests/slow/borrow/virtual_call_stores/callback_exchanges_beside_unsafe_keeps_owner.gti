@@ -1,6 +1,7 @@
 // The text's owner outlives both lists here, so these calls are valid, also
 // beside an `unsafe` block.
 //@ run-pass
+//@ slow
 import std.functional;
 import std.string;
 import std.string_view;

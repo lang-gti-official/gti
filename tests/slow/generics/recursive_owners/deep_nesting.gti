@@ -1,5 +1,6 @@
 // Deeply nested types are finite. Each level must cost as much as the last, not twice as much.
 //@ run-pass
+//@ slow
 import std.memory;
 class Box<T> { public: T a; Box(T a) : a(a) {} };
 class Two<T> { public: T a; T b; Two(T a, T b) : a(a), b(b) {} };
