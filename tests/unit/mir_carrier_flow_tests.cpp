@@ -2005,9 +2005,10 @@ void run() {
 
 namespace {
 // Whether the flow maps a store of a virtual call and knows what it keeps.
-bool hasResolvedVirtualStore(const MirCarrierFlow &flow, MirInstructionId call,
-                             MirCarrierRoot source,
-                             MirCarrierRoot destination) {
+bool hasResolvedVirtualStore(const lang::MirCarrierFlow &flow,
+                             lang::MirInstructionId call,
+                             lang::MirCarrierRoot source,
+                             lang::MirCarrierRoot destination) {
   const auto stores = flow.mappedVirtualStores.find(call);
   if (stores == flow.mappedVirtualStores.end())
     return false;
