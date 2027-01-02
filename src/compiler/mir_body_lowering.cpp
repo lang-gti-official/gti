@@ -5916,6 +5916,27 @@ private:
     return result;
   }
 
+  // Reports the payload argument whose owners a payload cannot name. An object
+  // can hold several groups, as after a store into one of its text fields, or
+  // hold owners that lowering lost track of. The payload names one complete
+  // set, so the rest would be unprotected. A construction whose arguments are
+  // all resolved failed for an internal reason and stays an internal error.
+  void rejectUnresolvedPayloadInput(const HirValue &value) {
+    const auto inputs =
+        value.callPlan ? callArgumentValues(value) : value.operands;
+    for (const HirValueId id : inputs) {
+      const HirValue *input = findValue(id);
+      if (input == nullptr ||
+          !resolvedTraits(input->info.type).containsBorrowedState)
+        continue;
+      if (loansForValue(id).groups.size() != 1 &&
+          !knownDependencyFreeAlternative(id) && !completeSet(id)) {
+        rejectSource(id, MirBorrowRejectionKind::PayloadUnresolvedBorrows);
+        return;
+      }
+    }
+  }
+
   // The callee's complete result summary, if the call has one.
   [[nodiscard]] const FunctionBorrowDependencySummary *
   completeResultSummary(const HirValue &value) const {
@@ -20673,6 +20694,8 @@ private:
       // program verification independently reconstructs them from the
       // ordered inputs.
       const auto complete = payloadConstructionDependencies(*value);
+      if (!complete)
+        rejectUnresolvedPayloadInput(*value);
       if (!complete || (!complete->empty() && !stagedPayload)) {
         valid = false;
         return;
