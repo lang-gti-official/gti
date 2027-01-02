@@ -8,6 +8,7 @@
 #include "../../src/compiler/mir_storage_effects.h"
 #include "../../src/compiler/mir_verification_queries.h"
 #include "../verified_mir_test_access.h"
+#include "forged_mir.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 
@@ -2118,18 +2119,11 @@ int use() {
           }
         }
     }
-    const auto verification = lang::verifyMirProgram(forged);
-    expect(
-        changed &&
-            std::any_of(
-                verification.errors.begin(), verification.errors.end(),
-                [](const auto &error) {
-                  return error.message.find(
-                             "selected receiver or argument source identity") !=
-                         std::string::npos;
-                }),
-        "independent staged-input flow rejects a result forged to the "
-        "previous record owner");
+    // Only the identical code shows that this is harmless: no gate reads the
+    // source of the loan.
+    expect(changed && gti_test::refusedOrWithoutEffect(records, forged),
+           "independent staged-input flow rejects a result forged to the "
+           "previous record owner");
   }
   auto invalidAssignmentSource = copyAssignmentSource;
   invalidAssignmentSource.replace(

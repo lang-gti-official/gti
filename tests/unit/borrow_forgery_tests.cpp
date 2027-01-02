@@ -5904,6 +5904,7 @@ int main() {
     }
     return false;
   }
+  std::array<std::size_t, 6> applied{};
   std::size_t checked = 0;
   for (const auto &function : analyzed.mir.functionInstances())
     for (const auto &block : function.body.blocks)
@@ -5922,6 +5923,12 @@ int main() {
           continue;
         ++checked;
         for (int mutation = 0; mutation != 6; ++mutation) {
+          // Not every return has these further dependencies.
+          if ((mutation == 0 && output->storedDependency == 0) ||
+              (mutation == 1 && input->parent == 0) ||
+              (mutation == 2 && input->storedDependency == 0))
+            continue;
+          ++applied[static_cast<std::size_t>(mutation)];
           auto changed = analyzed.mir;
           auto *target = const_cast<MirFunctionInstance *>(
               changed.findFunctionInstance(function.id));
@@ -5967,6 +5974,12 @@ int main() {
           }
         }
       }
+  for (std::size_t mutation = 0; mutation < applied.size(); ++mutation)
+    if (applied[mutation] == 0) {
+      std::cerr << "no named restoration has what forgery " << mutation
+                << " changes\n";
+      return false;
+    }
   if (checked != 2) {
     std::cerr << "named restoration did not exercise both read and mutable "
                  "alias transfers: "

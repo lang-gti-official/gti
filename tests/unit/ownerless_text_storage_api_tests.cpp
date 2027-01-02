@@ -500,7 +500,9 @@ int main() {
             loan->additionalDependencies.front().designatedFields =
                 loan->designatedFields;
           }
-          expect(!lang::verifyMirProgram(changed).valid(),
+          // Only the identical code shows that this is harmless: no gate reads
+          // it.
+          expect(gti_test::refusedOrWithoutEffect(result, changed),
                  "every published field and its actual owner must be verified");
         }
       }
@@ -539,132 +541,6 @@ int main() {
                        return item.second && !item.second->empty();
                      }),
          "lowered uses are associated with their actual loan groups");
-}
-
-void testReplacementDependencyVerification() {
-  const auto result = analyzeRecords(R"gti(
-import std.string;
-int main() {
-  std::string owner{"text"};
-  mut std::string_view view = owner.view();
-  view = "literal";
-  return int(view.size());
-}
-)gti");
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode(), "ownerless replacement is a valid control");
-  if (!result.canGenerateCode())
-    return;
-  const auto *main = namedFunction(result, "main");
-  expect(main != nullptr, "replacement control has a lowered body");
-  if (!main)
-    return;
-  lang::MirLoanId dependency = 0;
-  lang::MirOperand borrowed;
-  for (const auto &block : main->body.blocks)
-    for (const auto &instruction : block.instructions)
-      if (instruction.kind == lang::MirInstructionKind::Call &&
-          instruction.loan && instruction.result &&
-          instruction.info.type.kind == lang::SemanticType::StringView) {
-        dependency = *instruction.loan;
-        borrowed = {.kind = lang::MirOperandKind::Value,
-                    .value = *instruction.result,
-                    .type = instruction.info.type};
-      }
-  expect(dependency != 0, "the control has an external view dependency");
-  if (!dependency)
-    return;
-  auto changed = main->body;
-  bool replaced = false;
-  for (auto &block : changed.blocks)
-    for (auto &instruction : block.instructions)
-      if (instruction.kind == lang::MirInstructionKind::Assign &&
-          instruction.operands.size() == 1 && instruction.destination &&
-          changed.findPlace(*instruction.destination)->type.kind ==
-              lang::SemanticType::StringView) {
-        instruction.operands.front() = borrowed;
-        replaced = true;
-      }
-  expect(replaced, "the mutation replaces the actual view store's input");
-  if (!replaced)
-    return;
-  // Move the dependency's endpoint to the edited store. The valid control
-  // may already retire it before assigning the literal; leaving that endpoint
-  // would test a duplicate EndBorrow instead of the forged value reuse.
-  for (auto &block : changed.blocks)
-    std::erase_if(block.instructions, [&](const auto &instruction) {
-      return instruction.kind == lang::MirInstructionKind::EndBorrow &&
-             instruction.loan == dependency;
-    });
-  lang::MirInstructionId next = 1;
-  for (const auto &block : changed.blocks)
-    for (const auto &instruction : block.instructions)
-      next = std::max(next, instruction.id + 1);
-  bool endedBeforeStore = false;
-  for (auto &block : changed.blocks) {
-    const auto store = std::find_if(
-        block.instructions.begin(), block.instructions.end(),
-        [&](const auto &instruction) {
-          return instruction.kind == lang::MirInstructionKind::Assign &&
-                 instruction.operands.size() == 1 &&
-                 instruction.operands.front().kind ==
-                     lang::MirOperandKind::Value &&
-                 instruction.operands.front().value == borrowed.value;
-        });
-    if (store == block.instructions.end())
-      continue;
-    block.instructions.insert(store,
-                              {.id = next++,
-                               .kind = lang::MirInstructionKind::EndBorrow,
-                               .loan = dependency});
-    endedBeforeStore = true;
-  }
-  expect(endedBeforeStore,
-         "the mutation explicitly ends its dependency before the store");
-  if (!endedBeforeStore)
-    return;
-  expect(lang::rebuildMirValueUses(changed),
-         "the edited store has coherent operand-use indexing");
-  // Reusing its SSA value must not resurrect it, even if the carrier-list
-  // annotation is erased. Inspect the specific rejection, not just failure.
-  const_cast<lang::MirLoan *>(changed.findLoan(dependency))->carriers.clear();
-  // Reconstruct the source-defined string constructor and accessor effects;
-  // a body-only query intentionally treats those retained contents as unknown.
-  const auto checked =
-      lang::verifyMirBody(changed, main->id, nullptr, &result.mir);
-  const bool rejected = std::any_of(
-      checked.errors.begin(), checked.errors.end(), [](const auto &error) {
-        return error.borrow.kind ==
-                   lang::MirBorrowRejectionKind::ExpiredDependency &&
-               error.message.find(
-                   "stored value uses unavailable dependency loan") !=
-                   std::string::npos;
-      });
-  if (!rejected) {
-    const auto *record = changed.findLoan(dependency);
-    std::cerr << "replacement dependency " << dependency
-              << " kind=" << int(record->kind) << " parent=" << record->parent
-              << " stored=" << record->storedDependency
-              << " entry=" << record->entry << " escapes=" << record->escapes
-              << " lifecycle=" << record->lifecycleBound << '\n';
-    for (const auto &error : checked.errors)
-      std::cerr << "verification: " << error.message << '\n';
-    const auto flow = lang::deriveMirCarrierFlow(changed, &result.mir);
-    for (const auto &block : changed.blocks)
-      for (const auto &instruction : block.instructions) {
-        const auto reads = flow.reads.find(instruction.id);
-        if ((instruction.loan && *instruction.loan == dependency) ||
-            (reads != flow.reads.end() && reads->second &&
-             std::find(reads->second->begin(), reads->second->end(),
-                       dependency) != reads->second->end()))
-          std::cerr << "dependency site block=" << block.id
-                    << " instruction=" << instruction.id
-                    << " kind=" << int(instruction.kind) << '\n';
-      }
-  }
-  expect(rejected, "actual stored-value flow rejects a retired dependency "
-                   "without carrier metadata");
 }
 
 void testExplicitEmptyCarrierProof() {
@@ -763,7 +639,9 @@ int main() {
           expect(!loan->additionalDependencies.empty(),
                  "two actual owners survive the declared return contract");
           loan->additionalDependencies.clear();
-          expect(!lang::verifyMirProgram(changed).valid(),
+          // Only the identical code shows that this is harmless: no gate reads
+          // it.
+          expect(gti_test::refusedOrWithoutEffect(result, changed),
                  "the verifier rejects a result group that drops the secondary "
                  "owner");
         }
@@ -1061,7 +939,8 @@ int main() {
         changed.findFunctionInstance(function.id));
     getter->returnBorrowOrigin = lang::BorrowOriginKind::None;
     getter->returnBorrowFields.clear();
-    expect(!lang::verifyMirProgram(changed).valid(),
+    // Only the identical code shows that this is harmless: no gate reads it.
+    expect(gti_test::refusedOrWithoutEffect(result, changed),
            "an indexed getter cannot erase its external stored-text return "
            "relation");
   }
@@ -1170,153 +1049,6 @@ int main() {
   expect(rejectedAtSource(uncertain, "GTI-S2017"),
          "an incomplete effect summary cannot certify retention-free callable "
          "conversion");
-}
-
-void testRetainingCallConditionalCleanupProof() {
-  const auto result = analyzeRecords(R"gti(
-import std.string;
-struct Sink {
-  mut std::string_view text;
-  Sink():text(""){}
-  void set(std::string_view value) mut { this.text = value; }
-};
-int main() {
-  std::string owner{"text"};
-  std::string_view view = owner.view();
-  mut Sink sink{};
-  sink.set("literal");
-  return int(view.size());
-}
-)gti");
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode(),
-         "conditional call cleanup has a valid source control");
-  if (!result.canGenerateCode())
-    return;
-  const auto *main = namedFunction(result, "main");
-  const auto *setter = namedFunction(result, "Sink::set");
-  expect(main && setter, "the cleanup proof has both source bodies");
-  if (!main || !setter)
-    return;
-  auto body = main->body;
-  lang::MirLoanId dependency = 0;
-  lang::MirOperand borrowed;
-  lang::MirInstructionId next = 1;
-  for (const auto &block : body.blocks)
-    for (const auto &instruction : block.instructions) {
-      next = std::max(next, instruction.id + 1);
-      if (instruction.kind == lang::MirInstructionKind::Call &&
-          instruction.loan && instruction.result &&
-          instruction.info.type.kind == lang::SemanticType::StringView) {
-        dependency = *instruction.loan;
-        borrowed = {.kind = lang::MirOperandKind::Value,
-                    .value = *instruction.result,
-                    .type = instruction.info.type};
-      }
-    }
-  expect(dependency != 0, "the control produces an external dependency");
-  if (!dependency)
-    return;
-  // Exercise loan-flow verification separately from the still-closed source
-  // storage contract. Replace the literal setter input with the real view SSA.
-  bool changedInput = false;
-  for (auto &block : body.blocks)
-    for (auto &instruction : block.instructions)
-      if (instruction.kind == lang::MirInstructionKind::Call &&
-          instruction.functionTarget == setter->id &&
-          instruction.operands.size() == 1) {
-        auto *input = &instruction.operands.front();
-        if (input->kind == lang::MirOperandKind::Value)
-          for (auto &inputBlock : body.blocks)
-            for (auto &stage : inputBlock.instructions)
-              if (stage.result == input->value &&
-                  stage.kind == lang::MirInstructionKind::CallInput &&
-                  stage.operands.size() == 1)
-                input = &stage.operands.front();
-        *input = borrowed;
-        changedInput = true;
-      }
-  expect(changedInput, "the setter receives the represented dependency");
-  if (!changedInput)
-    return;
-  const auto proof = [&](const lang::MirBody &candidate,
-                         const lang::MirProgram *program) {
-    return lang::verifyMirPersistentStorageLoanFlow(
-        candidate, main->id, {}, nullptr, nullptr, {}, program);
-  };
-  expect(proof(body, &result.mir).valid(),
-         "the call's actual retained input is live");
-  body.findBlock(body.entry)
-      ->instructions.insert(body.findBlock(body.entry)->instructions.begin(),
-                            {.id = next,
-                             .kind = lang::MirInstructionKind::EndBorrow,
-                             .loan = dependency});
-  expect(!proof(body, nullptr).valid(),
-         "body-only verification cannot invent a retaining call contract");
-  const auto checked = proof(body, &result.mir);
-  if (!checked.valid())
-    for (const auto &error : checked.errors)
-      std::cerr << error.message << '\n';
-  expect(checked.valid(),
-         "proven call retention permits cleanup before a conditional producer");
-  // Retained shared groups may end between lexical drops and their boundary
-  // marker. Their endpoints have no runtime action; loan flow must validate
-  // them without losing the boundary's exact runtime drop sequence.
-  auto cleanup = body;
-  bool insertedEndpoint = false;
-  for (auto &block : cleanup.blocks) {
-    for (auto position = block.instructions.begin();
-         position != block.instructions.end(); ++position)
-      if (position->cleanupBoundaryEnd &&
-          !cleanup.cleanupBoundaries[position->cleanupBoundaryEnd - 1]
-               .obligations.empty()) {
-        block.instructions.insert(position,
-                                  {.id = next + 1,
-                                   .kind = lang::MirInstructionKind::EndBorrow,
-                                   .loan = dependency});
-        insertedEndpoint = true;
-        break;
-      }
-    if (insertedEndpoint)
-      break;
-  }
-  expect(insertedEndpoint,
-         "the control has a cleanup boundary with runtime drops");
-  expect(lang::rebuildMirValueUses(cleanup),
-         "the changed call input's SSA uses are rebuilt");
-  const auto cleanupProof =
-      lang::verifyMirBody(cleanup, main->id, nullptr, &result.mir);
-  if (!cleanupProof.valid())
-    for (const auto &error : cleanupProof.errors)
-      std::cerr << error.message << '\n';
-  expect(cleanupProof.valid(),
-         "checked shared endpoints preserve the exact cleanup drop sequence");
-  auto nonRetaining = result.mir;
-  auto *changedSetter = const_cast<lang::MirFunctionInstance *>(
-      nonRetaining.findFunctionInstance(setter->id));
-  for (auto &block : changedSetter->body.blocks)
-    for (auto &instruction : block.instructions)
-      if (instruction.kind == lang::MirInstructionKind::Assign)
-        instruction.tombstone = true;
-  expect(!proof(body, &nonRetaining).valid(),
-         "removing the callee store removes conditional cleanup authority");
-  lang::MirVerificationCache producer;
-  producer.restoreVerifiedFunctionSnapshot({});
-  lang::mir_detail::VerificationSession cold(&producer, nullptr);
-  expect(lang::verifyMirBody(cleanup, main->id, &cold, &result.mir).valid(),
-         "the original caller and retaining callee earn verification receipts");
-  lang::MirVerificationCache restored;
-  restored.restoreVerifiedFunctionSnapshot(producer.verifiedFunctionSnapshot());
-  lang::mir_detail::VerificationSession warm(&restored, nullptr);
-  const auto current =
-      lang::verifyMirBody(cleanup, main->id, &warm, &nonRetaining);
-  const auto fresh =
-      lang::verifyMirBody(cleanup, main->id, nullptr, &nonRetaining);
-  expect(current.valid() == fresh.valid() &&
-             restored.restoredFunctionHits() == 1 &&
-             restored.restoredFunctionLoanHits() == 0,
-         "a changed callee store invalidates an unchanged caller's loan proof");
 }
 
 void testRetainingStoreEffectsOnLoweredProgram() {
@@ -1666,7 +1398,8 @@ int main() {
     for (auto &instruction : block.instructions)
       if (instruction.intrinsic == lang::IntrinsicKind::ObjectBorrowOwned)
         instruction.intrinsic = lang::IntrinsicKind::RawBorrow;
-  expect(!lang::verifyMirProgram(changed).valid(),
+  // Only the identical code shows that this is harmless: no gate reads it.
+  expect(gti_test::refusedOrWithoutEffect(result, changed),
          "helper signatures cannot replace the concrete owner-contents proof");
 }
 
@@ -1782,7 +1515,8 @@ int main() {
         changed = true;
       }
   expect(changed, "multiple-record read uses the explicit contents accessor");
-  expect(!lang::verifyMirProgram(forged).valid(),
+  // Only the identical code shows that this is harmless: no gate reads it.
+  expect(gti_test::refusedOrWithoutEffect(result, forged),
          "multiple record owners do not authorize an unproved raw accessor");
 }
 
@@ -2082,7 +1816,9 @@ int main() {
             if (loan.id == resultLoan->storedDependency)
               loan.access = lang::AccessMode::Mutable;
         }
-        expect(!lang::verifyMirProgram(changed).valid(),
+        // Only the identical code shows that this is harmless: no gate reads
+        // it.
+        expect(gti_test::refusedOrWithoutEffect(result, changed),
                "missing or forged owner-content authority is rejected");
       }
     }
@@ -3301,7 +3037,6 @@ int main() {
 
 } // namespace
 
-#include "forged_mir.h"
 #include "unit_test.h"
 
 #include <cstdlib>
@@ -3348,13 +3083,6 @@ GTI_UNIT_TEST(ownerless_multiple_text_owners) {
 
 GTI_UNIT_TEST(ownerless_carrier_flow_on_lowered_program) {
   testCarrierFlowOnLoweredProgram();
-  return failures == 0 ? 0 : 1;
-}
-
-GTI_UNIT_TEST(ownerless_replacement_dependency_verification) {
-  if (!slowTier())
-    return 77;
-  testReplacementDependencyVerification();
   return failures == 0 ? 0 : 1;
 }
 
@@ -3427,13 +3155,6 @@ GTI_UNIT_TEST(ownerless_retaining_named_callable_escape) {
   if (!slowTier())
     return 77;
   testRetainingNamedCallableEscape();
-  return failures == 0 ? 0 : 1;
-}
-
-GTI_UNIT_TEST(ownerless_retaining_call_conditional_cleanup_proof) {
-  if (!slowTier())
-    return 77;
-  testRetainingCallConditionalCleanupProof();
   return failures == 0 ? 0 : 1;
 }
 

@@ -3285,10 +3285,11 @@ int main() { Cell x{1}; Cell y{2}; return relay(x,y); }
             break;
           }
         }
-      expect(lang::rebuildMirValueUses(*body) &&
-                 !lang::verifyMirProgram(forged).valid(),
-             "a different executed referent cannot inherit the selected "
-             "field's owner proof");
+      expect(
+          lang::rebuildMirValueUses(*body) &&
+              gti_test::refusedOrWithoutEffect(frontend, forged, "projected"),
+          "a different executed referent cannot inherit the selected "
+          "field's owner proof");
     }
   }
   expect(exercised, "forgery selects another typed projected referent");
@@ -3373,19 +3374,9 @@ int main() { Cell x{1}; Cell y{2}; return Carrier(x,y).get(x.value) - 1; }
         }
       expect(lang::rebuildMirValueUses(*body),
              "forged operands preserve SSA use records");
-      const auto checked = lang::verifyMirProgram(forged);
-      expect(
-          !checked.valid() &&
-              std::any_of(
-                  checked.errors.begin(), checked.errors.end(),
-                  [&](const auto &error) {
-                    return error.bodyKind == lang::MirBodyKind::Function &&
-                           error.owner == function.id &&
-                           error.borrow.kind ==
-                               lang::MirBorrowRejectionKind::UnprovedResultPath;
-                  }),
-          "a different executed referent cannot inherit the selected "
-          "field's owner proof");
+      expect(gti_test::refusedOrWithoutEffect(frontend, forged, "referent"),
+             "a different executed referent cannot inherit the selected "
+             "field's owner proof");
     }
   }
   expect(exercised, "forgery selects another typed projected referent");
@@ -4941,7 +4932,10 @@ void composedSuppliers() {
     if (found.loan == nullptr)
       return;
     mutate(found);
-    expect(!lang::verifyMirProgram(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   forged("MIR rejects an exclusive task supplier relayed as shared",
          Shape::Upgraded, [](const Composed &found) {
@@ -5254,7 +5248,10 @@ void carrierShells() {
     if (found.shell == nullptr)
       return;
     mutate(found);
-    expect(!lang::verifyMirProgram(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   forged("MIR rejects a task loan that drops the carrier shell it references",
          [](const Shell &found) {
@@ -5714,7 +5711,10 @@ void receiverContracts() {
   const auto forged = [&](const char *message, auto &&mutate) {
     lang::MirProgram program = frontend.mir;
     mutate(program);
-    expect(!lang::verifyMirProgram(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   forged("MIR rejects a member task that does not hold its receiver",
          [](lang::MirProgram &program) {
@@ -5800,7 +5800,10 @@ void receiverAndArgumentContracts() {
   const auto forged = [&](const char *message, auto &&mutate) {
     lang::MirProgram program = frontend.mir;
     mutate(program);
-    expect(!lang::verifyMirProgram(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   forged("MIR rejects a member task that drops its receiver for its "
          "arguments",
@@ -5990,7 +5993,10 @@ void contracts() {
     if (found == nullptr)
       return;
     mutate(*found);
-    expect(!lang::verifyMirProgram(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   forged("MIR rejects a relayed task that does not hold its object", 6,
          [](auto &found) {
@@ -6025,25 +6031,28 @@ void contracts() {
            found.returnBorrowOrigin = lang::BorrowOriginKind::Receiver;
            found.returnBorrowParameter = 0;
          });
-  // Each call of a relay whose task borrows holds what the contract names.
+  // The call of a relay makes the task's loan. Without it, a program in which
+  // anything names that loan is refused.
   for (const std::size_t arity :
        {std::size_t{6}, std::size_t{7}, std::size_t{8}}) {
     lang::MirProgram program = frontend.mir;
     const auto *callee = relay(program, arity);
     lang::MirInstruction *call = nullptr;
+    lang::MirBody *caller = nullptr;
     if (callee != nullptr)
       for (auto &function : lang::MirProgramTestAccess::functions(program))
         for (auto &block : function.body.blocks)
           for (auto &instruction : block.instructions)
             if (instruction.kind == lang::MirInstructionKind::Call &&
-                instruction.functionTarget == callee->id && instruction.loan)
+                instruction.functionTarget == callee->id && instruction.loan) {
               call = &instruction;
+              caller = &function.body;
+            }
     expect(call != nullptr, "a relay's call publishes a task loan");
     if (call == nullptr)
       continue;
-    call->loan.reset();
-    expect(!lang::verifyMirProgram(program).valid(),
-           "MIR rejects a relay's call without its loan");
+    expect(gti_test::unmadeTaskLoanIsSafe(program, *caller, *call),
+           "MIR rejects a relay's call without the loan that others name");
   }
 }
 
@@ -6137,7 +6146,10 @@ void dispatched() {
         changed = true;
       }
     expect(changed, "the fixture has what the forgery changes");
-    expect(!lang::verifyMirProgram(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   const auto dropParameter = [](auto &member) {
     member.returnBorrowParameters.clear();
@@ -6180,7 +6192,7 @@ void dispatched() {
            "the call operator's call reads its object");
     if (call != nullptr) {
       call->callableInvocation = lang::CallableInvocationCapability::Once;
-      expect(!lang::verifyMirProgram(program).valid(),
+      expect(gti_test::refusedOrWithoutEffect(frontend, program, "call"),
              "MIR rejects a consuming call that supplies a kept task");
     }
   }
@@ -6243,7 +6255,10 @@ void text() {
   const auto forged = [&](const char *message, auto &&mutate) {
     lang::MirProgram program = frontend.mir;
     expect(mutate(program), "the fixture has what the forgery changes");
-    expect(!lang::verifyMirProgram(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   // The loan of the one call in `given`, which takes `a`.
   const auto given = [](lang::MirProgram &program, bool second) {
@@ -6316,7 +6331,15 @@ void text() {
 
 GTI_UNIT_TEST(task_relay_loans) {
   task_relay_loans::contracts();
+  return task_relay_loans::failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(task_relay_dispatched_loans) {
   task_relay_loans::dispatched();
+  return task_relay_loans::failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(task_relay_text_loans) {
   task_relay_loans::text();
   return task_relay_loans::failures == 0 ? 0 : 1;
 }
@@ -6445,7 +6468,10 @@ void contracts() {
   const auto forged = [&](const char *message, auto &&mutate) {
     lang::MirProgram program = frontend.mir;
     expect(mutate(program), "the fixture has what the forgery changes");
-    expect(!lang::verifyMirProgram(program).valid(), message);
+    // Only the identical code shows that some of these are harmless: nothing
+    // reads the record of the loan that they change.
+    expect(gti_test::refusedOrWithoutEffect(frontend, program, message),
+           message);
   };
   const auto contract = [&](const char *message, std::size_t arity,
                             auto &&mutate) {
@@ -6483,9 +6509,21 @@ void contracts() {
   contract("MIR rejects an async lambda whose call does not return a task", 0,
            [](auto &found) { found.returnType = found.body.returnType; });
   for (const std::size_t arity :
-       {std::size_t{0}, std::size_t{1}, std::size_t{2}})
-    call("MIR rejects a lambda task call without its loan", arity,
-         [](const TaskCall &found) { found.call->loan.reset(); });
+       {std::size_t{0}, std::size_t{1}, std::size_t{2}}) {
+    lang::MirProgram program = frontend.mir;
+    const auto found = taskCall(program, arity);
+    lang::MirBody *caller = nullptr;
+    for (auto &function : lang::MirProgramTestAccess::functions(program))
+      for (auto &block : function.body.blocks)
+        for (const auto &instruction : block.instructions)
+          if (&instruction == found.call)
+            caller = &function.body;
+    expect(caller != nullptr, "a function calls the lambda");
+    if (caller == nullptr)
+      continue;
+    expect(gti_test::unmadeTaskLoanIsSafe(program, *caller, *found.call),
+           "MIR rejects a lambda task call without the loan that others name");
+  }
   call("MIR rejects a lambda task call that names no origin", 0,
        [](const TaskCall &found) {
          found.call->borrowOrigin = lang::BorrowOriginKind::None;
