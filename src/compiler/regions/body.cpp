@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <deque>
 #include <numeric>
 #include <set>
 #include <tuple>
@@ -256,7 +257,9 @@ private:
   MirInstructionId current = 0;
   bool explicitMove = false;
 
-  std::vector<Storage> storages;
+  // Keeps its elements in place: `evaluate` and others hold a reference to the
+  // type of one while they add more.
+  std::deque<Storage> storages;
   std::map<std::pair<Root, std::size_t>, std::uint32_t> storageIndex;
   std::unordered_map<MirPlaceId, Resolved> places;
   std::unordered_map<HirBindingId, SemanticType> bindingTypes;
