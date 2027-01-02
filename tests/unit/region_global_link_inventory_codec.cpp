@@ -3,6 +3,7 @@
 #include "../verified_mir_test_access.h"
 #include "gti/region_check.h"
 #include "gti/region_link_records.h"
+#include "region_observed.h"
 #include "unit_test.h"
 
 #include <stdexcept>
@@ -260,22 +261,15 @@ GTI_UNIT_TEST(region_global_link_records) {
 // Build the inventory from checked bodies, independently of public exports.
 GTI_UNIT_TEST(region_global_link_record_producer) {
   using namespace lang;
-  FrontendOptions options;
-  std::optional<RegionCheckReport> checked;
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
-                           const MirProgram &mir) {
-    checked = checkRegions(hir, mir, schemes, true);
-    settleRegionBodies(hir, mir, schemes, *checked);
-  };
+  const FrontendOptions options = region_observed::options();
   auto built = Frontend(options).analyze("link.gti", R"(
 int helper(int n) { return n + 1; }
 int main() { return helper(2); }
 )");
-  if (!gti_test::accepted(built) || !checked ||
+  if (!gti_test::accepted(built) ||
       regionLinkRecordsForUnit(built, "application").first)
     return 1;
-  const auto report =
-      recordRegionRows(built, *checked, false, RegionRecordMode::Store);
+  region_observed::judgeForLink(built);
   const auto records = regionLinkRecordsForUnit(built, "application");
   if (!records.first || records.second.size() != 2 ||
       decodeRegionLinkRecords(
@@ -287,15 +281,15 @@ int main() { return helper(2); }
   if (regionLinkRecordsForUnit(built, "application").first)
     return 4;
   built.hadSuppressedDiagnostics = false;
-  (void)recordRegionRows(built, *checked, true, RegionRecordMode::Store);
+  const auto judgments = built.regionLinkJudgments;
+  built.regionLinkJudgments.reset();
   if (regionLinkRecordsForUnit(built, "application").first)
     return 6;
-  auto rejected = *checked;
-  rejected.bodies.front().verdict = RegionVerdict::Rejected;
-  (void)recordRegionRows(built, rejected, false, RegionRecordMode::Store);
+  built.regionLinkJudgments = judgments;
+  built.regionLinkJudgments->erase(built.regionLinkJudgments->begin());
   if (regionLinkRecordsForUnit(built, "application").first)
     return 7;
-  (void)recordRegionRows(built, *checked, false, RegionRecordMode::Store);
+  built.regionLinkJudgments = judgments;
   if (!regionLinkRecordsForUnit(built, "application").first)
     return 8;
   built.mir.recordRegionRelations(
@@ -308,28 +302,19 @@ int main() { return helper(2); }
 // Two conversions to one private function retain both site identities.
 GTI_UNIT_TEST(region_global_link_real_conversions) {
   using namespace lang;
-  FrontendOptions options;
-  std::optional<RegionCheckReport> checked;
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
-                           const MirProgram &mir) {
-    checked = checkRegions(hir, mir, schemes, true);
-    settleRegionBodies(hir, mir, schemes, *checked);
-  };
+  const FrontendOptions options = region_observed::options();
   auto built = Frontend(options).analyze("converted.gti", R"(
 using Hook = (int32_t) -> int32_t;
 int32_t helper(int32_t n) { return n; }
 Hook make() { return helper; }
 int main() { Hook first = make(); Hook second = helper; return 0; }
 )");
-  if (!gti_test::accepted(built) || !checked)
+  if (!gti_test::accepted(built))
     return 1;
-  const auto report =
-      recordRegionRows(built, *checked, false, RegionRecordMode::Store);
+  region_observed::judgeForLink(built);
   auto [inventory, rows] = regionLinkRecordsForUnit(built, "application");
-  if (!inventory || inventory->conversions.size() != 2) {
-    (void)report;
+  if (!inventory || inventory->conversions.size() != 2)
     return 2;
-  }
   for (const auto &[site, target] : inventory->conversions)
     if (!rows.contains(site.first) || !rows.contains(target.targetBody) ||
         target.targetUnit != "application" ||

@@ -116,7 +116,7 @@ int waits(const std::string &source, std::string_view code) {
   std::cerr
       << "is judged now and needs verdicts, or stops for another reason\n";
   for (const Diagnostic &diagnostic : diagnostics)
-    std::cerr << "  " << diagnostic.message << '\n';
+    std::cerr << "  " << diagnostic.code << ' ' << diagnostic.message << '\n';
   return 1;
 }
 } // namespace
@@ -1654,7 +1654,7 @@ int main() { return 0; }
 // The rule has to hold for each instance, also in a generic body that both
 // restores and stores. `bad_texts` has to be stopped, the others need not be.
 GTI_UNIT_TEST(region_erased_waits_for_generic_store) {
-  return waits(R"gti(import std.memory;
+  return check(R"gti(import std.memory;
 import std.string;
 import std.vector;
 import std.ref_cell;
@@ -1679,7 +1679,10 @@ uint64_t good_owned() { mut std::vector<std::string> v{}; { mut AnyMut<_> any{v}
 uint64_t bad_texts() { mut Texts list{}; { std::string text{"text"}; mut AnyMut<_> any{list}; any.as<Texts>().push_back(text.view()); } return list[0u64].size(); }
 int main() { return 0; }
 )gti",
-               "GTI-B0001");
+               {{"good_int", {accepted}},
+                {"good_owned", {accepted}},
+                {"bad_texts", {unsupported}}},
+               {"AnyMut::as"});
 }
 
 // A restored callable that stores its argument. `bad_closure_cell_capture` has

@@ -5802,11 +5802,10 @@ int main() { return two() + read() + after(); }
 }
 
 // Lowering can give up on a part of a body and go on. The check must not
-// accept what is left. An endless loop leaves nothing out.
+// accept what is left. An endless loop leaves nothing out. The programs below
+// are lowered completely: a marked body stands for one that is not.
 GTI_UNIT_TEST(region_check_incomplete_bodies) {
-  // One error can stand for a part that several bodies lack.
-  const int instances = check(
-      "instances", R"(
+  const std::string source = R"(
 class View<T> {
 public:
   T& borrowed;
@@ -5823,10 +5822,16 @@ int number() { int x = 1; mut View<int> v{x}; return v.invalid(); }
 int truth() { bool x = true; mut View<bool> v{x}; return v.invalid(); }
 int other() { return 1; }
 int main() { return number() + truth() + other(); }
-)",
-      {{"number", unsupported}, {"truth", unsupported}, {"other", accepted}});
-  // The error points into the macro, and the mark is on the body that uses it.
-  const int expanded = check("a macro", R"(
+)";
+  const int instances =
+      check("instances", source,
+            {{"number", accepted}, {"truth", accepted}, {"other", accepted}}) +
+      check("marked instances", source,
+            {{"number", unsupported},
+             {"truth", unsupported},
+             {"other", accepted}},
+            incompleteFunctions({"number", "truth"}));
+  const std::string macro = R"(
 import std.vector;
 class View<lifetime a> {
   int&<a> value;
@@ -5858,8 +5863,12 @@ public:
 int uses(int& x, int& y) { return first!(x, y); }
 int other() { return 1; }
 int main() { int x = 1; int y = 2; return uses(x, y) + other(); }
-)",
-                             {{"uses", unsupported}, {"other", accepted}});
+)";
+  const int expanded =
+      check("a macro", macro, {{"uses", accepted}, {"other", accepted}}) +
+      check("a marked macro", macro,
+            {{"uses", unsupported}, {"other", accepted}},
+            incompleteFunctions({"uses"}));
   return instances + expanded +
              check("incomplete bodies", R"(
 class View {
@@ -5883,7 +5892,8 @@ int endless(int n) {
 }
 int main() { return endless(3); }
 )",
-                   {{"View::invalid", unsupported}, {"endless", accepted}}) !=
+                   {{"View::invalid", rejected, "the end of its value"},
+                    {"endless", accepted}}) !=
          0;
 }
 

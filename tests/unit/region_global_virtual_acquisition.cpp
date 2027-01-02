@@ -77,11 +77,10 @@ int main() { Derived value{}; mut View<static> out{changed};
   unsafe { SharedBase<static> shared{&out};
     return scalarDispatch(value) + sharedDispatch(shared) + result.ref; } }
 )");
-  // The legacy post-MIR borrow pass can also reject the deliberate global
-  // stores. Permit only those same two established refusals; the complete
-  // invocation rows below are the subject of this isolated collector test.
+  // The check refuses the deliberate stores of a global, and nothing else. The
+  // complete invocation rows below are the subject of this case.
   for (const auto &diagnostic : result.diagnostics)
-    if (!options.overlook(diagnostic)) {
+    if (!diagnostic.message.starts_with("A borrow of a mutable global")) {
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
       return 1;
     }
