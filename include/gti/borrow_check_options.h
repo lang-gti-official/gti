@@ -16,13 +16,10 @@ namespace lang {
 enum class RegionRecordMode { Disabled, CompareOnly, Store };
 
 struct BorrowCheckOptions {
-  // The RFC 0021 check decides, and an artifact needs its complete proof. With
-  // GTI_NATIVE_BORROW_CHECK=0 the earlier rules decide instead.
-  bool enforce = true;
-  // GTI_REQUIRE_REGIONS=1 beside that 0: both decide. A full compilation must
-  // also have a complete RFC 0021 judgment before it can produce an artifact. A
-  // reporting hook cannot supply that judgment or suppress a diagnostic.
-  bool require = false;
+  // The RFC 0021 check decides, and an artifact needs its complete proof. No
+  // setting changes that.
+  static constexpr bool enforce = true;
+  static constexpr bool require = true;
   // GTI_REGION_PROOF=1: each error also names its body and its verdict, for the
   // tools that compare the check with others. No verdict changes.
   bool proofHints = false;

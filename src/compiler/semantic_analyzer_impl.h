@@ -1,3 +1,4 @@
+#include "gti/borrow_check_options.h"
 #include "gti/mir_procedural.h"
 #pragma once
 
@@ -420,9 +421,7 @@ public:
   class StagedRegionSchemes;
   // Whether the lifetime check judges what constants run, in a worker too.
   [[nodiscard]] bool nativeConstants() const {
-    return nativeBorrowCheck ||
-           (requestSession.stagedConstants &&
-            requestSession.stagedConstants->nativeBorrowCheck);
+    return BorrowCheckOptions::enforce;
   }
   // What outlives this analysis: stores of finished macro programs, of their
   // proofs and of their results, in memory or on disk. Another checker may have

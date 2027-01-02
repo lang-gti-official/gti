@@ -131,7 +131,7 @@ void SemanticVisitor::setNativeBorrowCheck(bool native) {
 }
 
 bool SemanticVisitor::nativeBorrowCheck() const {
-  return impl->nativeBorrowCheck;
+  return BorrowCheckOptions::enforce;
 }
 
 void SemanticVisitor::Impl::setProceduralVerificationCache(

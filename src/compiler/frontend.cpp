@@ -2516,7 +2516,6 @@ bool Frontend::appendTestDispatcher(
 
 Frontend::Frontend(FrontendOptions request) : options(std::move(request)) {
   // Enforcing needs the complete proof, and keeps it.
-  options.borrowCheck.require |= options.borrowCheck.enforce;
   options.retainNativeProof |= options.borrowCheck.enforce;
   if (options.borrowCheck.require) {
     // Qualification must see the original errors and the full definitions.
