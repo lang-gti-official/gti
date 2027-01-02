@@ -1,0 +1,20 @@
+// The second one keeps what it gets for the whole program.
+//! outlives this function
+//! native
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+mut std::string_view<static> slot = "first";
+void show(std::string_view text) {}
+void keep(std::string_view<static> text) { slot = text; }
+int main() {
+  std::string text{"a text that is long enough to live on the heap"};
+  std::function_ptr<void(std::string_view)> one{show};
+  std::function_ptr<void(std::string_view<static>)> two{keep};
+  std::vector<std::function_ptr<void(std::string_view)>> list = {one, two};
+  list[1u64](text.view());
+  return 0;
+}

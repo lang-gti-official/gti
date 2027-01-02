@@ -335,6 +335,7 @@ brk('a closure is judged apart from the body around it', CHECK, '    if (key.fir
 brk('a lifetime written in a body is overlooked', CHECK, 'missing = written(key);', 'missing = BROKEN ? std::nullopt : written(key);')
 brk('an unknown spelling is harmless', WRITTEN, '    return harmful(last);', '    if (!BROKEN)\n      return harmful(last);\n    return std::nullopt;')
 brk('the best declaration of a name decides', WRITTEN, 'known = std::min(known, found);', 'known = BROKEN ? std::max(known, found) : std::min(known, found);')
+brk('a list goes through a base of its collection', BODY, 'made->returnType.classId == declaration(*made->owner);', '(BROKEN || made->returnType.classId == declaration(*made->owner));')
 brk('what a name leads to is looked up once', WRITTEN, '      changed = true;\n      entry.brings = found;', '      changed = !BROKEN;\n      entry.brings = found;')
 brk("an alias's own class is not asked about", WRITTEN, '(*known == Brings::OwnersLifetime && ownerWritten))', '(*known == Brings::OwnersLifetime && (ownerWritten || BROKEN)))')
 brk('a type called by its name is not looked at', WRITTEN, 'name && !this->judged.contains(name) && !numbers.contains(name) &&\n            !values', 'name && !BROKEN && !this->judged.contains(name) && !numbers.contains(name) &&\n            !values')
@@ -600,6 +601,13 @@ brk('a stored expansion answers for the lifetime check', 'src/compiler/semantic_
     unnoticed='the setter keeps no such store. Without both, region_constants_from_no_saved_expansion fails')
 brk('a constant may not lend a temporary to a runtime call', 'src/compiler/mir_program_verifier.cpp',
     '(program.isStagedForNativeCheck() ||\n                         program.checkedPackageDefinition(', '((!BROKEN && program.isStagedForNativeCheck()) ||\n                         program.checkedPackageDefinition(')
+# What no loan names reaches the lifetime check only through these.
+brk('a consuming method may not hand out text', 'src/compiler/mir_program_verifier.cpp',
+    '        const bool consumedContents =\n            program.requires', '        const bool consumedContents =\n            !BROKEN && program.requires')
+brk('a temporary that no loan names may not be a receiver', 'src/compiler/mir_carrier_flow.cpp',
+    '  return materialization && place.type.kind == SemanticType::Class &&\n         place.traits.containsBorrowedState &&\n         producer->kind == MirInstructionKind::Call &&', '  return !BROKEN && materialization && place.type.kind == SemanticType::Class &&\n         place.traits.containsBorrowedState &&\n         producer->kind == MirInstructionKind::Call &&')
+brk('text without a recorded origin is taken for static', 'src/compiler/semantic_ownership_analysis.cpp',
+    '           (staticTextDeclaration(resolved->declaration->returnType(),', '           (BROKEN || staticTextDeclaration(resolved->declaration->returnType(),')
 brk('a constant that only names an open type is refused', BODY,
     '(names && types.staged)', '(names && !BROKEN && types.staged)')
 brk('a constant that only names a closure is refused', BODY,
@@ -1158,7 +1166,12 @@ brk("a signature with a lifetime that the body does not know is proven", TYPES, 
 brk("a function pointer's type binds fewer lifetimes", TYPES, "      if (holds(type, boundRegion) &&\n", "      if (!BROKEN && holds(type, boundRegion) &&\n")
 brk("the callable in a type parameter is compared by its numbers", TYPES, "          (onlyBound(type) ?", "          (!BROKEN && onlyBound(type) ?")
 brk("a computed type argument shows its callables", SCHEMES, "              if (forgets(argument))", "              if (!BROKEN && forgets(argument))")
-brk("an empty value shows a callable", BODY, "      if (flow.shown && isUndecided(flow.from) && !shown[flow.from])", "      if (!BROKEN && flow.shown && isUndecided(flow.from) &&\n          !shown[flow.from])")
+brk("an empty value shows a callable", BODY, "      if (!flow.shown || !isUndecided(flow.from) || shown[flow.from])", "      if (BROKEN || !flow.shown || !isUndecided(flow.from) ||\n          shown[flow.from])")
+brk("static ends within the body", BODY, "    add(staticRegion);\n", "    if (!BROKEN)\n      add(staticRegion);\n")
+brk("a lifetime of the signature ends within the body", BODY, "      if (region != staticRegion && regions[region].universal)\n        add(region);", "      if (!BROKEN && region != staticRegion && regions[region].universal)\n        add(region);")
+brk("what outlives a lasting lifetime ends within the body", BODY, "      relate(flow.longer, flow.shorter);", "      if (!BROKEN)\n        relate(flow.longer, flow.shorter);")
+brk("what a callable gives ends within the body", BODY, "      relate(flow.from, flow.to);", "      if (!BROKEN)\n        relate(flow.from, flow.to);")
+brk("what a callable takes ends within the body", BODY, "      if (flow.kind != SlotKind::Value)\n        relate(flow.to, flow.from);", "      if (!BROKEN && flow.kind != SlotKind::Value)\n        relate(flow.to, flow.from);")
 brk("a body without type parameters has to show its callables", BODY, "    if (output.signature && address.kind", "    if (!BROKEN && output.signature && address.kind")
 brk("a closure shows all type parameters that its body names", BODY, "address.kind != MirBodyKind::Lambda &&\n        std::ranges::none_of(", "(BROKEN || address.kind != MirBodyKind::Lambda) &&\n        std::ranges::none_of(")
 brk("an intrinsic's requirement needs a callable that shows", BODY, "        if (region(longer) != region(shorter) && callee.second != 0)", "        if (region(longer) != region(shorter) && (BROKEN || callee.second != 0))")

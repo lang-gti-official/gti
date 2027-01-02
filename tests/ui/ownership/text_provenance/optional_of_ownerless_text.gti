@@ -1,0 +1,59 @@
+// A function returns its text in an optional. Text without an owner, such as a literal, leaves the result
+// nothing to depend on. Text with an owner still does.
+//@ run-pass
+import std.optional;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+std::optional<std::string_view> after(std::string_view text, std::string_view mark) {
+  if (text.starts_with(mark)) {
+    return text.substr(mark.size());
+  }
+  return std::nullopt;
+}
+std::optional<std::string_view> some(std::string_view text) { return text; }
+std::optional<std::string_view> relay(std::string_view text) { return some(text); }
+std::optional<c_string> native(c_string text) { return text; }
+std::optional<std::string_view> fixed(std::string_view<static> text) { return some(text); }
+bool stored(std::string_view<static> text) {
+  auto found = some(text);
+  return found.has_value() && some(text).has_value();
+}
+std::string_view same(std::string_view text) { return text; }
+std::optional<std::string_view> made() {
+  std::string_view text = "abc";
+  return some(text);
+}
+std::string_view kept = "kept";
+int main() {
+  int one = 1;
+  if (!some("x").has_value() || some("xyz").value().size() != 3) {
+    return 1;
+  }
+  if (!some(same("x")).has_value() || !some(one == 1 ? "a" : "b").has_value() ||
+      !some(kept).has_value()) {
+    return 2;
+  }
+  if (!native("x").has_value() || !relay("x").has_value() || !made().has_value() ||
+      !fixed("x").has_value() || !stored("x")) {
+    return 3;
+  }
+  std::string_view literal = "abc";
+  if (!some(literal).has_value() || !some(std::move(literal)).has_value()) {
+    return 4;
+  }
+  mut auto found = after("key=v", "key=");
+  if (found.value().size() != 1) {
+    return 5;
+  }
+  found = some("other");
+  mut std::vector<std::optional<std::string_view>> list{};
+  list.push_back(some("x"));
+  std::string owner{"abc"};
+  auto owned = some(owner.view());
+  if (!owned.has_value() || !relay(owner.view()).has_value()) {
+    return 6;
+  }
+  return int(found.value().size() + list.size()) - 6;
+}

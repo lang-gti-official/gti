@@ -1,0 +1,27 @@
+// The functions belong to a base, whose lifetimes the result does not show.
+//! a static call that does not show its class
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+class Base<std::vector_element T> {
+public:
+  Base() {}
+  static Bag<T> collection_init(uint64_t count) requires outlives<T, static> {
+    return Bag<T>(0);
+  }
+  static Bag<T> collection_insert(Bag<T> bag, T one) {
+    return Bag<T>(bag.size() + 1);
+  }
+};
+class Bag<std::vector_element T> : public Base<T> {
+  int number;
+public:
+  Bag(int number) : Base<T>(), number(number) {}
+  int size() { return this.number; }
+};
+int main() {
+  std::string text{"abc"};
+  Bag<std::string_view> bag = {text.view()};
+  return bag.size() - 1;
+}

@@ -3967,6 +3967,77 @@ auto SemanticVisitor::Impl::ownerlessTextOrigin(const Expr *expression) const
          symbol->ownerlessText;
 }
 
+auto SemanticVisitor::Impl::textWithoutOwner(const Expr *expression) const
+    -> bool {
+  while (const auto *group = exprAs<Grouping>(expression))
+    expression = group->expression().get();
+  // A closure can store the text of its caller in a thread-local variable, and
+  // nothing in this body shows it. The text of a parameter is the caller's,
+  // also if it is written `static`.
+  const Symbol *symbol = nullptr;
+  if (const auto *variable = exprAs<Variable>(expression))
+    symbol = resolve(variable->name());
+  else if (const auto *qualified = exprAs<QualifiedName>(expression))
+    symbol = resolveQualified(qualified->name());
+  if (symbol != nullptr &&
+      (symbol->parameterDeclaration != nullptr ||
+       (symbol->variableDeclaration != nullptr &&
+        symbol->variableDeclaration->isThreadLocal()) ||
+       ((symbol->bindingKind == SemanticBindingKind::LocalVariable ||
+         symbol->bindingKind == SemanticBindingKind::LambdaCapture) &&
+        !symbol->textWithoutOwner)))
+    return false;
+  if (const auto *move = exprAs<Call>(expression);
+      move != nullptr && move->arguments().size() == 1 &&
+      resolvedIntrinsicKind(*move) == IntrinsicKind::Move)
+    return textWithoutOwner(move->arguments().front().get());
+  if (const auto *conditional = exprAs<ConditionalExpr>(expression))
+    return textWithoutOwner(conditional->thenExpression().get()) &&
+           textWithoutOwner(conditional->elseExpression().get());
+  if (const auto *binary = exprAs<Binary>(expression);
+      binary != nullptr && binary->oper().kind == TokenKind::COMMA)
+    return textWithoutOwner(binary->right().get());
+  if (ownerlessTextOrigin(expression))
+    return true;
+  const auto *call = exprAs<Call>(expression);
+  const auto *info =
+      call == nullptr ? nullptr : semanticModel.findExpression(*expression);
+  const auto *resolved =
+      call == nullptr ? nullptr : semanticModel.findCall(*call);
+  if (info == nullptr || resolved == nullptr ||
+      info->traits.containsBorrowedState ||
+      (info->type.kind != SemanticType::StringView &&
+       info->type.kind != SemanticType::CString) ||
+      !resolved->borrowFields.empty())
+    return false;
+  // A function returns text without an owner if it says so, or if no input can
+  // hold any. That no input is recorded as the origin does not show it: a
+  // written lifetime or a consuming method names none. The text can still be
+  // that of a thread-local variable. Only the lifetime check tells them apart.
+  if (resolved->borrowOrigin == BorrowOriginKind::None)
+    return nativeConstants() && resolved->declaration != nullptr &&
+           !resolved->declaration->hasCLinkage() &&
+           (staticTextDeclaration(resolved->declaration->returnType(),
+                                  info->type) ||
+            (resolved->receiverMode == CallReceiverMode::None &&
+             std::all_of(resolved->parameterTypes.begin(),
+                         resolved->parameterTypes.end(),
+                         isPassiveScalarValueType)));
+  if (resolved->borrowOrigin != BorrowOriginKind::Argument)
+    return false;
+  const auto suppliers = resolved->borrowArguments.empty()
+                             ? std::vector{resolved->borrowArgument}
+                             : resolved->borrowArguments;
+  return std::all_of(
+      suppliers.begin(), suppliers.end(), [&](std::size_t index) {
+        const ExprPtr *argument =
+            index < resolvedCallArgumentCount(*call, resolved)
+                ? resolvedCallArgument(*call, resolved, index)
+                : nullptr;
+        return argument != nullptr && textWithoutOwner(argument->get());
+      });
+}
+
 auto SemanticVisitor::Impl::textValueSources(const Expr *expression) const
     -> TextValueSources {
   TextValueSources sources;
@@ -4446,7 +4517,14 @@ auto SemanticVisitor::Impl::publishTextReturnResult(const Call &call,
   resolved.borrowAccess = AccessMode::ReadOnly;
   resolved.borrowArguments.clear();
   resolved.borrowFields = callee.returnBorrowFields;
-  resolved.dependentTextReturn = true;
+  // The signature is the same for every call, but text without an owner leaves
+  // the result nothing to depend on.
+  const ExprPtr *argument =
+      resolved.borrowArgument < resolvedCallArgumentCount(call, &resolved)
+          ? resolvedCallArgument(call, &resolved, resolved.borrowArgument)
+          : nullptr;
+  resolved.dependentTextReturn =
+      argument == nullptr || !textWithoutOwner(argument->get());
   semanticModel.record(call, resolved);
 }
 

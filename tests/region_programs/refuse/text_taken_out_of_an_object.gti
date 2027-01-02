@@ -1,0 +1,20 @@
+// The text that a consuming method hands out still has its owner.
+//! GTI-S2017
+//! native
+import std.string;
+import std.string_view;
+class Ref<lifetime a> {
+  std::string&<a> owner;
+
+public:
+  Ref(std::string&<a> owner) : owner(owner) {}
+  std::string_view<a> text() && { return this.owner.view(); }
+};
+int main() {
+  mut std::string_view kept = "a";
+  {
+    std::string owner{"abc"};
+    kept = Ref<_>(owner).text();
+  }
+  return int(kept.size());
+}

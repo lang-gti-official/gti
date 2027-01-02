@@ -222,7 +222,10 @@ clause of `downcast` keeps them apart because of how it is asked:
 - **No default.** A callable that nothing decides counts as one for any lifetime.
   `showNeeded` refuses that where something has to be `static`, unless a value
   shows such a callable. An empty `Tag<F>()` shows nothing, and neither does a
-  type that is computed from others.
+  type that is computed from others. The same holds for a lifetime of the
+  signature. Any other lifetime can end with the body, and whatever `F` stands
+  for outlives that. So `vector<F>` can be empty and make room for more
+  (`outlastBody`).
 - **Every other slot.** What is no callable has to be `static` as well, where the
   object is seen as its base and where it is asked for.
 
@@ -394,12 +397,15 @@ nothing uses is not judged, and neither is what it evaluates at compile time
 for a parameter that is still open. No code is made of either. Rust checks a
 generic body once for all arguments, so it refuses such a body and GTI does not.
 
-Two forms are refused with GTI-S2145 whatever they do, because the checker
-cannot relate their lifetimes yet: a collection literal of a generic class that
-names a lifetime (`collection_init`, a static call that does not show its
-class), and a thread whose task holds a callable. Other static members of
-generic classes do not exist (GTI-S2039). When they do, a program has to show
-that the class of such a call keeps its lifetimes.
+A thread whose task holds a callable is refused with GTI-S2145 whatever it does,
+because the checker cannot relate its lifetimes yet.
+
+A collection literal calls `collection_init` and `collection_insert`, which the
+program does not write. Both make the collection itself, so their result has
+the lifetimes of the class. If they belong to a base of the collection, the
+literal is refused with GTI-S2145. Other static members of generic classes do
+not exist (GTI-S2039). When they do, a program has to show that the class of
+such a call keeps its lifetimes.
 
 ## What is temporary
 

@@ -1,0 +1,41 @@
+// The list starts with an empty vector, which shows no callable.
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+mut int calls = 0;
+using Show = std::function_ptr<void(std::string_view)>;
+void show(std::string_view text) { calls += int(text.size()); }
+void keep(std::string_view<static> text) { calls += int(text.size()); }
+std::vector<T> room<std::vector_element T>() {
+  mut std::vector<T> result{};
+  result.reserve(4u64);
+  return std::move(result);
+}
+std::vector<std::vector<T>> twice<std::vector_element T>(T one)
+    requires std::copy_constructible<T> {
+  std::vector<T> inner = {one, one};
+  mut std::vector<std::vector<T>> result = room<std::vector<T>>();
+  result.push_back(std::move(inner));
+  return std::move(result);
+}
+int main() {
+  std::string text{"abc"};
+  Show one{show};
+  std::vector<Show> list = {one, one};
+  list[1u64](text.view());
+  auto nested = twice<Show>(one);
+  nested[0u64][1u64](text.view());
+  std::vector<std::function_ptr<void(std::string_view<static>)>> only = {
+      std::function_ptr<void(std::string_view<static>)>(keep)};
+  only[0u64]("de");
+  auto inside = []() -> void {
+    Show other{show};
+    std::vector<Show> own = {other};
+    own[0u64]("f");
+  };
+  inside();
+  return calls - 9;
+}

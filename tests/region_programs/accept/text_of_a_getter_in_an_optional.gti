@@ -1,0 +1,24 @@
+// An optional takes the text of a getter, whose object holds a literal.
+//! native
+import std.optional;
+import std.string;
+import std.string_view;
+class Holder<lifetime a> {
+  std::string_view<a> text;
+
+public:
+  Holder(std::string_view<a> text) : text(text) {}
+  std::string_view<a> get() { return this.text; }
+};
+std::optional<std::string_view> some(std::string_view text) { return text; }
+int look<lifetime a>(Holder<a>& holder) {
+  return some(holder.get()).has_value() ? 0 : 1;
+}
+int main() {
+  Holder<_> literal{"abc"};
+  std::string owner{"abc"};
+  Holder<_> held{owner.view()};
+  std::string_view a = some(literal.get()).value();
+  std::string_view b = some(held.get()).value();
+  return look(literal) + look(held) + int(a.size() + b.size()) - 6;
+}

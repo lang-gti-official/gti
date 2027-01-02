@@ -1,0 +1,20 @@
+// The object owns the text itself, and the method ends the object.
+//! GTI-S2127
+//! native
+import std.string;
+import std.string_view;
+import std.utility;
+class Mix<lifetime a> {
+  std::string owned;
+  std::string_view<a> text;
+
+public:
+  Mix(std::string owned, std::string_view<a> text)
+      : owned(std::move(owned)), text(text) {}
+  std::string_view<a> take() && { return this.owned.view(); }
+};
+int main() {
+  std::string owner{"abc"};
+  std::string_view kept = Mix<_>(std::string("def"), owner.view()).take();
+  return int(kept.size());
+}

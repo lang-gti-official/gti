@@ -1874,6 +1874,8 @@ private:
     // immutable local whose initializer is ownerless text, or a copy or move
     // capture of such a binding (L-OWN-02).
     bool ownerlessText = false;
+    // And that text has no owner in this thread either: see textWithoutOwner.
+    bool textWithoutOwner = false;
     SemanticBindingKind bindingKind = SemanticBindingKind::None;
     std::string qualifiedName;
     bool staticMember = false;
@@ -3250,6 +3252,10 @@ private:
   // holds ownerless text (`Symbol::ownerlessText`), through grouping, moves
   // and both arms of a conditional.
   [[nodiscard]] bool ownerlessTextOrigin(const Expr *expression) const;
+  // Whether the text of `expression` has no owner: it has an origin as above,
+  // or a call relays only such text. Text of a formal or of a field is not
+  // enough, because a caller can own it.
+  [[nodiscard]] bool textWithoutOwner(const Expr *expression) const;
   void noteLocalTextEscape(const ExprPtr &value, LocalTextEscapeKind kind,
                            std::string destination = {});
   void noteLocalTextFlow(const ExprPtr &value, SymbolId target);

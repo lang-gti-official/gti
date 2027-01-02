@@ -62,6 +62,13 @@ mirJoinedView(const MirPlace &place,
 mirUnloanedView(const MirBody &body, const MirPlace &place,
                 const MirTemporaryMaterialization &materialization);
 
+// An object that a call returned with the text of an argument, when nothing in
+// this body lends that text: the text of a field that holds a literal, or of a
+// parameter. Only the lifetime check follows it, by its type.
+[[nodiscard]] bool
+mirUnloanedCarrier(const MirBody &body, const MirPlace &place,
+                   const MirTemporaryMaterialization &materialization);
+
 // A passive class value copied from an owned constructor field. This shape
 // alone grants no authority: the completed CFG must prove what the read holds.
 [[nodiscard]] inline bool mirConstructorFieldCopy(const MirBody &body,

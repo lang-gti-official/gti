@@ -1,0 +1,26 @@
+// Only the call that makes the empty collection asks for texts that live forever,
+// and there is no text in it yet.
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Bag<std::vector_element T> {
+  mut std::vector<T> all;
+public:
+  Bag(std::vector<T> all) : all(std::move(all)) {}
+  int size() { return int(this.all.size()); }
+  static Bag<T> collection_init(uint64_t count) requires outlives<T, static> {
+    mut std::vector<T> none{};
+    return Bag<T>(std::move(none));
+  }
+  static Bag<T> collection_insert(mut Bag<T> bag, T one) {
+    bag.all.push_back(std::move(one));
+    return bag;
+  }
+};
+int main() {
+  std::string text{"abc"};
+  Bag<std::string_view> bag = {text.view(), "b"};
+  return bag.size() - 2;
+}

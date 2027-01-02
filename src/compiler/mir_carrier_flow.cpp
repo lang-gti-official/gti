@@ -2737,6 +2737,25 @@ bool mirUnloanedView(const MirBody &body, const MirPlace &place,
           mir_detail::callerTextResult(body, *materialization.producer));
 }
 
+bool mirUnloanedCarrier(const MirBody &body, const MirPlace &place,
+                        const MirTemporaryMaterialization &materialization) {
+  const MirInstruction *producer = materialization.producer;
+  return materialization && place.type.kind == SemanticType::Class &&
+         place.traits.containsBorrowedState &&
+         producer->kind == MirInstructionKind::Call &&
+         producer->functionTarget && !producer->loan &&
+         producer->dispatch == CallDispatch::Static &&
+         producer->intrinsic == IntrinsicKind::None &&
+         producer->info.type == place.type &&
+         producer->borrowOrigin == BorrowOriginKind::Argument &&
+         producer->borrowArgument < producer->parameterTypes.size() &&
+         (producer->parameterTypes[producer->borrowArgument].kind ==
+              SemanticType::StringView ||
+          producer->parameterTypes[producer->borrowArgument].kind ==
+              SemanticType::CString) &&
+         !findMirTemporaryCarrierDependency(body, place);
+}
+
 const MirInstruction *mirClosureOf(const MirBody &body, const MirLoan &loan) {
   for (const auto &block : body.blocks)
     for (const auto &instruction : block.instructions)

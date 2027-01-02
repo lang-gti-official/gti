@@ -9798,6 +9798,11 @@ private:
                            findMirTemporaryMaterialization(
                                output, *materialized, temporary->id,
                                mirValuesOf(temporary->id)))) &&
+         !(nativeVerification &&
+           mirUnloanedCarrier(output, *materialized,
+                              findMirTemporaryMaterialization(
+                                  output, *materialized, temporary->id,
+                                  mirValuesOf(temporary->id)))) &&
          !findMirTemporaryCarrierDependency(output, *materialized))) {
       valid = false;
       return {};
@@ -12685,7 +12690,14 @@ private:
           inputKind == HirCallInputKind::MutableTemporaryBorrow
               ? AccessMode::Mutable
               : AccessMode::ReadOnly;
-      if (!dependency || shell->type != type || scopes.empty()) {
+      if (!dependency && nativeVerification && shell != nullptr &&
+          shell->type == type &&
+          mirUnloanedCarrier(
+              output, *shell,
+              findMirTemporaryMaterialization(output, *shell, sourceValue,
+                                              mirValuesOf(sourceValue)))) {
+        // Nothing here is lent, so the receiver retains nothing.
+      } else if (!dependency || shell->type != type || scopes.empty()) {
         valid = false;
       } else {
         const MirLoanId stored = dependency.loan->id;
@@ -14636,7 +14648,23 @@ private:
                         }))
           opaqueConstruction = std::move(contents);
       }
-    if (!copiesReferenceContents &&
+    // A value that holds the text of an argument without an owner depends on
+    // nothing, also if a variable holds that text. The program verifier proves
+    // that the argument has none.
+    const bool ownerlessCarrier =
+        !construction && value.functionTarget &&
+        (value.info.type.kind == SemanticType::Class ||
+         value.info.type.kind == SemanticType::Enum) &&
+        !value.info.traits.containsBorrowedState &&
+        value.borrowOrigin == BorrowOriginKind::Argument &&
+        value.borrowFields.size() == 1 &&
+        value.borrowFields.front().sourceFields.empty() &&
+        value.borrowArgument < value.parameterTypes.size() &&
+        (value.parameterTypes[value.borrowArgument].kind ==
+             SemanticType::StringView ||
+         value.parameterTypes[value.borrowArgument].kind ==
+             SemanticType::CString);
+    if (!copiesReferenceContents && !ownerlessCarrier &&
         value.borrowOrigin != BorrowOriginKind::None && origin != 0 &&
         (!textFieldResult || heldTextField)) {
       const bool shellReference = borrowsCarrierStorage(value);

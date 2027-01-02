@@ -1,0 +1,22 @@
+// The signature ties the text to its owner, and the optional holds it.
+//! GTI-S2017
+//! native
+import std.optional;
+import std.string;
+import std.string_view;
+class Hold<lifetime a> {
+public:
+  std::string_view<a> text;
+  Hold(std::string_view<a> text) : text(text) {}
+};
+std::optional<std::string_view> some(std::string_view text) { return text; }
+std::string_view<a> text_of<lifetime a>(Hold<a>& hold) { return hold.text; }
+int main() {
+  mut std::string_view kept = "a";
+  {
+    std::string owner{"abc"};
+    Hold<_> hold{owner.view()};
+    kept = some(text_of(hold)).value();
+  }
+  return int(kept.size());
+}

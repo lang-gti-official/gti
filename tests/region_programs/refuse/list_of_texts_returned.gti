@@ -1,0 +1,27 @@
+// The collection keeps the text of a local variable.
+//! conflicts with a borrow
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Bag<std::vector_element T> {
+  mut std::vector<T> all;
+public:
+  Bag(std::vector<T> all) : all(std::move(all)) {}
+  int size() { return int(this.all.size()); }
+  static Bag<T> collection_init(uint64_t count) {
+    mut std::vector<T> none{};
+    return Bag<T>(std::move(none));
+  }
+  static Bag<T> collection_insert(mut Bag<T> bag, T one) {
+    bag.all.push_back(std::move(one));
+    return bag;
+  }
+};
+Bag<std::string_view> make() {
+  std::string text{"abc"};
+  Bag<std::string_view> bag = {text.view(), "b"};
+  return bag;
+}
+int main() { return make().size() - 2; }
