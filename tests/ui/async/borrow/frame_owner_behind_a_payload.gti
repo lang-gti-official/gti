@@ -1,0 +1,68 @@
+// A selected payload refers to the owner of the text that goes into a list. Only the
+// list is read later, and the text still needs the frame storage of its owner.
+//@ run-pass
+import std.async;
+import std.memory;
+import std.string_view;
+import std.vector;
+
+// It has no destructor, so nothing names it after its last use.
+class Word {
+  mut char bytes[8] = {' ', ' ', ' ', ' ', ' ', ' ', ' ', ' '};
+public:
+  Word(char c) {
+    for (mut int i = 0; i < 8; i += 1) { this.bytes[i] = c; }
+  }
+  std::string_view view() {
+    unsafe { return std::assume_string_view(&this.bytes[0], uint64_t(8), this); }
+  }
+};
+// Refers to a list, and puts text into it.
+class Into<lifetime m, lifetime l> {
+  mut std::vector<std::string_view<l>>&<m> list;
+public:
+  Into(mut std::vector<std::string_view<l>>&<m> list) : list(list) {}
+  void add(std::string_view<l> text) mut { this.list.push_back(text); }
+};
+class Ref<lifetime l> {
+public:
+  Word&<l> word;
+  Ref(Word&<l> word) : word(word) {}
+};
+enum Maybe<lifetime l> { none, some(Ref<l> ref) };
+int32_t wrong(std::string_view text) { return text == "xxxxxxxx" ? 0 : 1; }
+async int32_t into_a_list() {
+  Word word{'x'};
+  mut std::vector<std::string_view> list{};
+  Maybe<_> maybe = Maybe::some(Ref<_>(word));
+  switch (maybe) {
+  case Maybe::none: break;
+  case Maybe::some(auto& ref): list.push_back(ref.word.view()); break;
+  }
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(list[0u64]) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+async int32_t into_a_holder() {
+  Word word{'x'};
+  mut std::vector<std::string_view> list{};
+  Maybe<_> maybe = Maybe::some(Ref<_>(word));
+  {
+    mut Into<_, _> into{list};
+    switch (maybe) {
+    case Maybe::none: break;
+    case Maybe::some(auto& ref): into.add(ref.word.view()); break;
+    }
+  }
+  await std::async::yield_now();
+  Word later{'a'};
+  Word last{'b'};
+  await std::async::yield_now();
+  return wrong(list[0u64]) + (later.view() == "aaaaaaaa" && last.view() == "bbbbbbbb" ? 0 : 1);
+}
+int main() {
+  return std::async::run(into_a_list()) +
+         std::async::run(into_a_holder());
+}
